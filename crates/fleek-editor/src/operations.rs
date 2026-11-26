@@ -1,0 +1,131 @@
+//! Edit operations (insert, delete, format, etc.)
+
+use crate::selection::Selection;
+
+/// Represents a single edit operation
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EditOperation {
+    /// Insert text at position
+    Insert {
+        pos: (usize, usize),
+        text: String,
+    },
+
+    /// Delete text in selection range
+    Delete {
+        selection: Selection,
+        deleted_text: String,
+    },
+
+    /// Replace text in selection
+    Replace {
+        selection: Selection,
+        old_text: String,
+        new_text: String,
+    },
+
+    /// Indent lines
+    Indent {
+        start_line: usize,
+        end_line: usize,
+        spaces: usize,
+    },
+
+    /// Dedent lines
+    Dedent {
+        start_line: usize,
+        end_line: usize,
+        spaces: usize,
+    },
+}
+
+impl EditOperation {
+    /// Get the inverse operation (for undo)
+    pub fn inverse(&self) -> Self {
+        match self.clone() {
+            EditOperation::Insert { pos, text } => EditOperation::Delete {
+                selection: Selection::cursor(pos),
+                deleted_text: text,
+            },
+            EditOperation::Delete {
+                selection,
+                deleted_text,
+            } => EditOperation::Insert {
+                pos: selection.start,
+                text: deleted_text,
+            },
+            EditOperation::Replace {
+                selection,
+                old_text,
+                new_text,
+            } => EditOperation::Replace {
+                selection,
+                old_text: new_text,
+                new_text: old_text,
+            },
+            EditOperation::Indent {
+                start_line,
+                end_line,
+                spaces,
+            } => EditOperation::Dedent {
+                start_line,
+                end_line,
+                spaces,
+            },
+            EditOperation::Dedent {
+                start_line,
+                end_line,
+                spaces,
+            } => EditOperation::Indent {
+                start_line,
+                end_line,
+                spaces,
+            },
+        }
+    }
+
+    /// Check if this operation is a no-op
+    pub fn is_noop(&self) -> bool {
+        match self {
+            EditOperation::Insert { text, .. } => text.is_empty(),
+            EditOperation::Replace { old_text, new_text, .. } => old_text == new_text,
+            EditOperation::Indent { start_line, end_line, .. } => start_line > end_line,
+            EditOperation::Dedent { start_line, end_line, .. } => start_line > end_line,
+            _ => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_insert_operation() {
+        let op = EditOperation::Insert {
+            pos: (0, 0),
+            text: "hello".to_string(),
+        };
+        let inverse = op.inverse();
+        assert!(matches!(inverse, EditOperation::Delete { .. }));
+    }
+
+    #[test]
+    fn test_operation_inverse() {
+        let op = EditOperation::Insert {
+            pos: (1, 5),
+            text: "test".to_string(),
+        };
+        let inv = op.inverse().inverse();
+        assert_eq!(op, inv);
+    }
+
+    #[test]
+    fn test_noop_detection() {
+        let op = EditOperation::Insert {
+            pos: (0, 0),
+            text: String::new(),
+        };
+        assert!(op.is_noop());
+    }
+}

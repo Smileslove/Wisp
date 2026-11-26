@@ -1,0 +1,37 @@
+[package]
+name = "fleek-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "GUI layer for Fleek - Winit + text rendering with Swash"
+
+[dependencies]
+fleek-core.path = "../fleek-core"
+fleek-syntax.path = "../fleek-syntax"
+fleek-editor.path = "../fleek-editor"
+
+winit.workspace = true
+swash.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+# Platform-specific graphics
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-core-foundation = { version = "0.3", features = ["CFCGTypes"] }
+objc2-core-graphics = "0.3"
+objc2-quartz-core = "0.3"
+objc2-io-surface = "0.3"
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+softbuffer = "0.4"
+
+[lib]
+name = "fleek_ui"
+path = "src/lib.rs"

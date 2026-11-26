@@ -1,0 +1,56 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/fleek-core",
+    "crates/fleek-syntax",
+    "crates/fleek-editor",
+    "crates/fleek-ui",
+    "crates/fleek",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.70"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/yourusername/fleek"
+authors = ["Your Name <your.email@example.com>"]
+
+[workspace.dependencies]
+# Core
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "0.8"
+uuid = { version = "1.0", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+
+# Text Editing
+ropey = "1.6"
+
+# Syntax Highlighting
+tree-sitter = "0.20"
+tree-sitter-highlight = "0.20"
+
+# GUI
+winit = "0.30"
+swash = "0.2"
+memmap2 = "0.9"
+
+# Utilities
+regex = "1.10"
+parking_lot = "0.12"
+thiserror = "1.0"
+tracing = "0.1"
+tracing-subscriber = "0.3"
+dirs = "5.0"
+
+# Testing
+tempfile = "3.8"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+
+[profile.dev]
+opt-level = 0

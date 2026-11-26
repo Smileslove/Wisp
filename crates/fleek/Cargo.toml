@@ -1,0 +1,23 @@
+[package]
+name = "fleek"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Fleek - A lightweight, keyboard-first floating notepad for developers"
+
+[[bin]]
+name = "fleek"
+path = "src/main.rs"
+
+[dependencies]
+fleek-core.path = "../fleek-core"
+fleek-syntax.path = "../fleek-syntax"
+fleek-editor.path = "../fleek-editor"
+fleek-ui.path = "../fleek-ui"
+
+tracing.workspace = true
+tracing-subscriber.workspace = true
+anyhow = "1.0"

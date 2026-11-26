@@ -1,0 +1,24 @@
+[package]
+name = "fleek-syntax"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Syntax highlighting engine for Fleek - powered by tree-sitter"
+
+[dependencies]
+tree-sitter.workspace = true
+tree-sitter-highlight.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+serde.workspace = true
+regex.workspace = true
+
+# Language detection and fallback highlighting
+lazy_static = "1.4"
+
+[lib]
+name = "fleek_syntax"
+path = "src/lib.rs"

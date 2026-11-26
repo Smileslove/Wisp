@@ -1,0 +1,21 @@
+[package]
+name = "fleek-editor"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Editing engine for Fleek - handles text operations, undo/redo, and selection"
+
+[dependencies]
+fleek-core.path = "../fleek-core"
+
+ropey.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+parking_lot.workspace = true
+
+[lib]
+name = "fleek_editor"
+path = "src/lib.rs"
