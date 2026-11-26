@@ -1,12 +1,12 @@
 //! Storage layer for persisting documents and workspaces to disk
 
+use crate::block::Block;
+use crate::document::Document;
 use crate::error::{Error, Result};
 use crate::workspace::Workspace;
-use crate::document::Document;
-use crate::block::Block;
+use dirs::home_dir;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use dirs::home_dir;
 
 /// Metadata about a block (without the full content)
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -50,6 +50,7 @@ impl Storage {
     }
 
     /// Create storage at default location
+    #[allow(clippy::should_implement_trait)] // Resolving the home directory can fail, so this constructor is fallible.
     pub fn default() -> Result<Self> {
         let path = Self::default_path()?;
         Self::new(path)
@@ -72,7 +73,7 @@ impl Storage {
 
         // Save blocks metadata and content
         let mut blocks_meta = Vec::new();
-        for (_idx, doc) in workspace.documents.iter().enumerate() {
+        for doc in &workspace.documents {
             for block in &doc.blocks {
                 let block_file_name = format!("block_{}.txt", block.id);
                 let block_path = ws_dir.join(&block_file_name);
@@ -120,10 +121,8 @@ impl Storage {
             let blocks_meta: Vec<BlockMetadata> = serde_json::from_str(&blocks_content)?;
 
             // Create a single document with all blocks
-            let mut doc = Document::with_id(
-                format!("{}_default_doc", workspace_id),
-                "Default Document"
-            );
+            let mut doc =
+                Document::with_id(format!("{}_default_doc", workspace_id), "Default Document");
 
             for block_meta in blocks_meta {
                 let block_path = ws_dir.join(&block_meta.file_name);

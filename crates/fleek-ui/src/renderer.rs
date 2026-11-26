@@ -31,7 +31,7 @@ impl Renderer {
 
     /// Calculate text dimensions
     pub fn measure_text(&self, text: &str) -> (u32, u32) {
-        let width = (text.len() as u32) * (self.font_size as u32 / 2);
+        let width = (text.len() as u32) * (self.font_size / 2);
         let height = self.line_height;
         (width, height)
     }

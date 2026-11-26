@@ -49,7 +49,6 @@ impl UndoStack {
     /// Redo the last undone operation
     pub fn redo(&mut self) -> Option<EditOperation> {
         self.redo_stack.pop().map(|op| {
-            let _inverse = op.inverse();
             self.undo_stack.push(op.clone());
             op
         })
@@ -91,7 +90,6 @@ impl Default for UndoStack {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::selection::Selection;
 
     #[test]
     fn test_undo_redo() {

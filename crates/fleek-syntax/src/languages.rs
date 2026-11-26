@@ -1,7 +1,7 @@
 //! Language definitions and detection
 
 /// Supported programming languages
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Language {
     JavaScript,
     TypeScript,
@@ -19,6 +19,7 @@ pub enum Language {
     Css,
     Bash,
     Sql,
+    #[default]
     Text,
     Unknown,
 }
@@ -94,12 +95,6 @@ impl Language {
             Language::Text => vec!["txt"],
             Language::Unknown => vec![],
         }
-    }
-}
-
-impl Default for Language {
-    fn default() -> Self {
-        Language::Text
     }
 }
 

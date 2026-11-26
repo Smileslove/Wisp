@@ -1,7 +1,7 @@
 //! Window creation and management using Winit
 
 use winit::dpi::PhysicalSize;
-use winit::event_loop::EventLoop;
+use winit::event_loop::ActiveEventLoop;
 use winit::window::{Window as WinitWindow, WindowAttributes};
 
 pub struct Window {
@@ -10,11 +10,7 @@ pub struct Window {
 
 impl Window {
     /// Create a new floating window
-    pub fn new(
-        event_loop: &EventLoop<()>,
-        width: u32,
-        height: u32,
-    ) -> Result<Self, String> {
+    pub fn new(event_loop: &ActiveEventLoop, width: u32, height: u32) -> Result<Self, String> {
         let attributes = WindowAttributes::default()
             .with_inner_size(PhysicalSize::new(width, height))
             .with_title("Fleek")

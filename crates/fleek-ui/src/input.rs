@@ -2,7 +2,7 @@
 
 use winit::event::ElementState;
 use winit::event::KeyEvent;
-use winit::keyboard::{KeyCode, PhysicalKey, ModifiersState};
+use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum InputEvent {
@@ -21,11 +21,7 @@ impl InputHandler {
     pub fn new() -> Self {
         Self {
             modifiers: ModifiersState::empty(),
-            hotkey_code: if cfg!(target_os = "macos") {
-                KeyCode::KeyD // Cmd+Shift+D
-            } else {
-                KeyCode::KeyD // Ctrl+Shift+D
-            },
+            hotkey_code: KeyCode::KeyD,
             hotkey_mods: ModifiersState::SHIFT
                 | (if cfg!(target_os = "macos") {
                     ModifiersState::SUPER

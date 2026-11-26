@@ -6,10 +6,7 @@ use crate::selection::Selection;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditOperation {
     /// Insert text at position
-    Insert {
-        pos: (usize, usize),
-        text: String,
-    },
+    Insert { pos: (usize, usize), text: String },
 
     /// Delete text in selection range
     Delete {
@@ -43,15 +40,25 @@ impl EditOperation {
     /// Get the inverse operation (for undo)
     pub fn inverse(&self) -> Self {
         match self.clone() {
-            EditOperation::Insert { pos, text } => EditOperation::Delete {
-                selection: Selection::cursor(pos),
-                deleted_text: text,
-            },
+            EditOperation::Insert { pos, text } => {
+                let mut end = pos;
+                for ch in text.chars() {
+                    if ch == '\n' {
+                        end = (end.0 + 1, 0);
+                    } else {
+                        end.1 += 1;
+                    }
+                }
+                EditOperation::Delete {
+                    selection: Selection::new(pos, end),
+                    deleted_text: text,
+                }
+            }
             EditOperation::Delete {
                 selection,
                 deleted_text,
             } => EditOperation::Insert {
-                pos: selection.start,
+                pos: selection.range().0,
                 text: deleted_text,
             },
             EditOperation::Replace {
@@ -59,7 +66,7 @@ impl EditOperation {
                 old_text,
                 new_text,
             } => EditOperation::Replace {
-                selection,
+                selection: Selection::new(selection.range().0, selection.range().1),
                 old_text: new_text,
                 new_text: old_text,
             },
@@ -88,9 +95,19 @@ impl EditOperation {
     pub fn is_noop(&self) -> bool {
         match self {
             EditOperation::Insert { text, .. } => text.is_empty(),
-            EditOperation::Replace { old_text, new_text, .. } => old_text == new_text,
-            EditOperation::Indent { start_line, end_line, .. } => start_line > end_line,
-            EditOperation::Dedent { start_line, end_line, .. } => start_line > end_line,
+            EditOperation::Replace {
+                old_text, new_text, ..
+            } => old_text == new_text,
+            EditOperation::Indent {
+                start_line,
+                end_line,
+                ..
+            } => start_line > end_line,
+            EditOperation::Dedent {
+                start_line,
+                end_line,
+                ..
+            } => start_line > end_line,
             _ => false,
         }
     }

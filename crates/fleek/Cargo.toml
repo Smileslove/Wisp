@@ -17,6 +17,7 @@ fleek-core.path = "../fleek-core"
 fleek-syntax.path = "../fleek-syntax"
 fleek-editor.path = "../fleek-editor"
 fleek-ui.path = "../fleek-ui"
+winit.workspace = true
 
 tracing.workspace = true
 tracing-subscriber.workspace = true
