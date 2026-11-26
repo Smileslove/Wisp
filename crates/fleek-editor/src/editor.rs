@@ -4,11 +4,12 @@ use fleek_core::Block;
 use crate::operations::EditOperation;
 use crate::selection::Selection;
 use crate::undo::UndoStack;
+use ropey::Rope;
 
 /// Main editor state and interface
 pub struct Editor {
-    /// Current content being edited
-    pub content: String,
+    /// Current content being edited (using Ropey for efficient operations)
+    pub content: Rope,
 
     /// Current selection/cursor position
     pub selection: Selection,
@@ -21,7 +22,7 @@ impl Editor {
     /// Create a new empty editor
     pub fn new() -> Self {
         Self {
-            content: String::new(),
+            content: Rope::new(),
             selection: Selection::cursor((0, 0)),
             undo_stack: UndoStack::new(),
         }
@@ -30,7 +31,7 @@ impl Editor {
     /// Create editor with initial content from a block
     pub fn from_block(block: &Block) -> Self {
         Self {
-            content: block.content.clone(),
+            content: Rope::from(&block.content[..]),
             selection: Selection::cursor((0, 0)),
             undo_stack: UndoStack::new(),
         }
@@ -46,7 +47,8 @@ impl Editor {
             text: text.clone(),
         };
 
-        self.content.insert_str(self._pos_to_offset(pos), &text);
+        let offset = self._pos_to_offset(pos);
+        self.content.insert(offset, &text);
         self.undo_stack.push(op);
 
         // Move cursor after inserted text
@@ -60,8 +62,11 @@ impl Editor {
         if self.selection.is_cursor() {
             // Delete character at cursor
             let offset = self._pos_to_offset(self.selection.start);
-            if offset < self.content.len() {
-                let deleted = self.content.remove(offset).to_string();
+            if offset < self.content.len_bytes() {
+                // Find the length of the character at this offset
+                let ch = self.content.char(offset);
+                let char_len = ch.len_utf8();
+                let deleted = ch.to_string();
 
                 let op = EditOperation::Delete {
                     selection: self.selection,
@@ -69,6 +74,7 @@ impl Editor {
                 };
                 self.undo_stack.push(op);
 
+                self.content.remove(offset..offset + char_len);
                 return Some(deleted);
             }
         } else {
@@ -77,7 +83,7 @@ impl Editor {
             let start_offset = self._pos_to_offset(start);
             let end_offset = self._pos_to_offset(end);
 
-            let deleted_text = self.content.drain(start_offset..end_offset).collect::<String>();
+            let deleted_text = self.content.byte_slice(start_offset..end_offset).to_string();
 
             let op = EditOperation::Delete {
                 selection: self.selection,
@@ -85,6 +91,7 @@ impl Editor {
             };
             self.undo_stack.push(op);
 
+            self.content.remove(start_offset..end_offset);
             self.selection = Selection::cursor(start);
             return Some(deleted_text);
         }
@@ -94,9 +101,8 @@ impl Editor {
 
     /// Undo last operation
     pub fn undo(&mut self) -> bool {
-        if let Some(_op) = self.undo_stack.undo() {
-            // Apply inverse operation - would need proper implementation
-            // This is a placeholder
+        if let Some(op) = self.undo_stack.undo() {
+            self._apply_inverse_operation(&op);
             true
         } else {
             false
@@ -105,28 +111,82 @@ impl Editor {
 
     /// Redo last undone operation
     pub fn redo(&mut self) -> bool {
-        if let Some(_op) = self.undo_stack.redo() {
-            // Apply operation - would need proper implementation
+        if let Some(op) = self.undo_stack.redo() {
+            self._apply_operation(&op);
             true
         } else {
             false
         }
     }
 
+    /// Get content as string
+    pub fn get_content(&self) -> String {
+        self.content.to_string()
+    }
+
     /// Get content as lines
-    pub fn lines(&self) -> Vec<&str> {
-        self.content.lines().collect()
+    pub fn lines(&self) -> Vec<String> {
+        self.content.lines().map(|line| line.to_string()).collect()
     }
 
     /// Get line count
     pub fn line_count(&self) -> usize {
-        self.content.lines().count().max(1)
+        self.content.len_lines().max(1)
     }
 
     /// Convert (line, column) position to byte offset
-    fn _pos_to_offset(&self, _pos: (usize, usize)) -> usize {
-        // Simplified - in real implementation would use Ropey
-        0
+    fn _pos_to_offset(&self, pos: (usize, usize)) -> usize {
+        let (line, col) = pos;
+
+        if line >= self.content.len_lines() {
+            return self.content.len_bytes();
+        }
+
+        // Get the line
+        let line_text = self.content.line(line);
+
+        // Find the byte offset within the line
+        let byte_offset_in_line = line_text
+            .chars()
+            .take(col)
+            .map(|c| c.len_utf8())
+            .sum::<usize>();
+
+        // Find the absolute byte offset
+        let mut offset = 0;
+        for i in 0..line {
+            offset += self.content.line(i).len_bytes();
+        }
+        offset + byte_offset_in_line
+    }
+
+    /// Apply an operation
+    fn _apply_operation(&mut self, op: &EditOperation) {
+        match op {
+            EditOperation::Insert { pos, text } => {
+                let offset = self._pos_to_offset(*pos);
+                self.content.insert(offset, text);
+            }
+            EditOperation::Delete { selection, deleted_text: _ } => {
+                let (start, end) = selection.range();
+                let start_offset = self._pos_to_offset(start);
+                let end_offset = self._pos_to_offset(end);
+                self.content.remove(start_offset..end_offset);
+            }
+            EditOperation::Replace { selection, old_text: _, new_text } => {
+                let (start, end) = selection.range();
+                let start_offset = self._pos_to_offset(start);
+                let end_offset = self._pos_to_offset(end);
+                self.content.remove(start_offset..end_offset);
+                self.content.insert(start_offset, new_text);
+            }
+            _ => {}
+        }
+    }
+
+    /// Apply the inverse of an operation
+    fn _apply_inverse_operation(&mut self, op: &EditOperation) {
+        self._apply_operation(&op.inverse());
     }
 }
 
@@ -143,8 +203,15 @@ mod tests {
     #[test]
     fn test_editor_creation() {
         let editor = Editor::new();
-        assert!(editor.content.is_empty());
+        assert_eq!(editor.content.len_bytes(), 0);
         assert!(editor.selection.is_cursor());
+    }
+
+    #[test]
+    fn test_editor_insert() {
+        let mut editor = Editor::new();
+        editor.insert("hello");
+        assert_eq!(editor.get_content(), "hello");
     }
 
     #[test]
@@ -155,4 +222,12 @@ mod tests {
         editor.insert("test");
         assert!(editor.undo_stack.can_undo());
     }
+
+    #[test]
+    fn test_line_count() {
+        let mut editor = Editor::new();
+        editor.insert("line1\nline2\nline3");
+        assert_eq!(editor.line_count(), 3);
+    }
 }
+
