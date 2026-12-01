@@ -38,7 +38,7 @@ cargo run -p jotray -- --preview target/jotray-light.png --light
 ```
 
 预览默认使用 2× 像素密度；可用 `--scale 1`、`--width 640 --height 420` 检查普通和紧凑窗口。
-也可加 `--scene search`、`language-menu`、`line-ending-menu`、
+也可加 `--scene search`、`settings-menu`、`language-menu`、`line-ending-menu`、
 `indent-menu` 或 `closed-tabs` 检查展开的控件和空页面。
 
 ## 基本操作
@@ -60,7 +60,9 @@ cargo run -p jotray -- --preview target/jotray-light.png --light
 重新打开后保留本次运行的撤销历史。全部关闭时会显示可恢复的空页面。
 
 底部语言、LF / CRLF 和缩进都是可操作菜单；换行转换可撤销，缩进设置同时影响
-Tab 插入和显示宽度。主题按钮切换深浅配色，侧栏分隔线可拖动调宽。
+Tab 插入和显示宽度。状态栏最左侧的设置按钮可切换侧栏显示和深色模式，
+紧邻的主题图标可直接切换深浅配色；正常保存不显示状态文字，异常时保留提示。
+侧栏分隔线可拖动调宽。
 搜索按原文区分大小写，每条匹配行显示一次，最多展示 100 条，点击或 Enter 跳转。
 
 输入后自动在单个后台线程保存，只写改动的块正文；未修改的块文件保持不变。

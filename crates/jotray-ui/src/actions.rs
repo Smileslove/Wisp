@@ -7,6 +7,8 @@ use crate::{IndentStyle, LineEnding};
 /// Application or shell action associated with a hit region.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UiAction {
+    /// Open or close the compact settings menu in the bottom status bar.
+    ToggleSettingsMenu,
     /// Show or hide the complete sidebar island.
     ToggleSidebar,
     /// Create a new workspace document.

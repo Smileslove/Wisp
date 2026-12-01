@@ -37,6 +37,7 @@ pub(crate) struct DrawOutput {
     pub(crate) max_sidebar_scroll_y: f32,
     pub(crate) caret_rect: Option<Rect>,
     pub(crate) tab_slots: Vec<(Rect, usize)>,
+    pub(crate) overlay_hit_start: usize,
 }
 
 pub(crate) fn draw_shell(
@@ -73,6 +74,7 @@ pub(crate) fn draw_shell(
         palette,
         &mut output.hits,
     );
+    output.overlay_hit_start = output.hits.len();
     draw_overlays(frame, layout, model, state, palette, &mut output.hits);
 
     output
@@ -192,6 +194,26 @@ mod tests {
                 | HitTarget::ToggleLineEndingMenu
                 | HitTarget::ToggleIndentMenu
         )));
+        assert!(output
+            .hits
+            .iter()
+            .any(|(_, target)| *target == HitTarget::ToggleSettingsMenu));
+        assert!(output
+            .hits
+            .iter()
+            .any(|(_, target)| *target == HitTarget::ToggleTheme));
+
+        let mut hidden = ShellState::default();
+        hidden.sidebar_visible = false;
+        let (_, hidden_output) = offscreen_output(1.0, &model, &hidden);
+        assert!(hidden_output
+            .hits
+            .iter()
+            .any(|(_, target)| *target == HitTarget::ToggleSettingsMenu));
+        assert!(hidden_output
+            .hits
+            .iter()
+            .any(|(_, target)| *target == HitTarget::ToggleTheme));
     }
 
     #[test]
@@ -387,6 +409,7 @@ mod tests {
         let (two_layout, two) = offscreen_output(2.0, &model, &state);
         assert_eq!(one_layout, two_layout);
         for target in [
+            HitTarget::ToggleSettingsMenu,
             HitTarget::ToggleSidebar,
             HitTarget::SelectDocument(0),
             HitTarget::NewBlock,

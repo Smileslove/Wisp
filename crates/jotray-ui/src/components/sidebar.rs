@@ -8,7 +8,7 @@ use crate::backend::{FontKind, Painter};
 use crate::icons;
 use crate::layout::{Layout, RADIUS_ROW, ROW_HEIGHT, UI_FONT, UI_FONT_SMALL};
 use crate::theme::Palette;
-use crate::{HitRegion, HitTarget, Rect, ShellState, SidebarView, UiModel};
+use crate::{HitTarget, Rect, ShellState, SidebarView, UiModel};
 
 use super::common::{
     center, centered_baseline, draw_elided, draw_hover, draw_inline_preedit, draw_outline,
@@ -58,7 +58,6 @@ pub(super) fn draw_sidebar(
 
     if state.sidebar_view == SidebarView::Search {
         draw_search_sidebar(frame, layout, model, state, palette, output);
-        draw_sidebar_footer(frame, layout, state, palette, &mut output.hits);
         return;
     }
 
@@ -121,45 +120,6 @@ pub(super) fn draw_sidebar(
             y += ROW_HEIGHT;
         }
     });
-
-    draw_sidebar_footer(frame, layout, state, palette, &mut output.hits);
-}
-
-fn draw_sidebar_footer(
-    frame: &mut Painter<'_, '_>,
-    layout: &Layout,
-    state: &ShellState,
-    palette: &Palette,
-    hits: &mut Vec<HitRegion>,
-) {
-    frame.rect(
-        Rect::new(
-            layout.sidebar_footer.x + SIDEBAR_PAD,
-            layout.sidebar_footer.y,
-            (layout.sidebar_footer.w - SIDEBAR_PAD * 2.0).max(0.0),
-            1.0,
-        ),
-        palette.separator,
-    );
-    let theme_button = layout.sidebar_footer.inset(4.0, 4.0);
-    draw_hover(frame, theme_button, state, palette, RADIUS_ROW);
-    icons::appearance(
-        frame,
-        (theme_button.x + 15.0, theme_button.y + theme_button.h / 2.0),
-        palette.text_muted,
-        layout.sidebar_footer,
-    );
-    let theme_baseline = centered_baseline(frame, FontKind::Ui, UI_FONT_SMALL, theme_button);
-    frame.text(
-        FontKind::Ui,
-        UI_FONT_SMALL,
-        theme_button.x + 29.0,
-        theme_baseline,
-        state.theme.label(),
-        palette.text_muted,
-        layout.sidebar_footer,
-    );
-    hits.push((theme_button, HitTarget::ToggleTheme));
 }
 
 fn draw_search_sidebar(

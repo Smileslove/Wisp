@@ -196,12 +196,8 @@ impl JotrayApp {
             format!("Save error — {error}")
         } else if let Some(error) = &self.action_error {
             format!("Action error — {error}")
-        } else if self.worker.is_busy() {
-            "Saving…".to_owned()
-        } else if self.session.needs_save() {
-            "Unsaved".to_owned()
         } else {
-            "Saved locally".to_owned()
+            String::new()
         };
         let view = AppView::new(&self.session.model, self.session.config.indent_spaces)?;
         let drawn = self.shell.draw(renderer, &view, &status);
@@ -320,6 +316,7 @@ impl JotrayApp {
             | UiAction::ShowSearch
             | UiAction::FocusSearch
             | UiAction::ClearSearch
+            | UiAction::ToggleSettingsMenu
             | UiAction::ToggleLanguageMenu
             | UiAction::ToggleLineEndingMenu
             | UiAction::ToggleIndentMenu => {
@@ -893,6 +890,16 @@ mod tests {
         app.handle_pointer_down()
     }
 
+    fn painted_action_count(app: &mut JotrayApp, action: UiAction) -> Result<usize> {
+        app.redraw()?;
+        Ok(app
+            .shell
+            .hit_regions()
+            .iter()
+            .filter(|(_, target)| *target == action)
+            .count())
+    }
+
     #[test]
     fn painted_controls_route_options_and_selection_through_the_bridge() -> Result<()> {
         let directory = tempfile::tempdir()?;
@@ -998,12 +1005,29 @@ mod tests {
         let mut app = offscreen_app(directory.path())?;
         app.session.model.insert("unchanged 笔记")?;
         let theme = app.shell.theme;
+
+        assert_eq!(painted_action_count(&mut app, UiAction::ToggleTheme)?, 1);
+        click_painted_action(&mut app, UiAction::ToggleSettingsMenu)?;
+        assert_eq!(painted_action_count(&mut app, UiAction::ToggleTheme)?, 2);
         click_painted_action(&mut app, UiAction::ToggleTheme)?;
         assert_ne!(app.shell.theme, theme);
         assert_eq!(
             theme_from_config(&app.session.config.theme),
             app.shell.theme
         );
+        assert_eq!(painted_action_count(&mut app, UiAction::ToggleTheme)?, 1);
+
+        click_painted_action(&mut app, UiAction::ToggleSettingsMenu)?;
+        assert_eq!(painted_action_count(&mut app, UiAction::ToggleTheme)?, 2);
+        click_painted_action(&mut app, UiAction::ToggleSidebar)?;
+        assert!(!app.shell.sidebar_visible);
+        assert_eq!(painted_action_count(&mut app, UiAction::ToggleTheme)?, 1);
+        click_painted_action(&mut app, UiAction::ToggleSettingsMenu)?;
+        assert_eq!(painted_action_count(&mut app, UiAction::ToggleTheme)?, 2);
+        click_painted_action(&mut app, UiAction::ToggleSidebar)?;
+        assert!(app.shell.sidebar_visible);
+        assert_eq!(painted_action_count(&mut app, UiAction::ToggleTheme)?, 1);
+
         click_painted_action(&mut app, UiAction::ToggleLanguageMenu)?;
         app.shell.dismiss_overlays();
 

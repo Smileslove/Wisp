@@ -13,6 +13,10 @@ use crate::{HitRegion, HitTarget, IndentStyle, Rect, ShellState, UiModel};
 use super::common::{active_block, center, centered_baseline, draw_elided, draw_hover};
 use super::editor::language_label;
 
+const STATUS_BUTTON: f32 = 24.0;
+const STATUS_INSET: f32 = 5.0;
+const STATUS_CONTROL_GAP: f32 = 2.0;
+
 pub(super) fn draw_status(
     frame: &mut Painter<'_, '_>,
     layout: &Layout,
@@ -22,13 +26,21 @@ pub(super) fn draw_status(
     palette: &Palette,
     hits: &mut Vec<HitRegion>,
 ) {
-    let mut left = if layout.sidebar_visible {
-        layout.top_bar.x + 10.0
-    } else {
-        layout.status.x + 6.0
-    };
-    if !layout.sidebar_visible {
-        let theme = Rect::new(layout.status.x + 5.0, layout.status.y + 1.0, 24.0, 24.0);
+    let settings = Rect::new(
+        layout.status.x + STATUS_INSET,
+        layout.status.y + 1.0,
+        STATUS_BUTTON,
+        STATUS_BUTTON,
+    );
+    draw_hover(frame, settings, state, palette, RADIUS_ROW);
+    icons::gear(frame, center(settings), palette.text_muted, layout.status);
+    hits.push((settings, HitTarget::ToggleSettingsMenu));
+
+    let theme_x = settings.right() + STATUS_CONTROL_GAP;
+    let available_theme_width = (layout.status.right() - STATUS_INSET - theme_x).max(0.0);
+    let mut left = settings.right() + 8.0;
+    if available_theme_width >= STATUS_BUTTON {
+        let theme = Rect::new(theme_x, layout.status.y + 1.0, STATUS_BUTTON, STATUS_BUTTON);
         draw_hover(frame, theme, state, palette, RADIUS_ROW);
         icons::appearance(frame, center(theme), palette.text_muted, layout.status);
         hits.push((theme, HitTarget::ToggleTheme));

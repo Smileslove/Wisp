@@ -118,8 +118,8 @@ impl ThemeMode {
     /// Short user-facing theme name.
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Dark => "Winc Night",
-            Self::Light => "Winc Day",
+            Self::Dark => "深色",
+            Self::Light => "浅色",
         }
     }
 }
@@ -154,5 +154,6 @@ mod tests {
         mode.toggle();
         assert_eq!(mode, ThemeMode::Light);
         assert_eq!(mode.background(), Color::hex(0xE9EBEF));
+        assert_eq!(mode.label(), "浅色");
     }
 }

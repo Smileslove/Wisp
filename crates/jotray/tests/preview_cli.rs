@@ -21,6 +21,8 @@ fn preview_cli_uses_actual_offscreen_path_without_touching_data_dir() -> Result<
         OsString::from("640"),
         OsString::from("--height"),
         OsString::from("420"),
+        OsString::from("--scene"),
+        OsString::from("settings-menu"),
     ];
 
     jotray::run_with_args(arguments)?;

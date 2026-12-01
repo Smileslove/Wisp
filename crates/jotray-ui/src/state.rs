@@ -4,7 +4,7 @@
 
 use std::cell::RefCell;
 
-use crate::layout::{hit, Layout, DEFAULT_SIDEBAR_WIDTH};
+use crate::layout::{Layout, DEFAULT_SIDEBAR_WIDTH};
 use crate::renderer::{
     active_caret_content_rect, document_content_height, draw_shell, DrawOutput, RenderCaches,
 };
@@ -23,6 +23,7 @@ pub enum SidebarView {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OpenMenu {
+    Settings,
     Language,
     LineEnding,
     Indent,
@@ -78,6 +79,7 @@ pub struct ShellState {
     tab_slots: Vec<(Rect, usize)>,
     tab_drag: Option<TabDrag>,
     pub(crate) open_menu: Option<OpenMenu>,
+    overlay_hit_start: usize,
     pub(crate) render_caches: RefCell<RenderCaches>,
     max_scroll_y: f32,
     max_sidebar_scroll_y: f32,
@@ -107,6 +109,7 @@ impl ShellState {
             tab_slots: Vec::new(),
             tab_drag: None,
             open_menu: None,
+            overlay_hit_start: 0,
             render_caches: RefCell::new(RenderCaches::default()),
             max_scroll_y: 0.0,
             max_sidebar_scroll_y: 0.0,
@@ -182,9 +185,24 @@ impl ShellState {
     /// Resolve a pointer press into a semantic application action.
     pub fn pointer_down(&mut self, x: f32, y: f32) -> Option<HitTarget> {
         self.pointer = Some((x, y));
-        let action = hit(&self.hits, x, y);
+        let hit = self
+            .hits
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, (rect, _))| rect.contains(x, y));
+        let action = hit.map(|(_, (_, target))| *target);
+        let settings_selection = self.open_menu == Some(OpenMenu::Settings)
+            && hit.is_some_and(|(index, (_, target))| {
+                index >= self.overlay_hit_start && is_settings_selection(*target)
+            });
+        let action_stays_in_open_menu = match self.open_menu {
+            Some(OpenMenu::Settings) => settings_selection || action.is_some_and(is_menu_toggle),
+            Some(_) => action.is_some_and(is_overlay_action),
+            None => true,
+        };
 
-        if self.open_menu.is_some() && !action.is_some_and(is_overlay_action) {
+        if !action_stays_in_open_menu {
             self.open_menu = None;
             return None;
         }
@@ -212,7 +230,7 @@ impl ShellState {
             self.search_focused = false;
             self.search_all_selected = false;
         }
-        if action.is_some_and(is_menu_selection) {
+        if settings_selection || action.is_some_and(is_menu_selection) {
             self.open_menu = None;
         }
         action
@@ -240,6 +258,10 @@ impl ShellState {
             }
             HitTarget::ToggleTheme => {
                 self.theme.toggle();
+                true
+            }
+            HitTarget::ToggleSettingsMenu => {
+                self.toggle_menu(OpenMenu::Settings);
                 true
             }
             HitTarget::ShowNotes => {
@@ -465,6 +487,7 @@ impl ShellState {
             self.max_scroll_y = result.max_scroll_y;
             self.max_sidebar_scroll_y = result.max_sidebar_scroll_y;
             self.caret_rect = result.caret_rect;
+            self.overlay_hit_start = result.overlay_hit_start;
             self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y);
             self.sidebar_scroll_y = self.sidebar_scroll_y.clamp(0.0, self.max_sidebar_scroll_y);
             self.last_tree = layout.tree;
@@ -491,7 +514,8 @@ impl ShellState {
 fn is_overlay_action(action: HitTarget) -> bool {
     matches!(
         action,
-        HitTarget::ToggleLanguageMenu
+        HitTarget::ToggleSettingsMenu
+            | HitTarget::ToggleLanguageMenu
             | HitTarget::ToggleLineEndingMenu
             | HitTarget::ToggleIndentMenu
             | HitTarget::NewDocument
@@ -501,6 +525,20 @@ fn is_overlay_action(action: HitTarget) -> bool {
             | HitTarget::SetLineEnding(_)
             | HitTarget::SetIndent(_)
     )
+}
+
+fn is_menu_toggle(action: HitTarget) -> bool {
+    matches!(
+        action,
+        HitTarget::ToggleSettingsMenu
+            | HitTarget::ToggleLanguageMenu
+            | HitTarget::ToggleLineEndingMenu
+            | HitTarget::ToggleIndentMenu
+    )
+}
+
+fn is_settings_selection(action: HitTarget) -> bool {
+    matches!(action, HitTarget::ToggleSidebar | HitTarget::ToggleTheme)
 }
 
 fn is_menu_selection(action: HitTarget) -> bool {
@@ -590,6 +628,11 @@ mod tests {
     #[test]
     fn popup_menus_are_mutually_exclusive_and_escape_dismisses_them() {
         let mut state = ShellState::default();
+        assert!(state.apply_local(HitTarget::ToggleSettingsMenu));
+        assert_eq!(state.open_menu, Some(OpenMenu::Settings));
+        assert!(state.apply_local(HitTarget::ToggleSettingsMenu));
+        assert_eq!(state.open_menu, None);
+        assert!(state.apply_local(HitTarget::ToggleSettingsMenu));
         assert!(state.apply_local(HitTarget::ToggleLanguageMenu));
         assert_eq!(state.open_menu, Some(OpenMenu::Language));
         assert!(state.apply_local(HitTarget::ToggleIndentMenu));
@@ -597,6 +640,70 @@ mod tests {
         assert!(state.dismiss_overlays());
         assert_eq!(state.open_menu, None);
         assert!(!state.dismiss_overlays());
+    }
+
+    #[test]
+    fn settings_rows_win_over_content_but_base_controls_only_dismiss() {
+        let model = MockModel::mixed();
+        let mut state = ShellState::default();
+        let mut renderer = UiRenderer::offscreen(800.0, 500.0, 1.0, state.theme)
+            .expect("offscreen renderer must load the platform fonts");
+
+        assert!(state.apply_local(HitTarget::ToggleSettingsMenu));
+        assert!(state.draw(&mut renderer, &model, "Saved"));
+        let new_document = state
+            .hit_regions()
+            .iter()
+            .find(|(_, action)| *action == HitTarget::NewDocument)
+            .map(|(rect, _)| *rect)
+            .expect("top bar must expose a new-document button");
+        assert_eq!(
+            state.pointer_down(
+                new_document.x + new_document.w / 2.0,
+                new_document.y + new_document.h / 2.0,
+            ),
+            None
+        );
+        assert_eq!(state.open_menu, None);
+
+        assert!(state.apply_local(HitTarget::ToggleSettingsMenu));
+        assert!(state.draw(&mut renderer, &model, "Saved"));
+        let theme_hits = state
+            .hit_regions()
+            .iter()
+            .filter(|(_, action)| *action == HitTarget::ToggleTheme)
+            .map(|(rect, _)| *rect)
+            .collect::<Vec<_>>();
+        assert_eq!(theme_hits.len(), 2);
+
+        let direct_theme = theme_hits[0];
+        assert_eq!(
+            state.pointer_down(
+                direct_theme.x + direct_theme.w / 2.0,
+                direct_theme.y + direct_theme.h / 2.0,
+            ),
+            None
+        );
+        assert_eq!(state.open_menu, None);
+        assert_eq!(state.theme, ThemeMode::Dark);
+
+        assert!(state.apply_local(HitTarget::ToggleSettingsMenu));
+        assert!(state.draw(&mut renderer, &model, "Saved"));
+        let settings_theme = state
+            .hit_regions()
+            .iter()
+            .rev()
+            .find(|(_, action)| *action == HitTarget::ToggleTheme)
+            .map(|(rect, _)| *rect)
+            .expect("settings menu must expose a theme row");
+        let action = state.pointer_down(
+            settings_theme.x + settings_theme.w / 2.0,
+            settings_theme.y + settings_theme.h / 2.0,
+        );
+        assert_eq!(action, Some(HitTarget::ToggleTheme));
+        assert_eq!(state.open_menu, None);
+        assert!(state.apply_local(action.expect("painted menu row must be actionable")));
+        assert_eq!(state.theme, ThemeMode::Light);
     }
 
     #[test]

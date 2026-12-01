@@ -19,6 +19,8 @@ pub enum PreviewScene {
     LineEndingMenu,
     /// Indentation menu.
     IndentMenu,
+    /// Settings menu.
+    SettingsMenu,
     /// Recoverable empty editor after all tabs close.
     ClosedTabs,
 }
@@ -100,6 +102,7 @@ impl CliOptions {
                         Some("language-menu") => PreviewScene::LanguageMenu,
                         Some("line-ending-menu") => PreviewScene::LineEndingMenu,
                         Some("indent-menu") => PreviewScene::IndentMenu,
+                        Some("settings-menu") => PreviewScene::SettingsMenu,
                         Some("closed-tabs") => PreviewScene::ClosedTabs,
                         _ => bail!("unknown preview scene"),
                     };
@@ -145,7 +148,7 @@ Options:\n\
   --data-dir PATH  Use an isolated note store (desktop mode only)\n\
   --preview PNG    Render the real shell offscreen without opening note storage\n\
   --light          Use the day theme for the preview\n\
-  --scene NAME     notes, search, language-menu, line-ending-menu, indent-menu, closed-tabs\n\
+  --scene NAME     notes, search, language-menu, line-ending-menu, indent-menu, settings-menu, closed-tabs\n\
   --scale 1|2      Preview pixel density (default: 2)\n\
   --width PX       Preview logical width (default: 1100)\n\
   --height PX      Preview logical height (default: 740)\n\

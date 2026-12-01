@@ -20,8 +20,6 @@ pub const ISLAND_GAP: f32 = 6.0;
 pub const TOP_BAR_END: f32 = ISLAND_MARGIN + TOP_BAR;
 /// Native-style bottom status height.
 pub const STATUS_HEIGHT: f32 = 26.0;
-/// Sidebar footer height.
-pub const SIDEBAR_FOOTER: f32 = 34.0;
 /// Default sidebar width.
 pub const DEFAULT_SIDEBAR_WIDTH: f32 = 300.0;
 /// Smallest useful sidebar width.
@@ -90,8 +88,6 @@ pub struct Layout {
     pub sidebar: Rect,
     /// Sidebar viewport shared by the flat note list and search results.
     pub tree: Rect,
-    /// Functional theme footer.
-    pub sidebar_footer: Rect,
     /// Sidebar toggle button, fixed beside the traffic lights.
     pub sidebar_button: Rect,
     /// Editor-island top bar.
@@ -133,22 +129,12 @@ impl Layout {
         } else {
             Rect::default()
         };
-        let sidebar_footer = if sidebar_visible {
-            Rect::new(
-                sidebar.x,
-                (body_height - SIDEBAR_FOOTER).max(TOP_BAR_END),
-                sidebar.w,
-                SIDEBAR_FOOTER.min((body_height - TOP_BAR_END).max(0.0)),
-            )
-        } else {
-            Rect::default()
-        };
         let tree = if sidebar_visible {
             Rect::new(
                 sidebar.x,
                 TOP_BAR_END,
                 sidebar.w,
-                (sidebar_footer.y - TOP_BAR_END).max(0.0),
+                (body_height - TOP_BAR_END).max(0.0),
             )
         } else {
             Rect::default()
@@ -189,7 +175,6 @@ impl Layout {
             sidebar_width,
             sidebar,
             tree,
-            sidebar_footer,
             sidebar_button,
             top_bar,
             tabs,
@@ -244,6 +229,7 @@ mod tests {
         assert_eq!(layout.top_bar, Rect::new(303.0, 6.0, 891.0, 40.0));
         assert_eq!(layout.editor.y, 46.0);
         assert_eq!(layout.tree.y, layout.top_bar.bottom());
+        assert_eq!(layout.tree.bottom(), layout.sidebar.bottom());
         assert_eq!(layout.status, Rect::new(0.0, 774.0, 1200.0, 26.0));
         assert_eq!(layout.sidebar.right() + ISLAND_GAP, layout.top_bar.x);
     }

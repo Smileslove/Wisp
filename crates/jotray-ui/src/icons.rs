@@ -197,3 +197,30 @@ pub fn appearance(frame: &mut Painter<'_, '_>, (cx, cy): (f32, f32), color: Colo
     let half = Rect::new(cx, cy - RING, RING, RING * 2.0).intersect(clip);
     frame.stroke(&[Stroke::Circle(cx, cy, RING / 2.0)], RING, color, half);
 }
+
+/// Draw Winc's compact line-style settings gear.
+pub fn gear(frame: &mut Painter<'_, '_>, center: (f32, f32), color: Color, clip: Rect) {
+    frame.stroke(&gear_shape(center, (4.6, 6.4, 1.9)), STROKE, color, clip);
+}
+
+fn gear_shape((cx, cy): (f32, f32), (root, tip, hub): (f32, f32, f32)) -> [Stroke; 33] {
+    let step = PI / 4.0;
+    let (base, top) = (step * 0.3, step * 0.17);
+    let at = |angle: f32, radius: f32| (cx + radius * angle.cos(), cy + radius * angle.sin());
+    let points: [(f32, f32); 32] = std::array::from_fn(|index| {
+        let angle = (index / 4) as f32 * step;
+        match index % 4 {
+            0 => at(angle - base, root),
+            1 => at(angle - top, tip),
+            2 => at(angle + top, tip),
+            _ => at(angle + base, root),
+        }
+    });
+    std::array::from_fn(|index| match points.get(index) {
+        Some(&point) => {
+            let next = points[(index + 1) % points.len()];
+            Stroke::Line(point.0, point.1, next.0, next.1)
+        }
+        None => Stroke::Circle(cx, cy, hub),
+    })
+}

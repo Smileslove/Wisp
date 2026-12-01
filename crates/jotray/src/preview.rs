@@ -44,6 +44,9 @@ pub fn render_preview(options: &PreviewOptions) -> Result<()> {
         PreviewScene::IndentMenu => {
             shell.apply_local(UiAction::ToggleIndentMenu);
         }
+        PreviewScene::SettingsMenu => {
+            shell.apply_local(UiAction::ToggleSettingsMenu);
+        }
         PreviewScene::ClosedTabs => {
             for index in 0..model.workspace().documents.len() {
                 model.close_document(index)?;
@@ -52,7 +55,7 @@ pub fn render_preview(options: &PreviewOptions) -> Result<()> {
         }
     }
     let view = AppView::new(&model, 4)?;
-    if !shell.draw(&mut renderer, &view, "Saved locally") {
+    if !shell.draw(&mut renderer, &view, "") {
         bail!("WinC did not produce an offscreen frame");
     }
     let image = renderer

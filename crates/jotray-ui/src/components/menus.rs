@@ -61,6 +61,27 @@ pub(super) fn draw_overlays(
         return;
     };
     match menu {
+        OpenMenu::Settings => {
+            let Some(anchor) = action_rect(hits, HitTarget::ToggleSettingsMenu) else {
+                return;
+            };
+            let choices = [
+                ("显示侧栏", state.sidebar_visible, HitTarget::ToggleSidebar),
+                ("深色模式", state.theme.is_dark(), HitTarget::ToggleTheme),
+            ];
+            let card = popup_above(
+                anchor,
+                132.0,
+                POPUP_PAD * 2.0 + POPUP_ROW * choices.len() as f32,
+                layout.window,
+            );
+            draw_popup(frame, card, palette, layout.window);
+            for (index, (label, selected, action)) in choices.into_iter().enumerate() {
+                let row = popup_row(card, index);
+                draw_menu_row(frame, row, label, selected, true, state, palette, card);
+                hits.push((row, action));
+            }
+        }
         OpenMenu::Language => {
             let Some(anchor) = action_rect(hits, HitTarget::ToggleLanguageMenu) else {
                 return;
