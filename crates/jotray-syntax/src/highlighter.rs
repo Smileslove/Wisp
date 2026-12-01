@@ -1,4 +1,4 @@
-//! Syntax highlighting engine using tree-sitter (when available)
+//! Lightweight regular-expression syntax highlighting engine.
 
 use crate::languages::Language;
 use crate::theme::Theme;
@@ -93,8 +93,12 @@ impl Highlighter {
         let mut highlights = Vec::new();
 
         match self.language {
-            Language::JavaScript | Language::TypeScript => {
+            Language::JavaScript => {
                 highlights.extend(self._find_js_highlights(content));
+            }
+            Language::TypeScript => {
+                highlights.extend(self._find_js_highlights(content));
+                highlights.extend(self._find_typescript_highlights(content));
             }
             Language::Python => {
                 highlights.extend(self._find_python_highlights(content));
@@ -105,9 +109,16 @@ impl Highlighter {
             Language::Json => {
                 highlights.extend(self._find_json_highlights(content));
             }
+            Language::Markdown => {
+                highlights.extend(self._find_markdown_highlights(content));
+            }
+            Language::Html | Language::Xml => {
+                highlights.extend(self._find_markup_highlights(content));
+            }
             Language::Bash | Language::Sql => {
                 highlights.extend(self._find_bash_sql_highlights(content));
             }
+            Language::Text | Language::Unknown => {}
             _ => {
                 // Generic highlighting for other languages
                 highlights.extend(self._find_generic_highlights(content));
@@ -264,18 +275,146 @@ impl Highlighter {
         highlights
     }
 
+    fn _find_markdown_highlights(&self, content: &str) -> Vec<Highlight> {
+        let mut highlights = Vec::new();
+        let trimmed = content.trim_start();
+        let leading = content.len().saturating_sub(trimmed.len());
+
+        if let Some(hashes) = markdown_heading_prefix(trimmed) {
+            highlights.push(Highlight {
+                start: leading,
+                end: leading + hashes,
+                kind: HighlightKind::Keyword,
+            });
+            let text_start = leading + hashes + 1;
+            if text_start < content.len() {
+                highlights.push(Highlight {
+                    start: text_start,
+                    end: content.len(),
+                    kind: HighlightKind::Type,
+                });
+            }
+            return highlights;
+        }
+
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            highlights.push(Highlight {
+                start: leading,
+                end: content.len(),
+                kind: HighlightKind::String,
+            });
+            return highlights;
+        }
+
+        if let Some(marker_len) = markdown_marker_len(trimmed) {
+            highlights.push(Highlight {
+                start: leading,
+                end: leading + marker_len,
+                kind: HighlightKind::Operator,
+            });
+        }
+
+        highlights.extend(markdown_inline_code(content));
+        highlights.extend(markdown_links(content));
+        highlights
+    }
+
+    fn _find_typescript_highlights(&self, content: &str) -> Vec<Highlight> {
+        let mut highlights = Vec::new();
+        static TS_KEYWORDS: OnceLock<Option<Regex>> = OnceLock::new();
+        static TS_TYPES: OnceLock<Option<Regex>> = OnceLock::new();
+
+        if let Some(re) = TS_KEYWORDS.get_or_init(|| {
+            Regex::new(
+                r"\b(interface|type|enum|implements|namespace|declare|public|private|protected|readonly|abstract)\b",
+            )
+            .ok()
+        }) {
+            for matched in re.find_iter(content) {
+                highlights.push(Highlight {
+                    start: matched.start(),
+                    end: matched.end(),
+                    kind: HighlightKind::Keyword,
+                });
+            }
+        }
+
+        if let Some(re) = TS_TYPES.get_or_init(|| {
+            Regex::new(r"\b(string|number|boolean|unknown|any|void|never|object)\b").ok()
+        }) {
+            for matched in re.find_iter(content) {
+                highlights.push(Highlight {
+                    start: matched.start(),
+                    end: matched.end(),
+                    kind: HighlightKind::Type,
+                });
+            }
+        }
+        highlights
+    }
+
+    fn _find_markup_highlights(&self, content: &str) -> Vec<Highlight> {
+        let mut highlights = Vec::new();
+        static TAGS: OnceLock<Option<Regex>> = OnceLock::new();
+        static ATTRIBUTES: OnceLock<Option<Regex>> = OnceLock::new();
+
+        if let Some(re) = TAGS.get_or_init(|| Regex::new(r"<[!/?]?([A-Za-z][A-Za-z0-9:_-]*)").ok())
+        {
+            for captures in re.captures_iter(content) {
+                if let Some(matched) = captures.get(1) {
+                    highlights.push(Highlight {
+                        start: matched.start(),
+                        end: matched.end(),
+                        kind: HighlightKind::Type,
+                    });
+                }
+            }
+        }
+
+        if let Some(re) = ATTRIBUTES.get_or_init(|| {
+            Regex::new(r#"([A-Za-z_:][A-Za-z0-9:._-]*)\s*=\s*("[^"]*"|'[^']*')"#).ok()
+        }) {
+            for captures in re.captures_iter(content) {
+                if let Some(name) = captures.get(1) {
+                    highlights.push(Highlight {
+                        start: name.start(),
+                        end: name.end(),
+                        kind: HighlightKind::Variable,
+                    });
+                }
+                if let Some(value) = captures.get(2) {
+                    highlights.push(Highlight {
+                        start: value.start(),
+                        end: value.end(),
+                        kind: HighlightKind::String,
+                    });
+                }
+            }
+        }
+        highlights
+    }
+
     fn _find_bash_sql_highlights(&self, content: &str) -> Vec<Highlight> {
         let mut highlights = Vec::new();
 
-        static CMD_KEYWORDS: OnceLock<Regex> = OnceLock::new();
-        let re = CMD_KEYWORDS.get_or_init(|| {
-            if self.language == Language::Bash {
-                Regex::new(r"\b(if|then|else|fi|for|do|done|while|case|esac|function|select)\b").unwrap()
-            } else {
-                Regex::new(r"\b(SELECT|FROM|WHERE|JOIN|INSERT|UPDATE|DELETE|CREATE|DROP|ALTER|PRIMARY|KEY)\b")
-                    .unwrap()
-            }
-        });
+        static BASH_KEYWORDS: OnceLock<Option<Regex>> = OnceLock::new();
+        static SQL_KEYWORDS: OnceLock<Option<Regex>> = OnceLock::new();
+        let re = if self.language == Language::Bash {
+            BASH_KEYWORDS.get_or_init(|| {
+                Regex::new(r"\b(if|then|else|fi|for|do|done|while|case|esac|function|select)\b")
+                    .ok()
+            })
+        } else {
+            SQL_KEYWORDS.get_or_init(|| {
+                Regex::new(
+                    r"(?i)\b(SELECT|FROM|WHERE|JOIN|INSERT|INTO|UPDATE|DELETE|CREATE|DROP|ALTER|PRIMARY|KEY|ORDER|GROUP|BY|VALUES|LIMIT)\b",
+                )
+                .ok()
+            })
+        };
+        let Some(re) = re else {
+            return highlights;
+        };
         for cap in re.captures_iter(content) {
             if let Some(m) = cap.get(0) {
                 highlights.push(Highlight {
@@ -322,6 +461,85 @@ impl Highlighter {
     }
 }
 
+fn markdown_heading_prefix(content: &str) -> Option<usize> {
+    let hashes = content.bytes().take_while(|byte| *byte == b'#').count();
+    (1..=6)
+        .contains(&hashes)
+        .then(|| content.as_bytes().get(hashes))
+        .flatten()
+        .filter(|byte| **byte == b' ')
+        .map(|_| hashes)
+}
+
+fn markdown_marker_len(content: &str) -> Option<usize> {
+    if content.starts_with("> ")
+        || content.starts_with("- ")
+        || content.starts_with("* ")
+        || content.starts_with("+ ")
+    {
+        return Some(1);
+    }
+    let digits = content
+        .bytes()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
+    (digits > 0 && content.as_bytes().get(digits..digits + 2) == Some(b". ")).then_some(digits + 1)
+}
+
+fn markdown_inline_code(content: &str) -> Vec<Highlight> {
+    let mut highlights = Vec::new();
+    let mut cursor = 0usize;
+    while let Some(relative_start) = content[cursor..].find('`') {
+        let start = cursor + relative_start;
+        let body_start = start + 1;
+        let Some(relative_end) = content[body_start..].find('`') else {
+            break;
+        };
+        let end = body_start + relative_end + 1;
+        highlights.push(Highlight {
+            start,
+            end,
+            kind: HighlightKind::String,
+        });
+        cursor = end;
+    }
+    highlights
+}
+
+fn markdown_links(content: &str) -> Vec<Highlight> {
+    let mut highlights = Vec::new();
+    let mut cursor = 0usize;
+    while let Some(relative_start) = content[cursor..].find('[') {
+        let start = cursor + relative_start;
+        let label_start = start + 1;
+        let Some(relative_middle) = content[label_start..].find("](") else {
+            break;
+        };
+        let middle = label_start + relative_middle;
+        let url_start = middle + 2;
+        let Some(relative_end) = content[url_start..].find(')') else {
+            break;
+        };
+        let end = url_start + relative_end + 1;
+        if label_start < middle {
+            highlights.push(Highlight {
+                start: label_start,
+                end: middle,
+                kind: HighlightKind::Function,
+            });
+        }
+        if url_start + 1 < end {
+            highlights.push(Highlight {
+                start: url_start,
+                end: end - 1,
+                kind: HighlightKind::String,
+            });
+        }
+        cursor = end;
+    }
+    highlights
+}
+
 impl Default for Highlighter {
     fn default() -> Self {
         Self {
@@ -356,5 +574,147 @@ mod tests {
         assert_eq!(lines.len(), 3);
         assert_eq!(lines[0].line_number, 1);
         assert_eq!(lines[1].line_number, 2);
+    }
+
+    #[test]
+    fn text_and_unknown_do_not_produce_syntax_spans() {
+        for language in [Language::Text, Language::Unknown] {
+            let line = Highlighter::new(language, Theme::dark())
+                .highlight_line(1, "Meeting at 10:30 with \"Alice\"");
+            assert!(line.highlights.is_empty());
+        }
+    }
+
+    #[test]
+    fn markdown_highlights_headings_inline_code_and_links() {
+        let highlighter = Highlighter::new(Language::Markdown, Theme::dark());
+        let heading = highlighter.highlight_line(1, "## Release notes");
+        assert!(heading
+            .highlights
+            .iter()
+            .any(|highlight| highlight.kind == HighlightKind::Keyword));
+        assert!(heading
+            .highlights
+            .iter()
+            .any(|highlight| highlight.kind == HighlightKind::Type));
+
+        let body = highlighter.highlight_line(2, "Use `cargo test` and read [docs](guide.md)");
+        assert!(body
+            .highlights
+            .iter()
+            .any(|highlight| highlight.kind == HighlightKind::String));
+        assert!(body
+            .highlights
+            .iter()
+            .any(|highlight| highlight.kind == HighlightKind::Function));
+    }
+
+    #[test]
+    fn bash_and_sql_keyword_regexes_are_independent_and_sql_is_case_insensitive() {
+        let bash = Highlighter::new(Language::Bash, Theme::dark())
+            .highlight_line(1, "if ready; then echo ok; fi");
+        assert!(bash
+            .highlights
+            .iter()
+            .any(|highlight| highlight.kind == HighlightKind::Keyword));
+
+        let sql = Highlighter::new(Language::Sql, Theme::dark())
+            .highlight_line(1, "select title from notes where archived = false");
+        assert!(sql.highlights.iter().any(|highlight| {
+            highlight.kind == HighlightKind::Keyword
+                && &sql.content[highlight.start..highlight.end] == "select"
+        }));
+        assert!(sql.highlights.iter().any(|highlight| {
+            highlight.kind == HighlightKind::Keyword
+                && &sql.content[highlight.start..highlight.end] == "from"
+        }));
+    }
+
+    #[test]
+    fn typescript_and_markup_have_representative_visible_spans() {
+        let typescript = Highlighter::new(Language::TypeScript, Theme::dark())
+            .highlight_line(1, "interface User { name: string; active: boolean }");
+        assert!(typescript
+            .highlights
+            .iter()
+            .any(|highlight| highlight.kind == HighlightKind::Keyword));
+        assert!(typescript
+            .highlights
+            .iter()
+            .any(|highlight| highlight.kind == HighlightKind::Type));
+
+        for (language, line) in [
+            (Language::Html, "<section class=\"note\">Hello</section>"),
+            (Language::Xml, "<note id=\"1\"><body>Hello</body></note>"),
+        ] {
+            let highlighted = Highlighter::new(language, Theme::dark()).highlight_line(1, line);
+            assert!(highlighted
+                .highlights
+                .iter()
+                .any(|highlight| highlight.kind == HighlightKind::Type));
+            assert!(highlighted
+                .highlights
+                .iter()
+                .any(|highlight| highlight.kind == HighlightKind::Variable));
+            assert!(highlighted
+                .highlights
+                .iter()
+                .any(|highlight| highlight.kind == HighlightKind::String));
+        }
+    }
+
+    #[test]
+    fn detected_language_drives_matching_highlight_rules() {
+        let cases = [
+            (
+                r#"{"snippet":"fn main() { println!(\"hello\"); }"}"#,
+                Language::Json,
+                HighlightKind::String,
+            ),
+            (
+                "<!doctype html><html lang=\"en\"><body>Hello</body></html>",
+                Language::Html,
+                HighlightKind::Type,
+            ),
+            (
+                "<?xml version=\"1.0\"?><note id=\"1\"><body>Hello</body></note>",
+                Language::Xml,
+                HighlightKind::Variable,
+            ),
+            (
+                "interface User { name: string }\nexport const user: User = { name: \"A\" };",
+                Language::TypeScript,
+                HighlightKind::Type,
+            ),
+            (
+                "const greet = (name) => { console.log(name); };",
+                Language::JavaScript,
+                HighlightKind::Keyword,
+            ),
+        ];
+
+        for (content, expected_language, expected_kind) in cases {
+            let detection = crate::detect_content(content);
+            assert_eq!(detection.language, expected_language, "{content:?}");
+            let highlighted = Highlighter::new(detection.language, Theme::dark())
+                .highlight_lines(content)
+                .into_iter()
+                .flat_map(|line| line.highlights)
+                .collect::<Vec<_>>();
+            assert!(
+                highlighted
+                    .iter()
+                    .any(|highlight| highlight.kind == expected_kind),
+                "{expected_language:?} produced no {expected_kind:?} span"
+            );
+        }
+
+        let prose = "今天要讨论 fn main() 的命名，以及 TypeScript interface 的教学顺序。";
+        let detection = crate::detect_content(prose);
+        assert_eq!(detection.language, Language::Text);
+        assert!(Highlighter::new(detection.language, Theme::dark())
+            .highlight_lines(prose)
+            .iter()
+            .all(|line| line.highlights.is_empty()));
     }
 }

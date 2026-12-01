@@ -19,6 +19,7 @@ pub enum Language {
     Css,
     Bash,
     Sql,
+    Markdown,
     #[default]
     Text,
     Unknown,
@@ -27,7 +28,7 @@ pub enum Language {
 impl Language {
     /// Detect language from file extension or language hint
     pub fn detect(hint: &str) -> Self {
-        match hint.to_lowercase().as_str() {
+        match hint.trim().to_ascii_lowercase().as_str() {
             "js" | "javascript" | "mjs" => Language::JavaScript,
             "ts" | "typescript" | "tsx" => Language::TypeScript,
             "py" | "python" => Language::Python,
@@ -44,6 +45,7 @@ impl Language {
             "css" | "scss" | "sass" => Language::Css,
             "bash" | "sh" | "shell" => Language::Bash,
             "sql" | "sqlite" | "postgres" | "mysql" => Language::Sql,
+            "md" | "markdown" => Language::Markdown,
             "txt" | "text" => Language::Text,
             _ => Language::Unknown,
         }
@@ -68,6 +70,7 @@ impl Language {
             Language::Css => "CSS",
             Language::Bash => "Bash",
             Language::Sql => "SQL",
+            Language::Markdown => "Markdown",
             Language::Text => "Text",
             Language::Unknown => "Unknown",
         }
@@ -92,8 +95,34 @@ impl Language {
             Language::Css => vec!["css"],
             Language::Bash => vec!["sh", "bash"],
             Language::Sql => vec!["sql"],
+            Language::Markdown => vec!["md", "markdown"],
             Language::Text => vec!["txt"],
             Language::Unknown => vec![],
+        }
+    }
+
+    /// Stable lowercase identifier used by persistence and UI actions.
+    pub const fn canonical_id(self) -> &'static str {
+        match self {
+            Language::JavaScript => "javascript",
+            Language::TypeScript => "typescript",
+            Language::Python => "python",
+            Language::Java => "java",
+            Language::Go => "go",
+            Language::Rust => "rust",
+            Language::C => "c",
+            Language::Cpp => "cpp",
+            Language::Json => "json",
+            Language::Yaml => "yaml",
+            Language::Toml => "toml",
+            Language::Xml => "xml",
+            Language::Html => "html",
+            Language::Css => "css",
+            Language::Bash => "bash",
+            Language::Sql => "sql",
+            Language::Markdown => "markdown",
+            Language::Text => "text",
+            Language::Unknown => "unknown",
         }
     }
 }
@@ -113,11 +142,13 @@ mod tests {
         assert_eq!(Language::detect("javascript"), Language::JavaScript);
         assert_eq!(Language::detect("python"), Language::Python);
         assert_eq!(Language::detect("json"), Language::Json);
+        assert_eq!(Language::detect("md"), Language::Markdown);
     }
 
     #[test]
     fn test_language_display() {
         assert_eq!(Language::Rust.display_name(), "Rust");
         assert_eq!(Language::Cpp.display_name(), "C++");
+        assert_eq!(Language::Markdown.canonical_id(), "markdown");
     }
 }
