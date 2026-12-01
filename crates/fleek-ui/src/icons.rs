@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Adapted from Winc at commit d92e169e1ad59ee0512ce444d9adfd29a1ac541d:
-// crates/winc-app/src/icons.rs and src/icons/settings.rs.
+// crates/winc-app/src/icons.rs, src/icons/files.rs, and src/icons/settings.rs.
 // Modifications: retained the small icon subset used by Fleek, removed Winc
 // business-domain icons, and split compound strokes into cacheable groups.
 
@@ -15,6 +15,9 @@ use crate::Rect;
 const STROKE: f32 = 1.25;
 const CHEVRON_STROKE: f32 = 1.2;
 const SIDEBAR_WIDTH: f32 = 16.0;
+
+/// Horizontal slot reserved for Winc's file icons.
+pub const FILE_WIDTH: f32 = 12.0;
 
 /// Direction of a chevron icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,6 +151,41 @@ pub fn files(frame: &mut Painter<'_, '_>, (cx, cy): (f32, f32), color: Color, cl
             Stroke::Arc(x + r, y + r, r, -PI, -FRAC_PI_2),
             Stroke::Line(x + r, y, fx + fw - 3.5, y),
             Stroke::Line(x, y + r, x, fy + fh - 3.5),
+        ],
+        STROKE,
+        color,
+        clip,
+    );
+}
+
+/// Draw Winc's folded-page text-file icon for a note document.
+pub fn note(frame: &mut Painter<'_, '_>, (cx, cy): (f32, f32), color: Color, clip: Rect) {
+    let (w, h, r) = (9.5, 12.0, 3.0);
+    let (x, y) = (cx - w / 2.0, cy - h / 2.0);
+    let (right, bottom, fold) = (x + w, y + h, w * 0.3);
+    frame.stroke(
+        &[
+            Stroke::Arc(x + r, y + r, r, -PI, -FRAC_PI_2),
+            Stroke::Line(x + r, y, right - fold, y),
+            Stroke::Line(right - fold, y, right, y + fold),
+            Stroke::Line(right, y + fold, right, bottom - r),
+            Stroke::Arc(right - r, bottom - r, r, 0.0, FRAC_PI_2),
+            Stroke::Line(right - r, bottom, x + r, bottom),
+            Stroke::Arc(x + r, bottom - r, r, FRAC_PI_2, PI),
+            Stroke::Line(x, bottom - r, x, y + r),
+            Stroke::Line(right - fold, y, right - fold, y + fold - r),
+            Stroke::Arc(right - fold + r, y + fold - r, r, FRAC_PI_2, PI),
+            Stroke::Line(right - fold + r, y + fold, right, y + fold),
+        ],
+        STROKE,
+        color,
+        clip,
+    );
+    frame.stroke(
+        &[
+            Stroke::Line(cx - 2.5, cy - 1.5, cx + 2.5, cy - 1.5),
+            Stroke::Line(cx - 2.5, cy + 1.0, cx + 2.5, cy + 1.0),
+            Stroke::Line(cx - 2.5, cy + 3.5, cx + 0.75, cy + 3.5),
         ],
         STROKE,
         color,

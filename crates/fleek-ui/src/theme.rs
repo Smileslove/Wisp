@@ -25,6 +25,8 @@ pub(crate) struct Palette {
     pub editor_bg: Color,
     /// Active document tab fill.
     pub tab_fill: Color,
+    /// Divider between adjacent unselected document tabs.
+    pub tab_divider: Color,
     /// Subtle separators.
     pub border: Color,
     /// Primary UI and editor text.

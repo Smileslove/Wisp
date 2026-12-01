@@ -20,7 +20,22 @@ pub(super) fn centered_baseline(
     rect: Rect,
 ) -> f32 {
     let metrics = frame.metrics(kind, size);
-    rect.y + (rect.h + metrics.ascent - metrics.descent) / 2.0
+    match kind {
+        // Winc centers UI labels by their visible letter heights, then snaps
+        // the baseline to a logical pixel. Font ascenders alone sit too low.
+        FontKind::Ui => {
+            (rect.y + rect.h / 2.0 + (metrics.x_height + metrics.cap_height) / 4.0).round()
+        }
+        FontKind::Mono => rect.y + (rect.h + metrics.ascent - metrics.descent) / 2.0,
+    }
+}
+
+/// Align a UI icon with the label's optical center, snapped to half a pixel.
+pub(super) fn ui_icon_center_y(frame: &Painter<'_, '_>, size: f32, rect: Rect) -> f32 {
+    let metrics = frame.metrics(FontKind::Ui, size);
+    let optical_center = (metrics.x_height + metrics.cap_height) / 4.0;
+    let center = centered_baseline(frame, FontKind::Ui, size, rect) - optical_center;
+    (center * 2.0).round() / 2.0
 }
 
 #[allow(clippy::too_many_arguments)]

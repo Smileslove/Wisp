@@ -48,10 +48,10 @@ pub const RADIUS_TAB: f32 = 8.0;
 pub const RADIUS_ISLAND: f32 = 10.0;
 /// Editor code font size.
 pub const CODE_FONT: f32 = 14.0;
-/// General UI font size.
-pub const UI_FONT: f32 = 13.0;
+/// General UI font size, tuned to the supplied WinC reference's monospaced labels.
+pub const UI_FONT: f32 = 14.0;
 /// Secondary UI font size.
-pub const UI_FONT_SMALL: f32 = 12.0;
+pub const UI_FONT_SMALL: f32 = UI_FONT - 1.0;
 /// Winc's 13px-to-20px line-height ratio.
 pub const LINE_HEIGHT_RATIO: f32 = 20.0 / 13.0;
 /// Code line height, rounded to a whole logical pixel.

@@ -9,7 +9,7 @@
 use std::f32::consts::{FRAC_PI_2, PI};
 use std::time::Instant;
 
-use winc_render::{FontWeights, Frame, Renderer};
+use winc_render::{FontSpec, FontWeights, Frame, Renderer};
 
 use crate::{Rect, ThemeMode, Window};
 
@@ -80,6 +80,27 @@ impl Faux {
 pub(crate) struct Metrics {
     pub(crate) ascent: f32,
     pub(crate) descent: f32,
+    pub(crate) x_height: f32,
+    pub(crate) cap_height: f32,
+}
+
+/// The supplied WinC reference uses monospaced interface text. Configure the
+/// UI font slot independently so editor font changes cannot restyle the shell.
+/// Native windows and offscreen previews must use the same choice and fallback.
+fn shell_font() -> FontSpec {
+    #[cfg(target_os = "macos")]
+    {
+        // Use WinC's system-monospace path directly, avoiding a CoreText scan.
+        FontSpec::Path("/System/Library/Fonts/SFNSMono.ttf".into())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        FontSpec::Name("Consolas".into())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        FontSpec::Name("monospace".into())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -137,11 +158,12 @@ impl UiRenderer {
     /// Create a renderer targeting a native Fleek window.
     pub fn new(window: &Window, theme: ThemeMode) -> Result<Self, String> {
         let normal = winc_render::FONT_WEIGHT_NORMAL;
+        let ui_font = shell_font();
         Renderer::new(
             window.shared(),
             theme.background().native(),
             &[],
-            &[],
+            std::slice::from_ref(&ui_font),
             &[],
             FontWeights {
                 ui: normal,
@@ -159,13 +181,14 @@ impl UiRenderer {
         scale: f32,
         theme: ThemeMode,
     ) -> Result<Self, String> {
+        let ui_font = shell_font();
         Renderer::offscreen(
             width,
             height,
             scale,
             theme.background().native(),
             None,
-            None,
+            Some(&ui_font),
         )
         .map(|inner| Self { inner })
     }
@@ -319,6 +342,8 @@ impl Painter<'_, '_> {
         Metrics {
             ascent: metrics.ascent,
             descent: metrics.descent,
+            x_height: metrics.x_height,
+            cap_height: metrics.cap_height,
         }
     }
 

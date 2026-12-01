@@ -6,17 +6,39 @@
 
 use crate::backend::{FontKind, Painter, Stroke};
 use crate::icons;
-use crate::layout::{
-    Layout, BUTTON, RADIUS_ROW, RADIUS_TAB, TAB_GAP, TAB_HEIGHT, UI_FONT, UI_FONT_SMALL,
-};
-use crate::theme::Palette;
+use crate::layout::{Layout, BUTTON, RADIUS_ROW, RADIUS_TAB, TAB_GAP, TAB_HEIGHT, UI_FONT};
+use crate::theme::{mix, Palette, BLACK, WHITE};
 use crate::{HitTarget, Rect, ShellState, SidebarView, UiModel};
 
-use super::common::{center, centered_baseline, draw_elided, draw_hover, draw_outline, hovered};
+use super::common::{
+    center, centered_baseline, draw_elided, draw_hover, hovered, ui_icon_center_y,
+};
 use super::DrawOutput;
 
 const TAB_WIDTH_MIN: f32 = 80.0;
 const TAB_WIDTH_MAX: f32 = 180.0;
+// Winc's tab chrome: leading inset, file icon, label gap, trailing gap,
+// close target, and trailing inset. Long names may use the available strip.
+const TAB_ICON_INSET: f32 = 10.0;
+const TAB_LABEL_GAP: f32 = 7.0;
+const TAB_CLOSE_GAP: f32 = 6.0;
+const TAB_CLOSE_SIZE: f32 = 16.0;
+const TAB_END_INSET: f32 = 6.0;
+const TAB_CHROME: f32 = TAB_ICON_INSET
+    + icons::FILE_WIDTH
+    + TAB_LABEL_GAP
+    + TAB_CLOSE_GAP
+    + TAB_CLOSE_SIZE
+    + TAB_END_INSET;
+const TAB_DIVIDER_HEIGHT: f32 = 14.0;
+
+// Match Winc's icon-only sidebar segments, including the two-pixel track rim.
+const SEGMENT_WIDTH: f32 = 28.0;
+const SEGMENT_HEIGHT: f32 = 22.0;
+const SEGMENT_SPACING: f32 = 2.0;
+const SEGMENT_PADDING: f32 = 2.0;
+const SEGMENT_TOGGLE_GAP: f32 = 6.0;
+const SEGMENT_RIGHT_INSET: f32 = 8.0;
 
 pub(super) fn open_document_indices(model: &dyn UiModel) -> Vec<usize> {
     (0..model.open_tab_count())
@@ -96,96 +118,14 @@ pub(super) fn draw_top_bar(
         .push((layout.sidebar_button, HitTarget::ToggleSidebar));
 
     if layout.sidebar_visible {
-        let left = (layout.sidebar_button.right() + 4.0).max(layout.sidebar.x + 8.0);
-        let track = Rect::new(
-            left,
-            layout.sidebar.y + 7.0,
-            (layout.sidebar.right() - left - 8.0).max(0.0),
-            26.0,
-        );
-        if track.w > 8.0 {
-            frame.rect_clipped(track, palette.hover, RADIUS_TAB, layout.sidebar);
-            let half = track.w / 2.0;
-            for (index, (label, target, selected)) in [
-                (
-                    "Notes",
-                    HitTarget::ShowNotes,
-                    state.sidebar_view == SidebarView::Notes,
-                ),
-                (
-                    "Search",
-                    HitTarget::ShowSearch,
-                    state.sidebar_view == SidebarView::Search,
-                ),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let segment = Rect::new(track.x + index as f32 * half, track.y, half, track.h);
-                if selected {
-                    frame.rect_clipped(
-                        segment.inset(1.5, 1.5),
-                        palette.tab_fill,
-                        RADIUS_ROW,
-                        layout.sidebar,
-                    );
-                    draw_outline(
-                        frame,
-                        segment.inset(1.5, 1.5),
-                        palette.border,
-                        RADIUS_ROW,
-                        layout.sidebar,
-                    );
-                } else if hovered(state, segment) {
-                    frame.rect_clipped(segment, palette.hover, RADIUS_ROW, layout.sidebar);
-                }
-                let icon_x = if segment.w >= 62.0 {
-                    segment.x + 15.0
-                } else {
-                    segment.x + segment.w / 2.0
-                };
-                let icon_color = if hovered(state, segment) {
-                    palette.text
-                } else {
-                    palette.text_muted
-                };
-                if index == 0 {
-                    icons::files(
-                        frame,
-                        (icon_x, segment.y + segment.h / 2.0),
-                        icon_color,
-                        layout.sidebar,
-                    );
-                } else {
-                    icons::search(
-                        frame,
-                        (icon_x, segment.y + segment.h / 2.0),
-                        icon_color,
-                        layout.sidebar,
-                    );
-                }
-                if segment.w >= 62.0 {
-                    draw_elided(
-                        frame,
-                        FontKind::Ui,
-                        UI_FONT_SMALL,
-                        segment.x + 27.0,
-                        centered_baseline(frame, FontKind::Ui, UI_FONT_SMALL, segment),
-                        label,
-                        (segment.w - 31.0).max(0.0),
-                        icon_color,
-                        layout.sidebar,
-                    );
-                }
-                output.hits.push((segment, target));
-            }
-        }
+        draw_view_switch(frame, layout, state, palette, output);
     }
 
     let button_y = layout.top_bar.y + (layout.top_bar.h - BUTTON) / 2.0;
     let available = layout.tabs.w;
     let plus_room = BUTTON + TAB_GAP;
     let tabs_room = (available - plus_room).max(0.0);
+    let tab_width_limit = tabs_room.max(TAB_WIDTH_MAX);
     let documents = open_document_indices(model);
     let active_document_index = model.active_document_index();
     let active = documents
@@ -196,14 +136,16 @@ pub(super) fn draw_top_bar(
         .iter()
         .map(|&index| {
             model.document(index).map_or(TAB_WIDTH_MIN, |document| {
-                (frame.measure(FontKind::Ui, UI_FONT, document.name) + 42.0)
-                    .clamp(TAB_WIDTH_MIN, TAB_WIDTH_MAX)
+                (frame.measure(FontKind::Ui, UI_FONT, document.name) + TAB_CHROME)
+                    .ceil()
+                    .clamp(TAB_WIDTH_MIN, tab_width_limit)
             })
         })
         .collect();
     let (start, end) = visible_tab_span(&natural_widths, active, tabs_room);
 
     let mut x = layout.tabs.x;
+    let mut previous_plain = false;
     for tab_index in start..end {
         let document_index = documents[tab_index];
         let Some(document) = model.document(document_index) else {
@@ -221,46 +163,82 @@ pub(super) fn draw_top_bar(
             TAB_HEIGHT,
         );
         let active_tab = Some(document_index) == active_document_index;
+        let tab_hovered = hovered(state, tab);
+        let dragged = state
+            .tab_drag()
+            .is_some_and(|(from, _, moving)| moving && from == document_index);
+        let plain = !active_tab && !tab_hovered && !dragged;
+        if previous_plain && plain {
+            let divider = Rect::new(
+                tab.x - TAB_GAP / 2.0 - 0.5,
+                tab.y + (tab.h - TAB_DIVIDER_HEIGHT) / 2.0,
+                1.0,
+                TAB_DIVIDER_HEIGHT,
+            );
+            frame.rect_clipped(divider, palette.tab_divider, 0.0, layout.top_bar);
+        }
+        previous_plain = plain;
         if active_tab {
             frame.rect_clipped(tab, palette.tab_fill, RADIUS_TAB, layout.top_bar);
-        } else if hovered(state, tab) {
+        } else if tab_hovered {
             frame.rect_clipped(tab, palette.hover, RADIUS_TAB, layout.top_bar);
         }
         let tab_baseline = centered_baseline(frame, FontKind::Ui, UI_FONT, tab);
-        let close = Rect::new(tab.right() - 25.0, tab.y + 3.0, 20.0, tab.h - 6.0);
-        let tab_hovered = hovered(state, tab);
+        let close = Rect::new(
+            tab.right() - TAB_END_INSET - TAB_CLOSE_SIZE,
+            tab.y + (tab.h - TAB_CLOSE_SIZE) / 2.0,
+            TAB_CLOSE_SIZE,
+            TAB_CLOSE_SIZE,
+        );
+        let icon_x = tab.x + TAB_ICON_INSET;
+        let label_x = icon_x + icons::FILE_WIDTH + TAB_LABEL_GAP;
+        let tab_clip = tab.intersect(layout.top_bar);
+        icons::note(
+            frame,
+            (
+                icon_x + icons::FILE_WIDTH / 2.0,
+                ui_icon_center_y(frame, UI_FONT, tab),
+            ),
+            palette.text_muted,
+            tab_clip,
+        );
         draw_elided(
             frame,
             FontKind::Ui,
             UI_FONT,
-            tab.x + 10.0,
+            label_x,
             tab_baseline,
             document.name,
-            (tab.w - 39.0).max(0.0),
+            (close.x - TAB_CLOSE_GAP - label_x).max(0.0),
             if active_tab {
                 palette.text
             } else {
                 palette.text_muted
             },
-            layout.top_bar,
+            tab_clip,
         );
         output
             .hits
             .push((tab, HitTarget::SelectDocument(document_index)));
         output.tab_slots.push((tab, document_index));
         if document.dirty && !tab_hovered {
-            let dot = Rect::new(close.x + 7.0, close.y + 6.0, 6.0, 6.0);
-            frame.rect_clipped(dot, palette.accent, 3.0, layout.top_bar);
+            let dot = Rect::new(close.x + 5.0, close.y + 5.0, 6.0, 6.0);
+            frame.rect_clipped(dot, palette.accent, 3.0, tab_clip);
         } else if tab_hovered || active_tab {
-            if hovered(state, close) {
-                frame.rect_clipped(close, palette.hover, RADIUS_ROW, layout.top_bar);
+            let close_hovered = hovered(state, close);
+            if close_hovered {
+                frame.rect_clipped(close, palette.hover, close.h / 2.0, tab_clip);
             }
             icons::close(
                 frame,
                 center(close),
-                7.0,
-                palette.text_muted,
-                layout.top_bar,
+                6.5,
+                if close_hovered {
+                    palette.text_muted
+                } else {
+                    palette.text_dim
+                },
+                tab_clip,
             );
         }
         output
@@ -317,4 +295,65 @@ pub(super) fn draw_top_bar(
         layout.top_bar,
     );
     output.hits.push((plus, HitTarget::NewDocument));
+}
+
+fn draw_view_switch(
+    frame: &mut Painter<'_, '_>,
+    layout: &Layout,
+    state: &ShellState,
+    palette: &Palette,
+    output: &mut DrawOutput,
+) {
+    let track_width = 2.0 * SEGMENT_WIDTH + SEGMENT_SPACING + 2.0 * SEGMENT_PADDING;
+    let track = Rect::new(
+        (layout.sidebar.right() - SEGMENT_RIGHT_INSET - track_width)
+            .max(layout.sidebar_button.right() + SEGMENT_TOGGLE_GAP),
+        layout.sidebar_button.y + (BUTTON - SEGMENT_HEIGHT) / 2.0 - SEGMENT_PADDING,
+        track_width,
+        SEGMENT_HEIGHT + 2.0 * SEGMENT_PADDING,
+    );
+    frame.rect_clipped(track, palette.hover, RADIUS_TAB, layout.sidebar);
+    let track_bg = mix(palette.hover, palette.sidebar_bg, palette.hover.a);
+    let (raised, edge) = if palette.dark {
+        (mix(WHITE, track_bg, 0.09), mix(WHITE, track_bg, 0.14))
+    } else {
+        (WHITE, mix(BLACK, track_bg, 0.08))
+    };
+    for (index, (view, target)) in [
+        (SidebarView::Notes, HitTarget::ShowNotes),
+        (SidebarView::Search, HitTarget::ShowSearch),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let segment = Rect::new(
+            track.x + SEGMENT_PADDING + index as f32 * (SEGMENT_WIDTH + SEGMENT_SPACING),
+            track.y + SEGMENT_PADDING,
+            SEGMENT_WIDTH,
+            SEGMENT_HEIGHT,
+        );
+        if state.sidebar_view == view {
+            frame.rect_clipped(segment, edge, RADIUS_ROW, layout.sidebar);
+            frame.rect_clipped(
+                segment.inset(0.5, 0.5),
+                raised,
+                RADIUS_ROW - 0.5,
+                layout.sidebar,
+            );
+        } else if hovered(state, segment) {
+            frame.rect_clipped(segment, palette.hover, RADIUS_ROW, layout.sidebar);
+        }
+        let color = if hovered(state, segment) {
+            palette.text
+        } else {
+            palette.text_muted
+        };
+        match view {
+            SidebarView::Notes => icons::files(frame, center(segment), color, layout.sidebar),
+            SidebarView::Search => icons::search(frame, center(segment), color, layout.sidebar),
+        }
+        output
+            .hits
+            .push((segment.intersect(layout.sidebar), target));
+    }
 }
