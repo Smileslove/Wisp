@@ -10,7 +10,7 @@ use jotray_core::{Config, LanguageMode};
 use jotray_editor::Editor;
 use jotray_ui::{
     BlockView, DocumentView, EditorOptions, EditorView, IndentStyle, LineEnding, SearchResultView,
-    SelectionView, ShortcutView, TextLines, TextPosition, TypographyOptions, UiModel,
+    SelectionView, ShortcutView, SyntaxLine, TextLines, TextPosition, TypographyOptions, UiModel,
 };
 use std::borrow::Cow;
 
@@ -39,6 +39,29 @@ impl TextLines for EditorText<'_> {
                 remove_owned_line_ending(&mut text);
                 Some(Cow::Owned(text))
             }
+        }
+    }
+
+    fn syntax_line(&self, index: usize, max_chars: usize) -> Option<SyntaxLine<'_>> {
+        let line = self.editor.content.get_line(index)?;
+        let mut visible_chars = line.len_chars();
+        if visible_chars > 0 && line.char(visible_chars - 1) == '\n' {
+            visible_chars -= 1;
+            if visible_chars > 0 && line.char(visible_chars - 1) == '\r' {
+                visible_chars -= 1;
+            }
+        }
+        if visible_chars > max_chars {
+            return Some(SyntaxLine::TooLong);
+        }
+
+        match line.as_str() {
+            Some(text) => Some(SyntaxLine::Complete(Cow::Borrowed(without_line_ending(
+                text,
+            )))),
+            None => Some(SyntaxLine::Complete(Cow::Owned(
+                line.slice(..visible_chars).to_string(),
+            ))),
         }
     }
 }
@@ -236,8 +259,18 @@ fn remove_owned_line_ending(text: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::PersistentSession;
     use anyhow::Context;
     use jotray_core::Block;
+    use tempfile::TempDir;
+
+    fn active_block(model: &AppModel) -> &Block {
+        model
+            .workspace()
+            .current_document()
+            .and_then(jotray_core::Document::current_block)
+            .expect("test model has an active block")
+    }
 
     #[test]
     fn editor_text_preserves_logical_lines_without_terminators() -> Result<()> {
@@ -291,6 +324,24 @@ mod tests {
     }
 
     #[test]
+    fn syntax_projection_rejects_fragmented_long_lines_before_copying_them() {
+        let long_line = "界".repeat(jotray_syntax::MAX_LINE_CHARS + 1);
+        let mut block = Block::new("rust");
+        block.set_content(format!("{long_line}\r\nnext"));
+        let editor = Editor::from_block(&block);
+        let text = EditorText::new(&editor);
+
+        assert!(matches!(
+            text.syntax_line(0, jotray_syntax::MAX_LINE_CHARS),
+            Some(SyntaxLine::TooLong)
+        ));
+        assert_eq!(
+            text.syntax_line(1, jotray_syntax::MAX_LINE_CHARS),
+            Some(SyntaxLine::Complete(Cow::Borrowed("next")))
+        );
+    }
+
+    #[test]
     fn same_length_edit_changes_revision_without_materializing_full_text() -> Result<()> {
         let mut model = AppModel::empty()?;
         model.insert("前🙂needle")?;
@@ -332,6 +383,76 @@ mod tests {
         let manual = manual_view.block(0, 0).context("manual block is missing")?;
         assert!(!manual.language_auto);
         assert_eq!(manual.language, "text");
+        Ok(())
+    }
+
+    #[test]
+    fn manual_filename_like_hint_enters_auto_pipeline_only_after_explicit_switch() -> Result<()> {
+        const MANUAL_HINT: &str = "Dockerfile.py";
+        const JSON: &str = r#"{"kind":"json","ok":true}"#;
+
+        let directory = TempDir::new()?;
+        let mut session = PersistentSession::load(Some(directory.path()))?;
+        session.model.set_language(MANUAL_HINT)?;
+        session.model.insert(JSON)?;
+        assert!(session.save()?);
+
+        let mut session = PersistentSession::load(Some(directory.path()))?;
+        let block = active_block(&session.model);
+        assert_eq!(block.language, MANUAL_HINT);
+        assert_eq!(block.language_mode, LanguageMode::Manual);
+        assert_eq!(session.model.effective_language(block), MANUAL_HINT);
+        assert!(!session.model.has_pending_language_detection());
+        {
+            let view = AppView::from_config(&session.model, &session.config)?;
+            let projected = view.block(0, 0).expect("manual block must be projected");
+            assert_eq!(projected.language, MANUAL_HINT);
+            assert!(!projected.language_auto);
+        }
+
+        session.model.set_language_auto()?;
+        assert!(session.model.has_pending_language_detection());
+        let mut changed = false;
+        while session.model.has_pending_language_detection() {
+            changed |= session.model.refresh_language_detections(8);
+        }
+        assert!(changed);
+        assert!(!session.model.has_pending_language_detection());
+        let block = active_block(&session.model);
+        assert_eq!(session.model.effective_language(block), "json");
+        assert_eq!(block.language, MANUAL_HINT);
+        assert_eq!(block.language_mode, LanguageMode::Auto);
+        {
+            let view = AppView::from_config(&session.model, &session.config)?;
+            let projected = view.block(0, 0).expect("auto block must be projected");
+            assert_eq!(projected.language, "json");
+            assert!(projected.language_auto);
+        }
+        assert!(session.save()?);
+
+        let mut reloaded = PersistentSession::load(Some(directory.path()))?;
+        let block = active_block(&reloaded.model);
+        assert_eq!(block.language, MANUAL_HINT);
+        assert_eq!(block.language_mode, LanguageMode::Auto);
+        assert!(reloaded.model.has_pending_language_detection());
+        let mut changed = false;
+        while reloaded.model.has_pending_language_detection() {
+            changed |= reloaded.model.refresh_language_detections(8);
+        }
+        assert!(changed);
+        assert!(!reloaded.model.has_pending_language_detection());
+        let block = active_block(&reloaded.model);
+        assert_eq!(reloaded.model.effective_language(block), "json");
+        assert_eq!(block.language, MANUAL_HINT);
+        {
+            let view = AppView::from_config(&reloaded.model, &reloaded.config)?;
+            let projected = view
+                .block(0, 0)
+                .expect("reloaded auto block must be projected");
+            assert_eq!(projected.language, "json");
+            assert!(projected.language_auto);
+        }
+        assert!(!reloaded.needs_save());
         Ok(())
     }
 

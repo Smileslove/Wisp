@@ -3,6 +3,7 @@
 //! Retained interaction state for the shell.
 
 use std::cell::RefCell;
+use std::sync::OnceLock;
 
 use crate::layout::{Layout, ShellMetrics, DEFAULT_SIDEBAR_WIDTH};
 use crate::renderer::{
@@ -761,111 +762,64 @@ pub(crate) enum OpenMenu {
 pub(crate) struct LanguageChoice {
     pub(crate) label: &'static str,
     pub(crate) hint: &'static str,
+    pub(crate) language: Option<jotray_syntax::Language>,
 }
 
 pub(crate) const AUTO_LANGUAGE_HINT: &str = "auto";
 
-pub(crate) const LANGUAGE_CHOICES: &[LanguageChoice] = &[
-    LanguageChoice {
-        label: "Auto",
-        hint: AUTO_LANGUAGE_HINT,
-    },
-    LanguageChoice {
-        label: "Text",
-        hint: "text",
-    },
-    LanguageChoice {
-        label: "Markdown",
-        hint: "markdown",
-    },
-    LanguageChoice {
-        label: "JavaScript",
-        hint: "javascript",
-    },
-    LanguageChoice {
-        label: "TypeScript",
-        hint: "typescript",
-    },
-    LanguageChoice {
-        label: "Python",
-        hint: "python",
-    },
-    LanguageChoice {
-        label: "Java",
-        hint: "java",
-    },
-    LanguageChoice {
-        label: "Go",
-        hint: "go",
-    },
-    LanguageChoice {
-        label: "Rust",
-        hint: "rust",
-    },
-    LanguageChoice {
-        label: "C",
-        hint: "c",
-    },
-    LanguageChoice {
-        label: "C++",
-        hint: "cpp",
-    },
-    LanguageChoice {
-        label: "JSON",
-        hint: "json",
-    },
-    LanguageChoice {
-        label: "YAML",
-        hint: "yaml",
-    },
-    LanguageChoice {
-        label: "TOML",
-        hint: "toml",
-    },
-    LanguageChoice {
-        label: "XML",
-        hint: "xml",
-    },
-    LanguageChoice {
-        label: "HTML",
-        hint: "html",
-    },
-    LanguageChoice {
-        label: "CSS",
-        hint: "css",
-    },
-    LanguageChoice {
-        label: "Bash",
-        hint: "bash",
-    },
-    LanguageChoice {
-        label: "SQL",
-        hint: "sql",
-    },
-];
+/// Auto, plain text, and the complete pinned WinC language catalog.
+pub(crate) fn language_choices() -> &'static [LanguageChoice] {
+    static CHOICES: OnceLock<Vec<LanguageChoice>> = OnceLock::new();
+    CHOICES.get_or_init(|| {
+        let mut choices = Vec::with_capacity(jotray_syntax::Language::supported().len() + 2);
+        choices.push(LanguageChoice {
+            label: "Auto",
+            hint: AUTO_LANGUAGE_HINT,
+            language: None,
+        });
+        choices.push(LanguageChoice {
+            label: jotray_syntax::Language::Text.display_name(),
+            hint: jotray_syntax::Language::Text.canonical_id(),
+            language: Some(jotray_syntax::Language::Text),
+        });
+        choices.extend(
+            jotray_syntax::Language::supported()
+                .iter()
+                .copied()
+                .map(|language| LanguageChoice {
+                    label: language.display_name(),
+                    hint: language.canonical_id(),
+                    language: Some(language),
+                }),
+        );
+        choices
+    })
+}
 
 pub(crate) fn language_hint_matches(active: &str, candidate: &str) -> bool {
-    let active = active.trim().to_ascii_lowercase();
-    if candidate == "markdown" {
-        return matches!(active.as_str(), "md" | "markdown");
-    }
-    let candidate_language = jotray_syntax::Language::detect(candidate);
-    if candidate_language == jotray_syntax::Language::Unknown {
-        active == candidate
-    } else {
-        jotray_syntax::Language::detect(&active) == candidate_language
-    }
+    let active_language = jotray_syntax::Language::from_hint(active);
+    active_language != jotray_syntax::Language::Unknown
+        && jotray_syntax::Language::from_hint(candidate) == active_language
 }
 
 pub(crate) fn filtered_language_choices(query: &str) -> Vec<LanguageChoice> {
-    let query = query.trim().to_ascii_lowercase();
-    LANGUAGE_CHOICES
+    let normalized_query = query.trim().to_ascii_lowercase();
+    language_choices()
         .iter()
         .copied()
         .filter(|choice| {
-            query.is_empty()
-                || choice.label.to_ascii_lowercase().contains(&query)
-                || choice.hint.contains(&query)
+            normalized_query.is_empty()
+                || choice
+                    .label
+                    .to_ascii_lowercase()
+                    .contains(&normalized_query)
+                || choice.hint.to_ascii_lowercase().contains(&normalized_query)
+                || choice.language.is_some_and(|language| {
+                    language
+                        .hint_aliases()
+                        .iter()
+                        .any(|alias| alias.to_ascii_lowercase().contains(&normalized_query))
+                })
         })
         .collect()
 }
@@ -1477,10 +1431,14 @@ impl ShellState {
         self.language_menu.selected_hint = if block.language_auto {
             Some(AUTO_LANGUAGE_HINT)
         } else {
-            LANGUAGE_CHOICES
+            let active_language = jotray_syntax::Language::from_hint(block.language);
+            language_choices()
                 .iter()
                 .skip(1)
-                .find(|choice| language_hint_matches(block.language, choice.hint))
+                .find(|choice| {
+                    active_language != jotray_syntax::Language::Unknown
+                        && choice.language == Some(active_language)
+                })
                 .map(|choice| choice.hint)
         };
         self.reveal_language_menu_selection();
@@ -2104,7 +2062,9 @@ impl ShellState {
             result = Some(draw_shell(frame, &layout, model, self, save_status));
         });
         let mut stale_settings_hits = false;
+        let mut syntax_pending = false;
         if let Some(result) = result {
+            syntax_pending = result.syntax_pending;
             self.hits = result.hits;
             self.tab_slots = result.tab_slots;
             self.max_scroll_y = result.max_scroll_y;
@@ -2136,7 +2096,7 @@ impl ShellState {
             }
             self.last_tree = layout.tree;
         }
-        drawn && !stale_settings_hits
+        drawn && !stale_settings_hits && !syntax_pending
     }
 
     /// Hit regions from the last successfully painted frame.
@@ -2204,6 +2164,10 @@ impl Default for ShellState {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
+    use jotray_syntax::Language;
+
     use super::*;
     use crate::test_support::{MockModel, MockText};
     use crate::ShortcutView;
@@ -2214,6 +2178,77 @@ mod tests {
         keys: "⌘E",
     };
     static MANY_SHORTCUTS: [ShortcutView<'static>; 20] = [TEST_SHORTCUT; 20];
+
+    #[test]
+    fn language_choices_cover_all_71_unique_rules_after_auto_and_text() {
+        let choices = language_choices();
+        assert_eq!(choices.len(), 73);
+        assert_eq!(choices[0].hint, AUTO_LANGUAGE_HINT);
+        assert_eq!(choices[1].hint, Language::Text.canonical_id());
+        assert_eq!(Language::supported().len(), 71);
+        assert_eq!(
+            choices
+                .iter()
+                .map(|choice| choice.hint)
+                .collect::<HashSet<_>>()
+                .len(),
+            73
+        );
+        assert_eq!(
+            choices[2..]
+                .iter()
+                .map(|choice| choice.hint)
+                .collect::<Vec<_>>(),
+            Language::supported()
+                .iter()
+                .map(|language| language.canonical_id())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn language_filter_matches_only_labels_ids_and_hint_aliases() {
+        for (query, expected) in [
+            ("PY", Language::Python),
+            ("GoLaNg", Language::Go),
+            ("POSTGRES", Language::Sql),
+            ("Dockerfile", Language::Dockerfile),
+            ("Makefile", Language::Makefile),
+            ("C++", Language::Cpp),
+            ("F#", Language::FSharp),
+        ] {
+            let choices = filtered_language_choices(query);
+            assert!(
+                choices.iter().any(|choice| {
+                    choice.label == expected.display_name()
+                        && choice.hint == expected.canonical_id()
+                }),
+                "{query:?} must find {}",
+                expected.display_name()
+            );
+        }
+
+        for query in [
+            "Dockerfile.py",
+            "CMakeLists.txt",
+            ".env.json",
+            "README.md",
+            ".rs",
+            "src/main.rs",
+        ] {
+            assert!(
+                filtered_language_choices(query).is_empty(),
+                "filename-like query {query:?} must not infer a language"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_manual_hint_does_not_select_a_known_language() {
+        assert!(!language_hint_matches("MyDSL", "markdown"));
+        assert!(!language_hint_matches("Dockerfile.py", "dockerfile"));
+        assert!(!language_hint_matches("auto", "auto"));
+    }
 
     #[test]
     fn constructor_sets_interactive_defaults() {
@@ -2372,7 +2407,11 @@ mod tests {
         assert!(state.language_menu_move(true));
         assert_eq!(
             state.language_menu_activate_focused(),
-            Some(HitTarget::SetLanguage("sql"))
+            Some(HitTarget::SetLanguage(
+                jotray_syntax::Language::supported()
+                    .last()
+                    .map_or("text", |language| language.canonical_id())
+            ))
         );
     }
 
@@ -2384,7 +2423,7 @@ mod tests {
             .expect("offscreen renderer must load platform fonts");
         assert!(state.apply_local(HitTarget::ToggleLanguageMenu));
         assert!(state.draw(&mut renderer, &model, ""));
-        assert!(state.language_menu.visible_rows < LANGUAGE_CHOICES.len());
+        assert!(state.language_menu.visible_rows < language_choices().len());
         let card = state.language_menu.last_card;
         state.pointer = Some((card.x + card.w / 2.0, card.y + card.h / 2.0));
         let editor_scroll = state.scroll_y;
@@ -2401,7 +2440,11 @@ mod tests {
         assert!(state.language_menu_move(false));
         assert_eq!(
             state.language_menu_activate_focused(),
-            Some(HitTarget::SetLanguage("markdown"))
+            Some(HitTarget::SetLanguage(
+                jotray_syntax::Language::supported()
+                    .first()
+                    .map_or("text", |language| language.canonical_id())
+            ))
         );
     }
 

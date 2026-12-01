@@ -8,9 +8,14 @@ revision `d92e169e1ad59ee0512ce444d9adfd29a1ac541d`.
 Copyright 2026 Chenyme and DEEIX AI.
 Licensed under the Apache License, Version 2.0.
 
-- `vendor/winc/crates/winc-render/` and `vendor/winc/crates/winc-emoji/` retain
-  the original source files and crate manifests without modification.
+- `vendor/winc/crates/winc-core/`, `vendor/winc/crates/winc-syntax/`,
+  `vendor/winc/crates/winc-render/`, and `vendor/winc/crates/winc-emoji/`
+  retain the original source files and crate manifests without modification.
 - `vendor/winc/Cargo.toml` is a reduced workspace manifest written for Jotray.
+- `crates/jotray-syntax/` is Jotray's host adapter around the unmodified
+  `winc-syntax` API. It supplies stable language identities, bounded Auto
+  detection, and theme-independent semantic tokens; it is not a copied fork of
+  the upstream lexer.
 - The themes, dimensions, icon drawing functions, shell layout, and settings panel in
   `crates/jotray-ui/` adapt the corresponding Winc application code for a
   block-based notepad. Source and modification notices appear in those files.

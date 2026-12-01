@@ -29,6 +29,6 @@ pub use state::{Preedit, ShellState, SidebarView};
 pub use theme::ThemeMode;
 pub use view::{
     BlockView, DocumentView, EditorOptions, EditorView, IndentStyle, LineEnding, SearchResultView,
-    SelectionView, ShortcutView, TextLines, TextPosition, TypographyOptions, UiModel,
+    SelectionView, ShortcutView, SyntaxLine, TextLines, TextPosition, TypographyOptions, UiModel,
 };
 pub use window::Window;

@@ -22,7 +22,13 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_VENDOR = ROOT / "vendor/winc"
 REPOSITORY = "https://github.com/DEEIX-AI/Winc"
-CRATES = ("winc-render", "winc-emoji")
+REVIEWED_REVISION = "d92e169e1ad59ee0512ce444d9adfd29a1ac541d"
+CRATES = ("winc-core", "winc-syntax", "winc-render", "winc-emoji")
+LEGACY_CRATES = ("winc-render", "winc-emoji")
+KNOWN_CRATE_POLICIES = (LEGACY_CRATES, CRATES)
+# Trust anchor for the exact two-crate snapshot that preceded the syntax import.
+# An arbitrary manifest that merely names LEGACY_CRATES must not be migratable.
+LEGACY_MANIFEST_SHA256 = "ca2755fdbb3cd42fd3bd67a9a3565cfce572fa426cb15bbf0184c0ecce0c1231"
 LICENSES = ("LICENSE", "NOTICE")
 MANIFEST = "UPSTREAM.json"
 WORKSPACE_SOURCE = "UPSTREAM_WORKSPACE.toml"
@@ -60,9 +66,9 @@ def pinned_commit(source: Path, revision: str) -> str:
     return resolved
 
 
-def source_snapshot(source: Path, revision: str) -> tuple[dict[str, bytes], bytes]:
+def source_snapshot(source: Path, revision: str, crates=CRATES) -> tuple[dict[str, bytes], bytes]:
     pinned_commit(source, revision)
-    prefixes = [*(f"crates/{crate}" for crate in CRATES), *LICENSES]
+    prefixes = [*(f"crates/{crate}" for crate in crates), *LICENSES]
     records = git(source, "ls-tree", "-rz", revision, "--", *prefixes).split(b"\0")
     files = {}
     for record in filter(None, records):
@@ -73,7 +79,7 @@ def source_snapshot(source: Path, revision: str) -> tuple[dict[str, bytes], byte
         if kind != "blob" or mode != "100644":
             raise VendorError(f"Executable files/symlinks/submodules require an import-policy review: {name}")
         files[name] = git(source, "show", f"{revision}:{name}")
-    required = {*LICENSES, *(f"crates/{crate}/Cargo.toml" for crate in CRATES)}
+    required = {*LICENSES, *(f"crates/{crate}/Cargo.toml" for crate in crates)}
     if not required <= files.keys():
         raise VendorError(f"Missing required upstream files: {sorted(required - files.keys())}")
     return files, git(source, "show", f"{revision}:Cargo.toml")
@@ -85,12 +91,12 @@ def dependency_tables(manifest: dict):
             yield from owner.get(section, {}).items()
 
 
-def check_dependency_path(path: str, relative_to: str):
+def check_dependency_path(path: str, relative_to: str, crates):
     normalized = posixpath.normpath(posixpath.join(relative_to, path))
-    if normalized not in {f"crates/{crate}" for crate in CRATES}:
+    if normalized not in {f"crates/{crate}" for crate in crates}:
         raise VendorError(
             f"New internal/path dependency {path!r} requires an explicit import-policy review; "
-            f"currently imported crates: {', '.join(CRATES)}"
+            f"currently imported crates: {', '.join(crates)}"
         )
 
 
@@ -112,7 +118,7 @@ def toml_value(value) -> str:
     raise VendorError(f"Unsupported upstream Cargo value: {value!r}")
 
 
-def minimal_workspace(files: dict[str, bytes], upstream: bytes) -> bytes:
+def minimal_workspace(files: dict[str, bytes], upstream: bytes, crates=CRATES) -> bytes:
     original = tomllib.loads(upstream.decode())
     if original.get("patch") or original.get("replace"):
         raise VendorError("Upstream patch/replace sections need an explicit workspace-policy review")
@@ -120,24 +126,24 @@ def minimal_workspace(files: dict[str, bytes], upstream: bytes) -> bytes:
     if workspace.get("package", {}).get("license") != "Apache-2.0":
         raise VendorError("Upstream license changed; review the import and attribution policy")
     inherited = set()
-    for crate in CRATES:
+    for crate in crates:
         manifest = tomllib.loads(files[f"crates/{crate}/Cargo.toml"].decode())
         for name, dependency in dependency_tables(manifest):
             if isinstance(dependency, dict):
                 if dependency.get("workspace"):
                     inherited.add(name)
                 if "path" in dependency:
-                    check_dependency_path(dependency["path"], f"crates/{crate}")
+                    check_dependency_path(dependency["path"], f"crates/{crate}", crates)
     dependencies = {}
     for name in sorted(inherited):
         if name not in workspace.get("dependencies", {}):
             raise VendorError(f"Missing upstream workspace dependency: {name}")
         dependencies[name] = workspace["dependencies"][name]
         if isinstance(dependencies[name], dict) and "path" in dependencies[name]:
-            check_dependency_path(dependencies[name]["path"], ".")
+            check_dependency_path(dependencies[name]["path"], ".", crates)
 
     sections = [
-        ("workspace", {"resolver": workspace.get("resolver", "3"), "members": [f"crates/{crate}" for crate in CRATES]}),
+        ("workspace", {"resolver": workspace.get("resolver", "3"), "members": [f"crates/{crate}" for crate in crates]}),
         ("workspace.package", workspace.get("package", {})),
         ("workspace.dependencies", dependencies),
         *((f"workspace.lints.{toml_key(group)}", rules) for group, rules in sorted(workspace.get("lints", {}).items())),
@@ -153,15 +159,15 @@ def minimal_workspace(files: dict[str, bytes], upstream: bytes) -> bytes:
     return ("\n".join(lines) + "\n").encode()
 
 
-def snapshot_payload(source: Path, revision: str) -> dict[str, bytes]:
-    files, upstream = source_snapshot(source, revision)
-    workspace = minimal_workspace(files, upstream)
+def snapshot_payload(source: Path, revision: str, crates=CRATES) -> dict[str, bytes]:
+    files, upstream = source_snapshot(source, revision, crates)
+    workspace = minimal_workspace(files, upstream, crates)
     manifest = {
         "schema_version": 1,
         "repository": REPOSITORY,
         "revision": revision,
         "license": "Apache-2.0",
-        "imported_crates": list(CRATES),
+        "imported_crates": list(crates),
         "source_files": {name: digest(data) for name, data in sorted(files.items())},
         "upstream_workspace_sha256": digest(upstream),
         "generated_workspace_sha256": digest(workspace),
@@ -188,29 +194,44 @@ def actual_files(directory: Path) -> set[str]:
     return result
 
 
-def verify(vendor: Path, source: Path | None = None, revision: str | None = None) -> dict:
+def _verify(
+    vendor: Path,
+    source: Path | None,
+    revision: str | None,
+    expected_crates,
+    required_revision: str | None = None,
+    manifest_sha256: str | None = None,
+) -> dict:
     if (source is None) != (revision is None):
         raise VendorError("--source and --revision must be supplied together")
     vendor = vendor.absolute()
-    manifest = json.loads((vendor / MANIFEST).read_text())
+    manifest_bytes = (vendor / MANIFEST).read_bytes()
+    if manifest_sha256 is not None and digest(manifest_bytes) != manifest_sha256:
+        raise VendorError("Legacy snapshot manifest does not match the reviewed migration source")
+    manifest = json.loads(manifest_bytes)
     if manifest.get("schema_version") != 1 or manifest.get("repository") != REPOSITORY:
         raise VendorError("Unsupported snapshot schema or repository")
     if manifest.get("license") != "Apache-2.0":
         raise VendorError("Snapshot license does not match the reviewed import policy")
-    if manifest.get("imported_crates") != list(CRATES):
+    imported_crates = tuple(manifest.get("imported_crates", ()))
+    if imported_crates != tuple(expected_crates):
         raise VendorError("Imported-crate policy changed; review the importer before applying")
     if not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", manifest.get("revision", "")):
         raise VendorError("Snapshot is not pinned to a full commit")
+    if required_revision is not None and manifest["revision"] != required_revision:
+        raise VendorError("Legacy snapshot is not the reviewed migration revision")
     hashes = manifest["source_files"]
     if not isinstance(hashes, dict):
         raise VendorError("source_files must be a path-to-SHA256 mapping")
     for name, expected_hash in hashes.items():
         safe_path(name)
-        if name not in LICENSES and not any(name.startswith(f"crates/{crate}/") for crate in CRATES):
+        if name not in LICENSES and not any(
+            name.startswith(f"crates/{crate}/") for crate in imported_crates
+        ):
             raise VendorError(f"File is outside the selected source scope: {name}")
         if not re.fullmatch(r"[0-9a-f]{64}", expected_hash):
             raise VendorError(f"Invalid SHA256 for {name}")
-    required = {*LICENSES, *(f"crates/{crate}/Cargo.toml" for crate in CRATES)}
+    required = {*LICENSES, *(f"crates/{crate}/Cargo.toml" for crate in imported_crates)}
     if not required <= hashes.keys():
         raise VendorError("Snapshot manifest omits a required source file")
     expected = set(hashes) | set(GENERATED)
@@ -227,12 +248,12 @@ def verify(vendor: Path, source: Path | None = None, revision: str | None = None
     if digest(workspace) != manifest["generated_workspace_sha256"]:
         raise VendorError("Local workspace has drifted")
     sources = {name: (vendor / name).read_bytes() for name in hashes}
-    if minimal_workspace(sources, upstream) != workspace:
+    if minimal_workspace(sources, upstream, imported_crates) != workspace:
         raise VendorError("Local workspace no longer follows the reviewed dependency policy")
     if source is not None:
         if manifest["revision"] != revision:
             raise VendorError("Requested revision does not match the snapshot manifest")
-        origin, origin_workspace = source_snapshot(source, revision)
+        origin, origin_workspace = source_snapshot(source, revision, imported_crates)
         if origin.keys() != sources.keys() or any(origin[name] != sources[name] for name in origin):
             raise VendorError("Snapshot differs from the pinned Git source tree")
         if origin_workspace != upstream:
@@ -240,8 +261,41 @@ def verify(vendor: Path, source: Path | None = None, revision: str | None = None
     return manifest
 
 
-def stage(source: Path, revision: str, destination: Path) -> dict:
-    payload = snapshot_payload(source, revision)
+def verify(vendor: Path, source: Path | None = None, revision: str | None = None) -> dict:
+    """Verify a complete current-policy snapshot (all four reviewed crates)."""
+    return _verify(vendor, source, revision, CRATES)
+
+
+def verify_legacy_for_migration(vendor: Path) -> dict:
+    """Verify only the exact reviewed two-crate snapshot eligible for migration."""
+    return _verify(
+        vendor,
+        None,
+        None,
+        LEGACY_CRATES,
+        required_revision=REVIEWED_REVISION,
+        manifest_sha256=LEGACY_MANIFEST_SHA256,
+    )
+
+
+def verify_current_for_apply(vendor: Path) -> dict:
+    """Verify a current snapshot, or the single reviewed predecessor snapshot."""
+    try:
+        return verify(vendor)
+    except VendorError as current_error:
+        try:
+            return verify_legacy_for_migration(vendor)
+        except VendorError as legacy_error:
+            raise VendorError(
+                f"Current snapshot failed verification ({current_error}); "
+                f"legacy migration verification also failed ({legacy_error})"
+            ) from legacy_error
+
+
+def stage(source: Path, revision: str, destination: Path, crates=CRATES) -> dict:
+    if tuple(crates) not in KNOWN_CRATE_POLICIES:
+        raise VendorError("Imported-crate policy changed; review the importer before staging")
+    payload = snapshot_payload(source, revision, tuple(crates))
     destination = destination.absolute()
     if destination.is_symlink() or (destination.exists() and any(destination.iterdir())):
         raise VendorError(f"Refusing to overwrite a nonempty/symlink candidate: {destination}")
@@ -252,7 +306,7 @@ def stage(source: Path, revision: str, destination: Path) -> dict:
             path = temporary / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
-        manifest = verify(temporary, source, revision)
+        manifest = _verify(temporary, source, revision, tuple(crates))
         if destination.exists():
             destination.rmdir()
         os.replace(temporary, destination)
@@ -265,7 +319,7 @@ def stage(source: Path, revision: str, destination: Path) -> dict:
 def apply(candidate: Path, vendor: Path, backup_dir: Path) -> Path:
     candidate, vendor = candidate.absolute(), vendor.absolute()
     candidate_manifest = verify(candidate)
-    current_manifest = verify(vendor)
+    current_manifest = verify_current_for_apply(vendor)
     # Resolve aliases/parent components after verification has rejected root
     # symlinks, so two spellings of one directory cannot bypass overlap checks.
     candidate, vendor = candidate.resolve(), vendor.resolve()
@@ -285,7 +339,7 @@ def apply(candidate: Path, vendor: Path, backup_dir: Path) -> Path:
             shutil.copyfile(candidate / name, target)
         verify(temporary)
         # Re-check after staging, before moving anything out of the current snapshot.
-        if verify(vendor) != current_manifest:
+        if verify_current_for_apply(vendor) != current_manifest:
             raise VendorError("Current snapshot changed while preparing the replacement")
         os.replace(vendor, backup)
         try:
@@ -326,7 +380,7 @@ def main() -> int:
             record = stage(args.source, args.revision, destination)
             print(f"Staged {len(record['source_files'])} source/license files at {destination}")
             if (DEFAULT_VENDOR / MANIFEST).exists():
-                current = verify(DEFAULT_VENDOR)
+                current = verify_current_for_apply(DEFAULT_VENDOR)
                 changed = current["generated_workspace_sha256"] != record["generated_workspace_sha256"]
                 print(f"Inherited dependency/workspace changes: {'YES — review Cargo.toml diff' if changed else 'none'}")
             print("Current vendor was not changed. Review the candidate and run compatibility checks before apply.")

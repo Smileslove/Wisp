@@ -8,6 +8,30 @@
 
 use std::borrow::Cow;
 
+/// A logical line prepared for bounded syntax-state scanning.
+///
+/// Very long lines are represented without materializing their text. WinC's
+/// lexer deliberately preserves the incoming state for such lines, so the UI
+/// only needs to know that the limit was exceeded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SyntaxLine<'a> {
+    /// The complete line, without a trailing LF or CRLF.
+    Complete(Cow<'a, str>),
+    /// The complete line contains more than the requested character limit.
+    TooLong,
+}
+
+impl<'a> SyntaxLine<'a> {
+    /// Classify an already materialized line against a Unicode-scalar limit.
+    pub fn bounded(text: Cow<'a, str>, max_chars: usize) -> Self {
+        if text.chars().nth(max_chars).is_some() {
+            Self::TooLong
+        } else {
+            Self::Complete(text)
+        }
+    }
+}
+
 /// Zero-based text position measured in Unicode scalar values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct TextPosition {
@@ -71,6 +95,17 @@ pub trait TextLines {
     /// Return one line without its trailing LF or CRLF. Column positions in the
     /// returned text are Unicode scalar indices.
     fn line(&self, index: usize) -> Option<Cow<'_, str>>;
+
+    /// Return a line for syntax-state scanning without requiring implementations
+    /// to allocate text beyond `max_chars` Unicode scalar values.
+    ///
+    /// The default is suitable for small/in-memory adapters. Rope-backed or
+    /// virtual text stores should override this method so [`SyntaxLine::TooLong`]
+    /// can be returned before the full line is copied.
+    fn syntax_line(&self, index: usize, max_chars: usize) -> Option<SyntaxLine<'_>> {
+        self.line(index)
+            .map(|line| SyntaxLine::bounded(line, max_chars))
+    }
 }
 
 /// One workspace document row.

@@ -18,13 +18,21 @@ ROOT = Path(__file__).resolve().parents[1]
 def check_dependencies(metadata: dict) -> list[str]:
     errors = []
     members = set(metadata["workspace_members"])
+    allowed_winc = {
+        "jotray-ui": {"winc-render"},
+        "jotray-syntax": {"winc-syntax"},
+    }
     for package in metadata["packages"]:
         if package["id"] not in members:
             continue
         name = package["name"]
         dependencies = {dependency["name"] for dependency in package["dependencies"]}
-        if name != "jotray-ui" and any(dependency.startswith("winc-") for dependency in dependencies):
-            errors.append(f"{name}: only jotray-ui may depend directly on a WinC crate")
+        winc_dependencies = {dependency for dependency in dependencies if dependency.startswith("winc-")}
+        unexpected_winc = winc_dependencies - allowed_winc.get(name, set())
+        if unexpected_winc:
+            errors.append(
+                f"{name}: unexpected direct WinC dependencies: {', '.join(sorted(unexpected_winc))}"
+            )
         if name == "jotray-ui" and dependencies & {"jotray", "jotray-core", "jotray-editor"}:
             errors.append("jotray-ui: rendering must depend on view contracts, not application/core/editor crates")
         if name in {"jotray-core", "jotray-editor", "jotray-syntax"} and dependencies & {"jotray", "jotray-ui"}:
@@ -39,6 +47,70 @@ def source_code(text: str) -> str:
     return re.sub(r"//[^\n]*", "", text)
 
 
+WINC_FILENAME_DETECTOR = r"(?:detect_with_first_line|detect)"
+
+
+def source_line(text: str, offset: int) -> int:
+    return text.count("\n", 0, offset) + 1
+
+
+def split_top_level_use_items(tree: str) -> list[str]:
+    tree = tree.strip()
+    if not (tree.startswith("{") and tree.endswith("}")):
+        return [tree]
+    body = tree[1:-1]
+    items = []
+    depth = 0
+    start = 0
+    for index, character in enumerate(body):
+        if character == "{":
+            depth += 1
+        elif character == "}":
+            depth = max(0, depth - 1)
+        elif character == "," and depth == 0:
+            items.append(body[start:index].strip())
+            start = index + 1
+    items.append(body[start:].strip())
+    return [item for item in items if item]
+
+
+def forbidden_winc_detection_references(code: str) -> list[int]:
+    roots = {"winc_syntax"}
+    crate_alias = re.compile(
+        r"\buse\s+winc_syntax\s+as\s+(?P<alias>[A-Za-z_][A-Za-z0-9_]*)\s*;"
+    )
+    roots.update(match.group("alias") for match in crate_alias.finditer(code))
+
+    base_import = re.compile(r"\buse\s+winc_syntax\s*::\s*(?P<tree>[^;]*);", re.S)
+    for match in base_import.finditer(code):
+        for item in split_top_level_use_items(match.group("tree")):
+            alias = re.fullmatch(r"self\s+as\s+([A-Za-z_][A-Za-z0-9_]*)", item)
+            if alias:
+                roots.add(alias.group(1))
+
+    references = set()
+    for root in roots:
+        qualified = re.compile(
+            rf"\b{re.escape(root)}\s*::\s*(?P<api>{WINC_FILENAME_DETECTOR})\b",
+            re.S,
+        )
+        references.update(match.start() for match in qualified.finditer(code))
+
+        imports = re.compile(
+            rf"\buse\s+{re.escape(root)}\s*::\s*(?P<tree>[^;]*);",
+            re.S,
+        )
+        for match in imports.finditer(code):
+            tree = match.group("tree").strip()
+            if not (tree == "*" or (tree.startswith("{") and tree.endswith("}"))):
+                continue
+            for item in split_top_level_use_items(tree):
+                if item == "*" or re.match(rf"^{WINC_FILENAME_DETECTOR}\b", item):
+                    references.add(match.start())
+                    break
+    return sorted(references)
+
+
 def check_sources(root: Path) -> list[str]:
     errors = []
     for path in sorted((root / "crates").rglob("*.rs")):
@@ -48,16 +120,31 @@ def check_sources(root: Path) -> list[str]:
         code = source_code(path.read_text())
         backend = relative.startswith("crates/jotray-ui/src/backend/")
         ui = relative.startswith("crates/jotray-ui/")
+        syntax_adapter = relative.startswith("crates/jotray-syntax/")
         model = relative == "crates/jotray/src/model.rs" or relative.startswith("crates/jotray/src/model/")
         for line_number, line in enumerate(code.splitlines(), 1):
             if re.search(r"\bwinc_(?:render|emoji)\b", line) and not backend:
                 errors.append(f"{relative}:{line_number}: WinC types/calls belong only in the UI backend")
+            if re.search(r"\bwinc_(?:syntax|core)\b", line) and not syntax_adapter:
+                errors.append(
+                    f"{relative}:{line_number}: WinC syntax types/calls belong only in jotray-syntax"
+                )
             if ui and re.search(r"\bjotray_(?:core|editor)\b", line):
                 errors.append(f"{relative}:{line_number}: UI must use its own read-only view contracts")
             if model and re.search(r"\bjotray_ui\b", line):
                 errors.append(f"{relative}:{line_number}: AppModel must not import UI projection types")
         if ui and re.search(r"\bpub(?:\s*\([^)]*\))?\s+(?:use|type)\b[^;]*\bwinc_(?:render|emoji)\b", code):
             errors.append(f"{relative}: upstream WinC types must not be re-exported across the backend boundary")
+        if syntax_adapter and re.search(
+            r"\bpub(?:\s*\([^)]*\))?\s+(?:use|type)\b[^;]*\bwinc_(?:syntax|core)\b", code
+        ):
+            errors.append(f"{relative}: upstream WinC syntax types must stay behind the adapter boundary")
+        if syntax_adapter:
+            for offset in forbidden_winc_detection_references(code):
+                errors.append(
+                    f"{relative}:{source_line(code, offset)}: jotray-syntax host code must not "
+                    "reference winc_syntax::detect or winc_syntax::detect_with_first_line"
+                )
     return errors
 
 
@@ -76,7 +163,7 @@ def main() -> int:
     if errors:
         print("UI architecture boundary violations:\n" + "\n".join(f"- {error}" for error in errors))
         return 1
-    print("UI boundaries verified: read-only contracts, domain independence, WinC backend isolation.")
+    print("UI boundaries verified: read-only contracts and narrow WinC UI/syntax adapters.")
     return 0
 
 

@@ -32,9 +32,9 @@ ropey = "1.6"
 # GUI
 winit = "0.30"
 winc-render = { path = "vendor/winc/crates/winc-render" }
+winc-syntax = { path = "vendor/winc/crates/winc-syntax" }
 
 # Utilities
-regex = "1.10"
 tracing = "0.1"
 tracing-subscriber = "0.3"
 dirs = "5.0"

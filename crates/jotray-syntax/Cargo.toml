@@ -6,12 +6,11 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "Language definitions and regular-expression syntax highlighting for Jotray"
+description = "Bounded language detection and WinC syntax adaptation for Jotray"
 
 [dependencies]
-serde.workspace = true
 serde_json.workspace = true
-regex.workspace = true
+winc-syntax.workspace = true
 
 [lib]
 name = "jotray_syntax"

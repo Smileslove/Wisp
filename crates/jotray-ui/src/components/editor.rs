@@ -11,11 +11,10 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use jotray_syntax::highlighter::HighlightKind;
-use jotray_syntax::{Highlight, Highlighter, Language};
+use jotray_syntax::{highlight_line, Language, LineState, Token, TokenKind, MAX_LINE_CHARS};
 
 use crate::backend::{Color, Faux, FontKind, Painter, Stroke};
-use crate::cache::{LineVisual, LineVisualKey, SyntaxRun};
+use crate::cache::{LineVisual, LineVisualKey, SyntaxRun, TextSourceKey, TextSourceKind};
 use crate::icons;
 use crate::layout::{
     Layout, ShellMetrics, BLOCK_BOTTOM_PAD, BLOCK_TOP_PAD, LINE_HEIGHT_RATIO, RADIUS_ROW,
@@ -23,7 +22,7 @@ use crate::layout::{
 use crate::theme::{mix, Palette};
 use crate::{
     BlockView, DocumentView, EditorOptions, EditorView, HitRegion, HitTarget, IndentStyle, Preedit,
-    Rect, SelectionView, ShellState, ThemeMode, UiModel,
+    Rect, SelectionView, ShellState, SyntaxLine, UiModel,
 };
 
 use super::common::{centered_baseline, draw_hover, hovered, push_clipped_hit};
@@ -35,6 +34,8 @@ const NEW_BLOCK_HEIGHT: f32 = 34.0;
 const GUTTER_LEFT_PAD: f32 = 8.0;
 const NUMBER_TEXT_GAP: f32 = 11.0;
 const DIGITS: [&str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+/// Maximum number of offscreen lines whose lexical state one frame advances.
+pub(crate) const SYNTAX_STATE_BUDGET_PER_FRAME: usize = 80;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct EditorColumns {
@@ -69,7 +70,7 @@ pub(super) fn block_height(lines: usize, metrics: EditorMetrics) -> f32 {
 }
 
 pub(super) fn syntax_language(hint: &str) -> Language {
-    Language::detect(hint)
+    Language::from_hint(hint)
 }
 
 fn editor_columns(
@@ -105,6 +106,38 @@ fn decimal_digits(mut value: usize) -> usize {
         digits += 1;
     }
     digits
+}
+
+fn line_top(top: f32, line: usize, line_height: f32) -> f32 {
+    top + line as f32 * line_height
+}
+
+fn line_bottom(top: f32, line: usize, line_height: f32) -> f32 {
+    line_top(top, line, line_height) + line_height
+}
+
+fn first_visible_line(top: f32, clip_top: f32, line_height: f32, line_count: usize) -> usize {
+    let mut line = (((clip_top - top) / line_height).floor().max(0.0) as usize).min(line_count);
+    // Division can round to either side of the row geometry. Correct both
+    // directions using the exact operation order shared by the paint loop.
+    while line > 0 && line_bottom(top, line - 1, line_height) > clip_top {
+        line -= 1;
+    }
+    while line < line_count && line_bottom(top, line, line_height) <= clip_top {
+        line += 1;
+    }
+    line
+}
+
+fn last_visible_line(top: f32, clip_bottom: f32, line_height: f32, line_count: usize) -> usize {
+    let mut line = (((clip_bottom - top) / line_height).ceil().max(0.0) as usize).min(line_count);
+    while line > 0 && line_top(top, line - 1, line_height) >= clip_bottom {
+        line -= 1;
+    }
+    while line < line_count && line_top(top, line, line_height) < clip_bottom {
+        line += 1;
+    }
+    line
 }
 
 fn block_fill(palette: &Palette, block_index: usize) -> Color {
@@ -159,27 +192,22 @@ pub(super) fn line_positions(
 pub(super) fn cached_line_visual(
     frame: &mut Painter<'_, '_>,
     state: &ShellState,
-    block: BlockView<'_>,
+    source: &TextSourceKey,
+    source_revision: u64,
     line_index: usize,
     line: &str,
-    active: bool,
-    source_revision: u64,
+    language: Language,
+    input_state: LineState,
     indent: IndentStyle,
     font_size: u32,
 ) -> Arc<LineVisual> {
-    let language = syntax_language(block.language);
-    let source_revision = if active {
-        source_revision
-    } else {
-        block.revision
-    };
     let key = LineVisualKey {
-        block: hash_value(block.id),
+        source: source.clone(),
         source_revision,
         line: line_index,
         line_hash: hash_value(&line),
         language,
-        theme: state.theme,
+        input_state,
         indent,
         font_size,
         font_revision: frame.font_revision(),
@@ -190,28 +218,40 @@ pub(super) fn cached_line_visual(
         .borrow_mut()
         .visuals
         .get_or_insert_with(key, || {
-            build_line_visual(frame, line, language, state.theme, indent, font_size as f32)
+            build_line_visual(frame, line, language, input_state, indent, font_size as f32)
         })
 }
 
-fn build_line_visual(
+pub(super) fn build_line_visual(
     frame: &mut Painter<'_, '_>,
     line: &str,
     language: Language,
-    theme: ThemeMode,
+    input_state: LineState,
     indent: IndentStyle,
     font_size: f32,
 ) -> LineVisual {
     let positions = line_positions(frame, line, indent, font_size);
-    let syntax_theme = if theme == ThemeMode::Dark {
-        jotray_syntax::Theme::dark()
-    } else {
-        jotray_syntax::Theme::light()
-    };
-    let highlighted = Highlighter::new(language, syntax_theme).highlight_line(0, line);
+    let highlighted = highlight_line(language, line, input_state);
+    let runs = syntax_runs(line, &highlighted.tokens);
+    LineVisual {
+        positions,
+        runs,
+        next_state: highlighted.next_state,
+    }
+}
+
+fn syntax_runs(line: &str, tokens: &[Token]) -> Vec<SyntaxRun> {
     let chars: Vec<(usize, char)> = line.char_indices().collect();
-    let colors =
-        syntax_colors_for_bytes(&highlighted.highlights, chars.iter().map(|(byte, _)| *byte));
+    let mut kinds = vec![TokenKind::Text; chars.len()];
+    for token in tokens {
+        let start = token.start.min(kinds.len());
+        let end = token.end.min(kinds.len());
+        if start < end {
+            kinds[start..end].fill(token.kind);
+        }
+    }
+    let mut boundaries = chars.iter().map(|(byte, _)| *byte).collect::<Vec<_>>();
+    boundaries.push(line.len());
     let mut runs = Vec::new();
     let mut index = 0;
     while index < chars.len() {
@@ -219,20 +259,20 @@ fn build_line_visual(
             index += 1;
             continue;
         }
-        let color = colors[index];
+        let kind = kinds[index];
         let mut end = index + 1;
-        while end < chars.len() && chars[end].1 != '\t' && colors[end] == color {
+        while end < chars.len() && chars[end].1 != '\t' && kinds[end] == kind {
             end += 1;
         }
         runs.push(SyntaxRun {
             char_start: index,
-            byte_start: chars[index].0,
-            byte_end: chars.get(end).map_or(line.len(), |item| item.0),
-            color,
+            byte_start: boundaries[index],
+            byte_end: boundaries[end],
+            kind,
         });
         index = end;
     }
-    LineVisual { positions, runs }
+    runs
 }
 
 fn hash_value<T: Hash + ?Sized>(value: &T) -> u64 {
@@ -299,48 +339,6 @@ pub(super) fn push_editor_hits(
     }
 }
 
-/// Resolve colors for ascending character byte offsets in one span sweep.
-///
-/// `highlights` must be sorted by start offset. The active stack preserves the
-/// previous reverse-search behavior: the later span wins while spans overlap,
-/// and an earlier enclosing span resumes after the later span ends. Every span
-/// is pushed and popped at most once, so this is O(bytes + highlights).
-fn syntax_colors_for_bytes(
-    highlights: &[Highlight],
-    bytes: impl IntoIterator<Item = usize>,
-) -> Vec<usize> {
-    let mut next_highlight = 0;
-    let mut active = Vec::new();
-    let mut colors = Vec::new();
-    for byte in bytes {
-        while highlights
-            .get(next_highlight)
-            .is_some_and(|highlight| highlight.start <= byte)
-        {
-            active.push(&highlights[next_highlight]);
-            next_highlight += 1;
-        }
-        while active.last().is_some_and(|highlight| highlight.end <= byte) {
-            active.pop();
-        }
-        colors.push(syntax_color(active.last().map(|highlight| highlight.kind)));
-    }
-    colors
-}
-
-fn syntax_color(kind: Option<HighlightKind>) -> usize {
-    match kind {
-        Some(HighlightKind::Keyword) => 1,
-        Some(HighlightKind::Type) => 2,
-        Some(HighlightKind::String) => 3,
-        Some(HighlightKind::Number) => 4,
-        Some(HighlightKind::Comment) => 5,
-        Some(HighlightKind::Function) => 6,
-        Some(HighlightKind::Variable) => 8,
-        Some(HighlightKind::Operator | HighlightKind::Unknown) | None => 0,
-    }
-}
-
 pub(super) fn byte_to_char_index(text: &str, byte: usize) -> usize {
     let mut byte = byte.min(text.len());
     while byte > 0 && !text.is_char_boundary(byte) {
@@ -395,6 +393,7 @@ pub(super) fn draw_blocks(
     let scroll = state.scroll_y.min(output.max_scroll_y).max(0.0);
     let mut block_y = layout.editor_viewport.y - scroll;
     let viewport = layout.editor_viewport;
+    let mut syntax_budget = SYNTAX_STATE_BUDGET_PER_FRAME;
 
     frame.within(viewport, |frame| {
         for (block_index, &line_count) in line_counts.iter().enumerate() {
@@ -440,6 +439,8 @@ pub(super) fn draw_blocks(
                     viewport,
                     &mut output.hits,
                     &mut output.caret_rect,
+                    &mut syntax_budget,
+                    &mut output.syntax_pending,
                 );
                 frame.rect_clipped(
                     Rect::new(
@@ -506,18 +507,69 @@ fn draw_block_lines(
     clip: Rect,
     hits: &mut Vec<HitRegion>,
     caret_rect: &mut Option<Rect>,
+    syntax_budget: &mut usize,
+    syntax_pending: &mut bool,
 ) {
     let text_left = columns.text_left;
     let caret_line = editor.map_or(usize::MAX, |editor| editor.selection.end.line);
-    let first_line =
-        (((clip.y - top) / metrics.line_height).floor().max(0.0) as usize).min(line_count);
-    let last_line = (((clip.bottom() - top) / metrics.line_height)
-        .ceil()
-        .max(0.0) as usize)
-        .min(line_count);
+    let first_line = first_visible_line(top, clip.y, metrics.line_height, line_count);
+    let last_line = last_visible_line(top, clip.bottom(), metrics.line_height, line_count);
+
+    if first_line >= last_line {
+        return;
+    }
+
+    let live = active && editor.is_some();
+    let source = TextSourceKey::new(
+        block.id,
+        if live {
+            TextSourceKind::ActiveEditor
+        } else {
+            TextSourceKind::StoredBlock
+        },
+    );
+    let source_revision = editor
+        .filter(|_| live)
+        .map_or(block.revision, |editor| editor.revision);
+    let language = syntax_language(block.language);
+    let resolved = {
+        let mut caches = state.render_caches.borrow_mut();
+        if let Some(editor) = editor.filter(|_| live) {
+            caches.states.resolve_state(
+                &source,
+                source_revision,
+                language,
+                first_line,
+                syntax_budget,
+                |index| editor.text.syntax_line(index, MAX_LINE_CHARS),
+            )
+        } else {
+            caches.offsets.ensure(block);
+            let crate::cache::RenderCaches {
+                offsets,
+                states: line_states,
+                ..
+            } = &mut *caches;
+            line_states.resolve_state(
+                &source,
+                source_revision,
+                language,
+                first_line,
+                syntax_budget,
+                |index| {
+                    Some(SyntaxLine::bounded(
+                        Cow::Borrowed(offsets.line(block, index)),
+                        MAX_LINE_CHARS,
+                    ))
+                },
+            )
+        }
+    };
+    *syntax_pending |= !resolved.exact;
+    let mut input_state = resolved.state;
 
     for line_index in first_line..last_line {
-        let line_top = top + line_index as f32 * metrics.line_height;
+        let line_top = line_top(top, line_index, metrics.line_height);
         let row = Rect::new(
             layout.editor.x,
             line_top,
@@ -532,7 +584,6 @@ fn draw_block_lines(
             frame.rect_clipped(row, palette.current_line, 0.0, clip);
         }
 
-        let live = active && editor.is_some();
         let line = if let Some(editor) = editor.filter(|_| active) {
             editor.text.line(line_index).unwrap_or(Cow::Borrowed(""))
         } else {
@@ -542,14 +593,25 @@ fn draw_block_lines(
         let visual = cached_line_visual(
             frame,
             state,
-            block,
+            &source,
+            source_revision,
             line_index,
             line.as_ref(),
-            live,
-            editor.map_or(block.revision, |editor| editor.revision),
+            language,
+            input_state,
             options.indent,
             options.clamped_font_size(),
         );
+        input_state = visual.next_state;
+        if resolved.exact {
+            state.render_caches.borrow_mut().states.remember_state(
+                &source,
+                source_revision,
+                language,
+                line_index + 1,
+                input_state,
+            );
+        }
         let positions = &visual.positions;
         if let Some(editor) = editor.filter(|_| active) {
             draw_selection(
@@ -716,7 +778,7 @@ fn draw_syntax_line(
             text_left + visual.positions[run.char_start],
             baseline,
             &line[run.byte_start..run.byte_end],
-            palette.syntax[run.color],
+            palette.token_color(run.kind),
             clip,
         );
     }
@@ -947,9 +1009,9 @@ fn block_line_counts(
 }
 
 pub(super) fn language_label(block: BlockView<'_>) -> Cow<'_, str> {
-    let detected = Language::detect(block.language);
+    let detected = Language::from_hint(block.language);
     let effective = if detected == Language::Unknown && !block.language.trim().is_empty() {
-        Cow::Borrowed(block.language.trim())
+        Cow::Borrowed(block.language)
     } else {
         Cow::Borrowed(detected.display_name())
     };
@@ -966,7 +1028,7 @@ mod tests {
 
     #[test]
     fn block_fill_follows_absolute_block_index_parity() {
-        let palette = ThemeMode::Light.palette();
+        let palette = crate::ThemeMode::Light.palette();
 
         assert_eq!(block_fill(palette, 0), palette.editor_bg);
         assert_eq!(block_fill(palette, 1), palette.block_alt_bg);
@@ -990,49 +1052,116 @@ mod tests {
     }
 
     #[test]
-    fn syntax_color_sweep_preserves_later_overlapping_span_priority() {
-        let highlights = [
-            Highlight {
-                start: 0,
-                end: 10,
-                kind: HighlightKind::Keyword,
-            },
-            Highlight {
-                start: 2,
-                end: 6,
-                kind: HighlightKind::String,
-            },
-            Highlight {
-                start: 4,
-                end: 8,
-                kind: HighlightKind::Number,
-            },
-        ];
-
-        assert_eq!(
-            syntax_colors_for_bytes(&highlights, 0..=10),
-            vec![1, 1, 3, 3, 4, 4, 4, 4, 1, 1, 0]
+    fn semantic_runs_convert_unicode_character_offsets_to_safe_bytes() {
+        let line = "a界🙂z";
+        let runs = syntax_runs(
+            line,
+            &[Token {
+                start: 1,
+                end: 3,
+                kind: TokenKind::String,
+            }],
         );
+
+        assert!(runs.iter().all(|run| {
+            line.is_char_boundary(run.byte_start) && line.is_char_boundary(run.byte_end)
+        }));
+        let unicode = runs
+            .iter()
+            .find(|run| run.kind == TokenKind::String)
+            .expect("Unicode token run is missing");
+        assert_eq!(&line[unicode.byte_start..unicode.byte_end], "界🙂");
+        assert_eq!(unicode.char_start, 1);
     }
 
     #[test]
-    fn syntax_color_sweep_handles_a_token_dense_long_ascii_line() {
-        const TOKEN_COUNT: usize = 20_000;
-        let highlights = (0..TOKEN_COUNT)
-            .map(|token| Highlight {
-                start: token * 2,
-                end: token * 2 + 1,
-                kind: HighlightKind::Number,
-            })
-            .collect::<Vec<_>>();
+    fn semantic_runs_skip_tabs_and_clamp_invalid_token_offsets() {
+        let line = "界\t🙂z";
+        let runs = syntax_runs(
+            line,
+            &[
+                Token {
+                    start: 0,
+                    end: usize::MAX,
+                    kind: TokenKind::Comment,
+                },
+                Token {
+                    start: 4,
+                    end: 2,
+                    kind: TokenKind::String,
+                },
+            ],
+        );
 
-        let colors = syntax_colors_for_bytes(&highlights, 0..TOKEN_COUNT * 2);
+        assert_eq!(runs.len(), 2);
+        assert_eq!(&line[runs[0].byte_start..runs[0].byte_end], "界");
+        assert_eq!(&line[runs[1].byte_start..runs[1].byte_end], "🙂z");
+        assert!(runs.iter().all(|run| run.kind == TokenKind::Comment));
+    }
 
-        assert_eq!(colors.len(), TOKEN_COUNT * 2);
-        assert!(colors
-            .as_chunks::<2>()
-            .0
+    #[test]
+    fn stateful_runs_cover_block_comments_multiline_strings_and_markdown_fences() {
+        let rust_start = jotray_syntax::start_state(Language::Rust);
+        let rust_open = highlight_line(Language::Rust, "/* open", rust_start);
+        assert!(rust_open.next_state.is_quoted());
+        let rust_body = highlight_line(Language::Rust, "still comment", rust_open.next_state);
+        assert!(syntax_runs("still comment", &rust_body.tokens)
             .iter()
-            .all(|pair| *pair == [syntax_color(Some(HighlightKind::Number)), 0]));
+            .all(|run| run.kind == TokenKind::Comment));
+
+        let python_start = jotray_syntax::start_state(Language::Python);
+        let python_open = highlight_line(Language::Python, "\"\"\"doc", python_start);
+        assert!(python_open.next_state.is_quoted());
+        let python_body = highlight_line(Language::Python, "still doc", python_open.next_state);
+        assert!(syntax_runs("still doc", &python_body.tokens)
+            .iter()
+            .all(|run| run.kind == TokenKind::String));
+
+        let markdown_start = jotray_syntax::start_state(Language::Markdown);
+        let fence = highlight_line(Language::Markdown, "```rust", markdown_start);
+        assert!(fence.next_state.is_quoted());
+        let code = highlight_line(Language::Markdown, "fn main() {}", fence.next_state);
+        assert!(syntax_runs("fn main() {}", &code.tokens)
+            .iter()
+            .any(|run| run.kind == TokenKind::Keyword));
+    }
+
+    #[test]
+    fn truncated_lines_render_as_plain_text_and_preserve_input_state() {
+        let line = "x".repeat(jotray_syntax::MAX_LINE_CHARS + 1);
+        let input = jotray_syntax::start_state(Language::Rust);
+        let highlighted = highlight_line(Language::Rust, &line, input);
+        let runs = syntax_runs(&line, &highlighted.tokens);
+
+        assert!(highlighted.truncated);
+        assert_eq!(highlighted.next_state, input);
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].kind, TokenKind::Text);
+        assert_eq!(runs[0].byte_end, line.len());
+    }
+
+    #[test]
+    fn exact_boundary_rounding_advances_the_first_visible_line() {
+        let clip_top = 46.0_f32;
+        let line_height = 12.0_f32 * LINE_HEIGHT_RATIO;
+        let top = clip_top - 561.846_1_f32 + BLOCK_TOP_PAD;
+
+        assert_eq!(
+            (((clip_top - top) / line_height).floor() as usize),
+            29,
+            "the regression requires the quotient to round just below 30"
+        );
+        assert_eq!(first_visible_line(top, clip_top, line_height, 100), 30);
+
+        let clip_top = 54.0_f32;
+        let line_height = 14.0_f32 * LINE_HEIGHT_RATIO;
+        let top = clip_top - 51.076_92_f32 + BLOCK_TOP_PAD;
+        assert_eq!(
+            (((clip_top - top) / line_height).floor() as usize),
+            1,
+            "the second regression requires the quotient to round just below 2"
+        );
+        assert_eq!(line_bottom(top, 1, line_height), clip_top);
+        assert_eq!(first_visible_line(top, clip_top, line_height, 100), 2);
     }
 }

@@ -1,5 +1,6 @@
 """Regression tests for upgrade safety; all Git writes use temporary fixture repos."""
 from pathlib import Path
+import json
 import subprocess
 import sys
 import tempfile
@@ -18,6 +19,11 @@ edition = "2024"
 license = "Apache-2.0"
 [workspace.dependencies]
 winc-emoji = { path = "crates/winc-emoji" }
+winc-core = { path = "crates/winc-core" }
+winc-syntax = { path = "crates/winc-syntax" }
+ropey = "1.6"
+unicode-segmentation = "1.12"
+unicode-width = "0.2"
 winit = "0.30"
 unrelated = "9"
 [workspace.lints.rust]
@@ -40,7 +46,17 @@ class VendorTests(unittest.TestCase):
             directory = self.source / "crates" / crate
             (directory / "src").mkdir(parents=True)
             manifest = f'[package]\nname = "{crate}"\nedition.workspace = true\nlicense.workspace = true\n'
-            if crate == "winc-render":
+            if crate == "winc-core":
+                manifest += (
+                    '[dependencies]\n'
+                    'winc-emoji.workspace = true\n'
+                    'ropey.workspace = true\n'
+                    'unicode-segmentation.workspace = true\n'
+                    'unicode-width.workspace = true\n'
+                )
+            elif crate == "winc-syntax":
+                manifest += '[dependencies]\nwinc-core.workspace = true\nropey.workspace = true\n'
+            elif crate == "winc-render":
                 manifest += '[dependencies]\nwinc-emoji.workspace = true\nwinit.workspace = true\n'
             (directory / "Cargo.toml").write_text(manifest)
             (directory / "src/lib.rs").write_text("pub fn original() {}\n")
@@ -86,6 +102,11 @@ class VendorTests(unittest.TestCase):
         vendor.stage(self.source, self.revision, candidate)
         self.assertEqual((candidate / "crates/winc-render/src/lib.rs").read_text(), "pub fn original() {}\n")
         self.assertNotIn("unrelated", (candidate / "Cargo.toml").read_text())
+        workspace = (candidate / "Cargo.toml").read_text()
+        self.assertIn('"crates/winc-core"', workspace)
+        self.assertIn('"crates/winc-syntax"', workspace)
+        self.assertIn('winc-core = { path = "crates/winc-core" }', workspace)
+        self.assertIn('ropey = "1.6"', workspace)
         vendor.verify(candidate, self.source, self.revision)
         with self.assertRaisesRegex(vendor.VendorError, "nonempty"):
             vendor.stage(self.source, self.revision, candidate)
@@ -122,6 +143,38 @@ class VendorTests(unittest.TestCase):
         self.assertFalse((self.current / "target").exists())
         vendor.apply(backup, self.current, self.root / "backups")
         self.assertEqual(vendor.verify(self.current)["revision"], self.revision)
+
+    def test_apply_can_migrate_a_known_legacy_crate_policy(self):
+        legacy = self.root / "legacy"
+        vendor.stage(self.source, self.revision, legacy, vendor.LEGACY_CRATES)
+        candidate = self.root / "candidate"
+        vendor.stage(self.source, self.revision, candidate)
+
+        legacy_manifest_hash = vendor.digest((legacy / vendor.MANIFEST).read_bytes())
+        with (
+            patch.object(vendor, "REVIEWED_REVISION", self.revision),
+            patch.object(vendor, "LEGACY_MANIFEST_SHA256", legacy_manifest_hash),
+        ):
+            backup = vendor.apply(candidate, legacy, self.root / "backups")
+
+        self.assertEqual(vendor.verify(legacy)["imported_crates"], list(vendor.CRATES))
+        with self.assertRaisesRegex(vendor.VendorError, "Imported-crate policy"):
+            vendor.verify(backup)
+
+    def test_legacy_migration_rejects_an_unreviewed_manifest(self):
+        legacy = self.root / "legacy"
+        vendor.stage(self.source, self.revision, legacy, vendor.LEGACY_CRATES)
+        reviewed_hash = vendor.digest((legacy / vendor.MANIFEST).read_bytes())
+        record = json.loads((legacy / vendor.MANIFEST).read_text())
+        record["workspace_policy"] = "unreviewed"
+        (legacy / vendor.MANIFEST).write_text(json.dumps(record))
+
+        with (
+            patch.object(vendor, "REVIEWED_REVISION", self.revision),
+            patch.object(vendor, "LEGACY_MANIFEST_SHA256", reviewed_hash),
+            self.assertRaisesRegex(vendor.VendorError, "reviewed migration source"),
+        ):
+            vendor.verify_legacy_for_migration(legacy)
 
     def test_apply_refuses_local_source_edits(self):
         candidate = self.root / "candidate"
@@ -161,6 +214,11 @@ class VendorTests(unittest.TestCase):
                 vendor.apply(candidate, self.current, self.root / "backups")
         vendor.verify(self.current, self.source, self.revision)
         self.assertFalse(list(self.root.glob(".winc-apply-*")))
+
+    def test_checked_in_snapshot_uses_reviewed_revision_and_crates(self):
+        manifest = vendor.verify(vendor.DEFAULT_VENDOR)
+        self.assertEqual(manifest["revision"], vendor.REVIEWED_REVISION)
+        self.assertEqual(manifest["imported_crates"], list(vendor.CRATES))
 
 
 if __name__ == "__main__":

@@ -3,7 +3,7 @@
 # Upstream build profiles/toolchain are not applied to Fleek.
 
 [workspace]
-members = ["crates/winc-render", "crates/winc-emoji"]
+members = ["crates/winc-core", "crates/winc-syntax", "crates/winc-render", "crates/winc-emoji"]
 resolver = "3"
 
 [workspace.package]
@@ -17,7 +17,11 @@ rust-version = "1.89"
 [workspace.dependencies]
 libc = "0.2"
 memmap2 = "0.9"
+ropey = { default-features = false, features = ["simd", "cr_lines"], version = "1.6" }
 swash = "0.2"
+unicode-segmentation = "1"
+unicode-width = "0.2"
+winc-core = { path = "crates/winc-core" }
 winc-emoji = { path = "crates/winc-emoji" }
 windows-sys = "0.59"
 winit = "0.30"

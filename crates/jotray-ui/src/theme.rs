@@ -11,6 +11,7 @@
 mod winc;
 
 use crate::backend::Color;
+use jotray_syntax::TokenKind;
 
 pub(crate) use winc::{WINC_DAY, WINC_NIGHT};
 
@@ -88,6 +89,27 @@ pub(crate) struct Palette {
     /// Syntax colors in the order text, keyword, builtin/type, string, number,
     /// comment, function, decorator, property.
     pub syntax: [Color; 9],
+}
+
+impl Palette {
+    /// Map theme-independent lexical roles to the compact WinC-derived palette.
+    pub(crate) const fn token_color(&self, kind: TokenKind) -> Color {
+        match kind {
+            TokenKind::Text => self.syntax[0],
+            TokenKind::Keyword => self.syntax[1],
+            TokenKind::Builtin | TokenKind::Type | TokenKind::Emphasis => self.syntax[2],
+            TokenKind::String | TokenKind::Inserted => self.syntax[3],
+            TokenKind::Escape | TokenKind::Number => self.syntax[4],
+            TokenKind::Comment => self.syntax[5],
+            TokenKind::Function | TokenKind::Link => self.syntax[6],
+            TokenKind::Decorator | TokenKind::Heading => self.syntax[7],
+            TokenKind::Property | TokenKind::Variable | TokenKind::Attribute => self.syntax[8],
+            TokenKind::Tag | TokenKind::Strong => self.syntax[1],
+            TokenKind::Deleted => self.error,
+            TokenKind::Warning => self.warning,
+            TokenKind::Separator => self.text_dim,
+        }
+    }
 }
 
 /// User-selectable Winc theme family.
@@ -177,6 +199,37 @@ mod tests {
         assert_eq!(mode, ThemeMode::Light);
         assert_eq!(mode.background(), Color::hex(0xE9EBEF));
         assert_eq!(mode.label(), "浅色");
+    }
+
+    #[test]
+    fn all_semantic_token_kinds_follow_the_winc_palette_mapping() {
+        let palette = ThemeMode::Dark.palette();
+        for (kind, expected) in [
+            (TokenKind::Text, palette.syntax[0]),
+            (TokenKind::Keyword, palette.syntax[1]),
+            (TokenKind::Builtin, palette.syntax[2]),
+            (TokenKind::Type, palette.syntax[2]),
+            (TokenKind::String, palette.syntax[3]),
+            (TokenKind::Escape, palette.syntax[4]),
+            (TokenKind::Number, palette.syntax[4]),
+            (TokenKind::Comment, palette.syntax[5]),
+            (TokenKind::Function, palette.syntax[6]),
+            (TokenKind::Decorator, palette.syntax[7]),
+            (TokenKind::Property, palette.syntax[8]),
+            (TokenKind::Variable, palette.syntax[8]),
+            (TokenKind::Tag, palette.syntax[1]),
+            (TokenKind::Attribute, palette.syntax[8]),
+            (TokenKind::Heading, palette.syntax[7]),
+            (TokenKind::Emphasis, palette.syntax[2]),
+            (TokenKind::Strong, palette.syntax[1]),
+            (TokenKind::Link, palette.syntax[6]),
+            (TokenKind::Inserted, palette.syntax[3]),
+            (TokenKind::Deleted, palette.error),
+            (TokenKind::Warning, palette.warning),
+            (TokenKind::Separator, palette.text_dim),
+        ] {
+            assert_eq!(palette.token_color(kind), expected, "{kind:?}");
+        }
     }
 
     #[test]

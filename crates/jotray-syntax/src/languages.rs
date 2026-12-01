@@ -1,154 +1,354 @@
-//! Language definitions and detection
+//! Stable Jotray language identities backed by WinC's pinned rule catalog.
+//!
+//! The public enum is intentionally small (`Copy`) and contains no upstream
+//! references, which makes it suitable for retained UI and syntax caches. The
+//! 71 entries in [`Language::SUPPORTED`] follow `winc-syntax`'s order exactly.
 
-/// Supported programming languages
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum Language {
-    JavaScript,
-    TypeScript,
-    Python,
-    Java,
-    Go,
-    Rust,
-    C,
-    Cpp,
-    Json,
-    Yaml,
-    Toml,
-    Xml,
-    Html,
-    Css,
-    Bash,
-    Sql,
-    Markdown,
-    #[default]
-    Text,
-    Unknown,
+macro_rules! language_catalog {
+    ($($variant:ident => $id:literal),+ $(,)?) => {
+        /// A stable language identity used by persistence, hint parsing, and UI caches.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum Language {
+            $(
+                #[doc = concat!("WinC language rule `", $id, "`.")]
+                $variant,
+            )+
+            /// Explicit plain-text mode. This is not one of WinC's 71 highlighted rules.
+            Text,
+            /// An unrecognized persisted hint. It is rendered as plain text.
+            Unknown,
+        }
+
+        impl Language {
+            /// All 71 highlighted languages, in the pinned WinC catalog order.
+            pub const SUPPORTED: &'static [Self] = &[$(Self::$variant),+];
+
+            /// Stable lowercase identifier used by persistence and UI actions.
+            pub const fn canonical_id(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $id,)+
+                    Self::Text => "text",
+                    Self::Unknown => "unknown",
+                }
+            }
+
+            pub(crate) fn from_winc_id(id: &str) -> Option<Self> {
+                match id {
+                    $($id => Some(Self::$variant),)+
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+language_catalog! {
+    Python => "python",
+    Rust => "rust",
+    TypeScript => "typescript",
+    JavaScript => "javascript",
+    ArkTs => "arkts",
+    Wxs => "wxs",
+    Go => "go",
+    C => "c",
+    Cpp => "cpp",
+    ObjectiveC => "objective-c",
+    ObjectiveCpp => "objective-cpp",
+    Java => "java",
+    Kotlin => "kotlin",
+    Swift => "swift",
+    Scala => "scala",
+    Groovy => "groovy",
+    CSharp => "csharp",
+    Php => "php",
+    Ruby => "ruby",
+    Lua => "lua",
+    Perl => "perl",
+    R => "r",
+    Dart => "dart",
+    Zig => "zig",
+    Haskell => "haskell",
+    Elixir => "elixir",
+    Erlang => "erlang",
+    Julia => "julia",
+    Clojure => "clojure",
+    Ocaml => "ocaml",
+    FSharp => "fsharp",
+    Bash => "shell",
+    Fish => "fish",
+    PowerShell => "powershell",
+    Batch => "batch",
+    Dockerfile => "dockerfile",
+    Makefile => "makefile",
+    CMake => "cmake",
+    Hcl => "hcl",
+    Protobuf => "protobuf",
+    Graphql => "graphql",
+    Nix => "nix",
+    Toml => "toml",
+    Yaml => "yaml",
+    Ini => "ini",
+    Properties => "properties",
+    Dotenv => "dotenv",
+    Ignore => "ignore",
+    Json => "json",
+    Http => "http",
+    Html => "html",
+    Xml => "xml",
+    Svg => "svg",
+    Vue => "vue",
+    Svelte => "svelte",
+    Astro => "astro",
+    Liquid => "liquid",
+    Nunjucks => "nunjucks",
+    Wxml => "wxml",
+    Css => "css",
+    Scss => "scss",
+    Sass => "sass",
+    Less => "less",
+    Wxss => "wxss",
+    Sql => "sql",
+    Markdown => "markdown",
+    Latex => "latex",
+    Diff => "diff",
+    Log => "log",
+    Csv => "csv",
+    Tsv => "tsv",
+}
+
+/// Published Jotray compatibility hints grouped by their target language.
+///
+/// These strings are persisted/manual language hints, not filename extensions.
+/// Keep this as the single source used by both [`Language::from_hint`] and
+/// [`Language::hint_aliases`].
+const HINT_ALIASES: &[(Language, &[&str])] = &[
+    (Language::JavaScript, &["js", "mjs"]),
+    (Language::TypeScript, &["ts", "tsx"]),
+    (Language::Python, &["py"]),
+    (Language::Go, &["golang"]),
+    (Language::Rust, &["rs"]),
+    (Language::C, &["h"]),
+    (Language::Cpp, &["cc", "cxx"]),
+    (Language::Json, &["jsonl"]),
+    (Language::Yaml, &["yml"]),
+    (Language::Html, &["htm"]),
+    (Language::Bash, &["bash", "sh"]),
+    (Language::Sql, &["sqlite", "postgres", "mysql"]),
+    (Language::Markdown, &["md"]),
+    (Language::Text, &["txt"]),
+];
+
+impl Default for Language {
+    fn default() -> Self {
+        Self::Text
+    }
 }
 
 impl Language {
-    /// Detect language from file extension or language hint
-    pub fn detect(hint: &str) -> Self {
-        match hint.trim().to_ascii_lowercase().as_str() {
-            "js" | "javascript" | "mjs" => Language::JavaScript,
-            "ts" | "typescript" | "tsx" => Language::TypeScript,
-            "py" | "python" => Language::Python,
-            "java" => Language::Java,
-            "go" | "golang" => Language::Go,
-            "rs" | "rust" => Language::Rust,
-            "c" | "h" => Language::C,
-            "cpp" | "cc" | "cxx" | "c++" => Language::Cpp,
-            "json" | "jsonl" => Language::Json,
-            "yaml" | "yml" => Language::Yaml,
-            "toml" => Language::Toml,
-            "xml" => Language::Xml,
-            "html" | "htm" => Language::Html,
-            "css" | "scss" | "sass" => Language::Css,
-            "bash" | "sh" | "shell" => Language::Bash,
-            "sql" | "sqlite" | "postgres" | "mysql" => Language::Sql,
-            "md" | "markdown" => Language::Markdown,
-            "txt" | "text" => Language::Text,
-            _ => Language::Unknown,
+    /// Parses a persisted/manual language hint after trimming surrounding whitespace.
+    ///
+    /// Accepted values are `Text`, a WinC canonical id or display name, and the
+    /// published compatibility spellings returned by [`Self::hint_aliases`].
+    /// Compatibility hints are not filename extensions: this method never parses
+    /// paths or filenames and never performs file/content detection.
+    pub fn from_hint(hint: &str) -> Self {
+        let hint = hint.trim();
+        if hint.eq_ignore_ascii_case(Self::Text.canonical_id()) {
+            return Self::Text;
+        }
+
+        if let Some(language) = winc_syntax::find(hint).and_then(|rule| Self::from_winc_id(rule.id))
+        {
+            return language;
+        }
+
+        HINT_ALIASES
+            .iter()
+            .find_map(|(language, aliases)| {
+                aliases
+                    .iter()
+                    .any(|alias| alias.eq_ignore_ascii_case(hint))
+                    .then_some(*language)
+            })
+            .unwrap_or(Self::Unknown)
+    }
+
+    /// Published compatibility hints accepted for this language.
+    ///
+    /// The returned static slice is read-only. Its entries are persisted/manual
+    /// compatibility spellings for UI search, not filename extensions and not a
+    /// request to infer a language from a path.
+    pub fn hint_aliases(self) -> &'static [&'static str] {
+        HINT_ALIASES
+            .iter()
+            .find_map(|(language, aliases)| (*language == self).then_some(*aliases))
+            .unwrap_or(&[])
+    }
+
+    /// The 71 highlighted languages in the pinned upstream order.
+    pub const fn supported() -> &'static [Self] {
+        Self::SUPPORTED
+    }
+
+    /// Display name from the pinned WinC rule table.
+    pub fn display_name(self) -> &'static str {
+        match self {
+            // Preserve the existing UI/persistence label; plain text is outside
+            // WinC's 71 highlighted rules and therefore has no catalog identity.
+            Self::Text => "Text",
+            Self::Unknown => "Unknown",
+            _ => self
+                .rule()
+                .map_or(self.canonical_id(), |language| language.name),
         }
     }
 
-    /// Get display name for the language
-    pub fn display_name(&self) -> &'static str {
+    pub(crate) fn rule(self) -> Option<&'static winc_syntax::Language> {
         match self {
-            Language::JavaScript => "JavaScript",
-            Language::TypeScript => "TypeScript",
-            Language::Python => "Python",
-            Language::Java => "Java",
-            Language::Go => "Go",
-            Language::Rust => "Rust",
-            Language::C => "C",
-            Language::Cpp => "C++",
-            Language::Json => "JSON",
-            Language::Yaml => "YAML",
-            Language::Toml => "TOML",
-            Language::Xml => "XML",
-            Language::Html => "HTML",
-            Language::Css => "CSS",
-            Language::Bash => "Bash",
-            Language::Sql => "SQL",
-            Language::Markdown => "Markdown",
-            Language::Text => "Text",
-            Language::Unknown => "Unknown",
-        }
-    }
-
-    /// Get file extensions for the language
-    pub fn extensions(&self) -> Vec<&'static str> {
-        match self {
-            Language::JavaScript => vec!["js", "mjs", "jsx"],
-            Language::TypeScript => vec!["ts", "tsx"],
-            Language::Python => vec!["py"],
-            Language::Java => vec!["java"],
-            Language::Go => vec!["go"],
-            Language::Rust => vec!["rs"],
-            Language::C => vec!["c", "h"],
-            Language::Cpp => vec!["cpp", "cc", "cxx", "h"],
-            Language::Json => vec!["json"],
-            Language::Yaml => vec!["yaml", "yml"],
-            Language::Toml => vec!["toml"],
-            Language::Xml => vec!["xml"],
-            Language::Html => vec!["html", "htm"],
-            Language::Css => vec!["css"],
-            Language::Bash => vec!["sh", "bash"],
-            Language::Sql => vec!["sql"],
-            Language::Markdown => vec!["md", "markdown"],
-            Language::Text => vec!["txt"],
-            Language::Unknown => vec![],
-        }
-    }
-
-    /// Stable lowercase identifier used by persistence and UI actions.
-    pub const fn canonical_id(self) -> &'static str {
-        match self {
-            Language::JavaScript => "javascript",
-            Language::TypeScript => "typescript",
-            Language::Python => "python",
-            Language::Java => "java",
-            Language::Go => "go",
-            Language::Rust => "rust",
-            Language::C => "c",
-            Language::Cpp => "cpp",
-            Language::Json => "json",
-            Language::Yaml => "yaml",
-            Language::Toml => "toml",
-            Language::Xml => "xml",
-            Language::Html => "html",
-            Language::Css => "css",
-            Language::Bash => "bash",
-            Language::Sql => "sql",
-            Language::Markdown => "markdown",
-            Language::Text => "text",
-            Language::Unknown => "unknown",
+            Self::Text | Self::Unknown => None,
+            _ => winc_syntax::find(self.canonical_id()),
         }
     }
 }
 
 impl std::fmt::Display for Language {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.display_name())
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.display_name())
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::{HashMap, HashSet};
+
     use super::*;
 
     #[test]
-    fn test_language_detection() {
-        assert_eq!(Language::detect("javascript"), Language::JavaScript);
-        assert_eq!(Language::detect("python"), Language::Python);
-        assert_eq!(Language::detect("json"), Language::Json);
-        assert_eq!(Language::detect("md"), Language::Markdown);
+    fn catalog_matches_all_71_unique_winc_rules() {
+        let host_ids = Language::supported()
+            .iter()
+            .map(|language| language.canonical_id())
+            .collect::<Vec<_>>();
+        let upstream_ids = winc_syntax::languages()
+            .iter()
+            .map(|language| language.id)
+            .collect::<Vec<_>>();
+
+        assert_eq!(host_ids.len(), 71);
+        assert_eq!(host_ids.iter().copied().collect::<HashSet<_>>().len(), 71);
+        assert_eq!(host_ids, upstream_ids);
     }
 
     #[test]
-    fn test_language_display() {
-        assert_eq!(Language::Rust.display_name(), "Rust");
+    fn all_catalog_ids_and_display_names_round_trip() {
+        for &language in Language::supported() {
+            assert_eq!(
+                Language::from_hint(language.canonical_id()),
+                language,
+                "canonical id {}",
+                language.canonical_id()
+            );
+            assert_eq!(
+                Language::from_hint(language.display_name()),
+                language,
+                "display name {}",
+                language.display_name()
+            );
+        }
+
+        assert_eq!(Language::from_hint(" Text "), Language::Text);
+    }
+
+    #[test]
+    fn published_compatibility_hints_resolve() {
+        for (hint, expected) in [
+            ("js", Language::JavaScript),
+            ("mjs", Language::JavaScript),
+            ("ts", Language::TypeScript),
+            ("tsx", Language::TypeScript),
+            ("py", Language::Python),
+            ("golang", Language::Go),
+            ("rs", Language::Rust),
+            ("h", Language::C),
+            ("cc", Language::Cpp),
+            ("cxx", Language::Cpp),
+            ("jsonl", Language::Json),
+            ("yml", Language::Yaml),
+            ("htm", Language::Html),
+            ("bash", Language::Bash),
+            ("sh", Language::Bash),
+            ("sqlite", Language::Sql),
+            ("postgres", Language::Sql),
+            ("mysql", Language::Sql),
+            ("md", Language::Markdown),
+            ("txt", Language::Text),
+        ] {
+            assert_eq!(Language::from_hint(hint), expected, "{hint}");
+        }
+        assert_eq!(Language::Bash.canonical_id(), "shell");
+    }
+
+    #[test]
+    fn catalog_names_remain_distinct_from_compatibility_hints() {
+        assert_eq!(Language::from_hint("scss"), Language::Scss);
+        assert_eq!(Language::from_hint("sass"), Language::Sass);
+        assert_eq!(Language::from_hint("C++"), Language::Cpp);
         assert_eq!(Language::Cpp.display_name(), "C++");
-        assert_eq!(Language::Markdown.canonical_id(), "markdown");
+    }
+
+    #[test]
+    fn exact_catalog_language_names_are_valid_hints() {
+        assert_eq!(Language::from_hint("Dockerfile"), Language::Dockerfile);
+        assert_eq!(Language::from_hint("Makefile"), Language::Makefile);
+    }
+
+    #[test]
+    fn filenames_paths_and_unpublished_aliases_are_unknown() {
+        for hint in [
+            "Dockerfile.py",
+            ".env.json",
+            "README.md",
+            ".rs",
+            "CMakeLists.txt",
+            "path/main.py",
+            "jsx",
+            "ndjson",
+            "postgresql",
+            "sqlite3",
+            "plain",
+            "plaintext",
+            "made-up",
+        ] {
+            assert_eq!(Language::from_hint(hint), Language::Unknown, "{hint}");
+        }
+    }
+
+    #[test]
+    fn compatibility_aliases_are_unique_and_do_not_conflict() {
+        let mut aliases = HashMap::new();
+        let languages = Language::supported()
+            .iter()
+            .copied()
+            .chain([Language::Text, Language::Unknown]);
+
+        for language in languages {
+            for &alias in language.hint_aliases() {
+                let normalized = alias.to_ascii_lowercase();
+                assert!(
+                    aliases.insert(normalized, language).is_none(),
+                    "duplicate compatibility alias {alias}"
+                );
+                assert_eq!(Language::from_hint(alias), language, "{alias}");
+
+                if let Some(rule) = winc_syntax::find(alias) {
+                    assert_eq!(
+                        Language::from_winc_id(rule.id),
+                        Some(language),
+                        "alias {alias} conflicts with {}",
+                        rule.id
+                    );
+                }
+            }
+        }
     }
 }

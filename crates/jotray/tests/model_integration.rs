@@ -1,6 +1,8 @@
 use anyhow::Result;
 use jotray::model::{AppModel, PersistentSession, DEFAULT_WINDOW_SIZE};
-use jotray_core::Config;
+use jotray::ui_bridge::AppView;
+use jotray_core::{Config, LanguageMode};
+use jotray_ui::UiModel;
 use tempfile::TempDir;
 
 #[test]
@@ -87,6 +89,62 @@ fn partial_save_failure_stays_dirty_and_can_be_retried() -> Result<()> {
     assert!(!session.needs_save());
     let reloaded = PersistentSession::load(Some(directory.path()))?;
     assert_eq!(reloaded.model.editor()?.get_content(), "recover me");
+    Ok(())
+}
+
+#[test]
+fn manual_filename_like_language_survives_save_until_auto_is_explicitly_enabled() -> Result<()> {
+    const MANUAL_HINT: &str = "Dockerfile.py";
+    const FIRST_JSON: &str = r#"{"kind":"json","ok":true}"#;
+    const SECOND_JSON: &str = r#"{"kind":"json","ok":null}"#;
+
+    assert_eq!(FIRST_JSON.len(), SECOND_JSON.len());
+    let directory = TempDir::new()?;
+    let mut session = PersistentSession::load(Some(directory.path()))?;
+    session.model.set_language(MANUAL_HINT)?;
+    session.model.insert(FIRST_JSON)?;
+    assert!(session.save()?);
+
+    let mut reloaded = PersistentSession::load(Some(directory.path()))?;
+    let block = &reloaded.model.workspace().documents[0].blocks[0];
+    assert_eq!(block.language, MANUAL_HINT);
+    assert_eq!(block.language_mode, LanguageMode::Manual);
+    assert_eq!(block.content, FIRST_JSON);
+    {
+        let view = AppView::from_config(&reloaded.model, &reloaded.config)?;
+        let projected = view.block(0, 0).expect("saved block must be projected");
+        assert_eq!(projected.language, MANUAL_HINT);
+        assert!(!projected.language_auto);
+    }
+
+    reloaded.model.select_all()?;
+    reloaded.model.insert(SECOND_JSON)?;
+    assert_eq!(reloaded.model.editor()?.get_content(), SECOND_JSON);
+    assert!(reloaded.save()?);
+
+    let mut reloaded = PersistentSession::load(Some(directory.path()))?;
+    let block = &reloaded.model.workspace().documents[0].blocks[0];
+    assert_eq!(block.language, MANUAL_HINT);
+    assert_eq!(block.language_mode, LanguageMode::Manual);
+    assert_eq!(block.content, SECOND_JSON);
+    {
+        let view = AppView::from_config(&reloaded.model, &reloaded.config)?;
+        let projected = view.block(0, 0).expect("reloaded block must be projected");
+        assert_eq!(projected.language, MANUAL_HINT);
+        assert!(!projected.language_auto);
+    }
+
+    reloaded.model.set_language_auto()?;
+    let block = &reloaded.model.workspace().documents[0].blocks[0];
+    assert_eq!(block.language, MANUAL_HINT);
+    assert_eq!(block.language_mode, LanguageMode::Auto);
+    assert!(reloaded.save()?);
+
+    let final_reload = PersistentSession::load(Some(directory.path()))?;
+    let block = &final_reload.model.workspace().documents[0].blocks[0];
+    assert_eq!(block.language, MANUAL_HINT);
+    assert_eq!(block.language_mode, LanguageMode::Auto);
+    assert_eq!(block.content, SECOND_JSON);
     Ok(())
 }
 

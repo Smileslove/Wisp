@@ -1,7 +1,7 @@
 # Jotray
 
-一个本地优先的速记桌面应用。功能方向参考 Heynote，当前阶段先复用
-WinC 的原生 Rust 渲染框架与页面结构，优先稳定 UI 接口、组件边界和上游升级路径。
+一个本地优先的速记桌面应用。功能方向参考 Heynote，当前阶段复用
+WinC 的原生 Rust 渲染框架、页面结构与语法规则，优先稳定 UI 接口、组件边界和上游升级路径。
 
 ## 运行
 
@@ -93,8 +93,8 @@ crates/jotray/          窗口事件、应用状态、保存与启动入口
 crates/jotray-ui/       WinC 风格布局、主题、控件绘制与命中
 crates/jotray-core/     笔记、块、工作区和本地存储
 crates/jotray-editor/   Ropey 文本编辑与撤销/重做
-crates/jotray-syntax/   现有语言定义与高亮
-vendor/winc/            原样引入的 winc-render、winc-emoji
+crates/jotray-syntax/   WinC 语法规则的宿主适配、语言身份与有界 Auto 检测
+vendor/winc/            原样引入的 winc-core、winc-syntax、winc-render、winc-emoji
 ```
 
 界面采用 WinC 的侧栏卡片、文档胶囊标签、编辑卡片和状态栏，编辑区承载连续笔记块。
@@ -103,16 +103,26 @@ vendor/winc/            原样引入的 winc-render、winc-emoji
 
 UI 通过 `UiModel` / `TextLines` 只读契约获取显示信息，由应用 `ui_bridge` 适配真实数据。
 `jotray-ui` 不依赖笔记存储或 Editor；应用模型也不引用 UI 类型。侧栏、标签、编辑区、
-状态栏和菜单各有组件，缓存集中维护，所有 WinC 调用收在具体 backend 适配层。
+状态栏和菜单各有组件，缓存集中维护。渲染调用收在 UI backend，语法调用只收在
+`jotray-syntax`，应用、编辑器和 UI 组件不直接依赖上游语法类型。
 
 扩展显示数据和交互时，从 [只读 UI 契约](crates/jotray-ui/src/view.rs) 和
 [语义动作](crates/jotray-ui/src/actions.rs) 开始，由
 [应用桥接层](crates/jotray/src/ui_bridge.rs) 提供真实数据；绘制控件放在对应的
 [组件模块](crates/jotray-ui/src/components/)，上游 API 差异集中在
-[WinC 适配层](crates/jotray-ui/src/backend/)。
+[WinC 渲染适配层](crates/jotray-ui/src/backend/)。
+
+`jotray-syntax` 以固定 WinC 目录中的 71 个语言规则为真源，并为缓存暴露稳定的
+`Copy + Eq + Hash` 语言身份。逐行 API 使用字符下标的语义 token，显式接收并返回跨行状态；
+CSV/TSV 使用引号感知的分列规则。Auto 只检查有界内容样本，手动语言选择始终由调用方优先保留。
+笔记块没有文件名或路径：语言提示只解析正式语言 ID、显示名称和已发布的历史兼容别名，
+笔记标题、内部存储文件名以及 `README.md`、`src/main.rs` 等文件名形式都不会参与语言推断。
+WinC 的文件名识别能力保留在未修改的 vendor 源码中，但不接入 Jotray 的块模型。
+主题与颜色映射由渲染层决定，不进入词法器。
 
 WinC 的固定提交与文件校验值保存在 [来源清单](vendor/winc/UPSTREAM.json)。
-升级工具 `scripts/winc_vendor.py` 提供 `verify`、`import`、`apply` 三个命令；
+四个原样 crate 使用同一固定提交和校验清单。升级工具 `scripts/winc_vendor.py` 提供
+`verify`、`import`、`apply` 三个命令；
 `import` 从本地上游仓库的完整提交号生成独立候选，`apply` 校验后备份并替换当前版本。
 各命令的参数可通过 `--help` 查看。上游渲染优化与新增 UI 特性分别评估和接入。
 

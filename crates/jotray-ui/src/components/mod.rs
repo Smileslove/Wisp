@@ -45,6 +45,8 @@ pub(crate) struct DrawOutput {
     pub(crate) settings_body: Rect,
     pub(crate) language_menu_card: Rect,
     pub(crate) language_menu_visible_rows: usize,
+    /// Exact cross-line state has not reached every visible line yet.
+    pub(crate) syntax_pending: bool,
 }
 
 pub(crate) fn draw_shell(
@@ -103,19 +105,20 @@ fn stored_line_count(content: &str) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use jotray_syntax::Language;
+    use jotray_syntax::{start_state, Language};
 
     use super::common::{center, push_clipped_hit};
     use super::editor::{
         block_height, byte_to_char_index, language_label, syntax_language, EditorMetrics,
+        SYNTAX_STATE_BUDGET_PER_FRAME,
     };
     use super::menus::{language_choice_selected, language_hint_matches};
     use super::tabs::visible_tab_span;
     use super::*;
     use crate::backend::FontKind;
     use crate::cache::{
-        LineVisual, LineVisualCache, LineVisualKey, LINE_OFFSET_CACHE_LIMIT,
-        LINE_VISUAL_CACHE_BYTES,
+        LineVisual, LineVisualCache, LineVisualKey, TextSourceKey, TextSourceKind,
+        LINE_OFFSET_CACHE_LIMIT, LINE_VISUAL_CACHE_BYTES,
     };
     use crate::layout::{hit, BLOCK_BOTTOM_PAD, BLOCK_TOP_PAD, LINE_HEIGHT};
     use crate::test_support::{MockBlock, MockDocument, MockModel, MockSearchResult, MockText};
@@ -689,12 +692,12 @@ mod tests {
     fn oversized_visual_is_returned_without_entering_cache() {
         let mut cache = LineVisualCache::default();
         let key = LineVisualKey {
-            block: 1,
+            source: TextSourceKey::new("oversized", TextSourceKind::StoredBlock),
             source_revision: 1,
             line: 0,
             line_hash: 1,
             language: Language::Text,
-            theme: ThemeMode::Dark,
+            input_state: start_state(Language::Text),
             indent: IndentStyle::Spaces(4),
             font_size: 14,
             font_revision: 0,
@@ -703,6 +706,7 @@ mod tests {
         let visual = cache.get_or_insert_with(key, || LineVisual {
             positions: vec![0.0; LINE_VISUAL_CACHE_BYTES / std::mem::size_of::<f32>() + 1],
             runs: Vec::new(),
+            next_state: start_state(Language::Text),
         });
         assert!(visual.estimated_bytes() > LINE_VISUAL_CACHE_BYTES);
         assert!(cache.entries.is_empty());
@@ -738,11 +742,26 @@ mod tests {
         let automatic_text = model.block(0, 0).expect("automatic text block");
         assert_eq!(language_label(automatic_text), "Auto · Text");
 
-        model.documents[0].blocks[0].language = "MyDSL".to_owned();
+        model.documents[0].blocks[0].language = "  MyDSL  ".to_owned();
         model.documents[0].blocks[0].language_auto = false;
         let custom = model.block(0, 0).expect("custom manual block");
-        assert_eq!(language_label(custom), "MyDSL");
+        assert_eq!(language_label(custom), "  MyDSL  ");
         assert!(!language_choice_selected(custom, "auto"));
+        assert!(!language_choice_selected(custom, "markdown"));
+
+        model.documents[0].blocks[0].language_auto = true;
+        let automatic_custom = model.block(0, 0).expect("custom automatic block");
+        assert_eq!(language_label(automatic_custom), "Auto ·   MyDSL  ");
+
+        model.documents[0].blocks[0].language = "   ".to_owned();
+        model.documents[0].blocks[0].language_auto = false;
+        let blank = model.block(0, 0).expect("blank manual block");
+        assert_eq!(language_label(blank), "Unknown");
+
+        model.documents[0].blocks[0].language = "Dockerfile.py".to_owned();
+        let filename_like = model.block(0, 0).expect("filename-like manual block");
+        assert_eq!(language_label(filename_like), "Dockerfile.py");
+        assert!(!language_choice_selected(filename_like, "dockerfile"));
     }
 
     #[test]
@@ -896,6 +915,71 @@ mod tests {
             .entries
             .keys()
             .any(|key| key.language == Language::Json));
+    }
+
+    #[test]
+    fn theme_switch_reuses_semantic_line_visuals() {
+        let model = MockModel::mixed();
+        let mut state = ShellState::new(ThemeMode::Dark);
+
+        let _ = offscreen_output(1.0, &model, &state);
+        let before = state.render_caches.borrow().visuals.entries.len();
+        assert!(before > 0);
+
+        state.theme = ThemeMode::Light;
+        let _ = offscreen_output(1.0, &model, &state);
+        let after = state.render_caches.borrow().visuals.entries.len();
+
+        assert_eq!(after, before);
+    }
+
+    #[test]
+    fn deep_visible_state_uses_bounded_frames_and_converges_exactly() {
+        let content = std::iter::once("/* open".to_owned())
+            .chain((1..400).map(|line| format!("comment line {line}")))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut model = MockModel::mixed();
+        model.documents[0].blocks.truncate(1);
+        model.documents[0].blocks[0].language = "rust".to_owned();
+        model.documents[0].blocks[0].text.clone_from(&content);
+        model.documents[0].blocks[0].revision = 2;
+        model.editor_text = MockText(content);
+        model.editor_revision = 2;
+        let mut state = ShellState::default();
+        state.scroll_y = LINE_HEIGHT * 250.0;
+
+        let (_, first) = offscreen_output_at(900.0, 320.0, 1.0, &model, &state);
+        assert!(first.syntax_pending);
+
+        let mut renderer = crate::UiRenderer::offscreen(900.0, 320.0, 1.0, state.theme)
+            .expect("offscreen renderer must load the platform fonts");
+        assert!(
+            !state.draw(&mut renderer, &model, ""),
+            "pending syntax must ask the runtime for another frame"
+        );
+        let mut settled = false;
+        for _ in 0..5 {
+            if state.draw(&mut renderer, &model, "") {
+                settled = true;
+                break;
+            }
+        }
+        assert!(
+            settled,
+            "bounded lexical state must converge across redraws"
+        );
+        assert!(state
+            .render_caches
+            .borrow()
+            .visuals
+            .entries
+            .keys()
+            .any(|key| {
+                key.source.kind == TextSourceKind::ActiveEditor
+                    && key.line > SYNTAX_STATE_BUDGET_PER_FRAME
+                    && key.input_state.is_quoted()
+            }));
     }
 
     #[test]
