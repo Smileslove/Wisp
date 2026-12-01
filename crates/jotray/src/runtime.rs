@@ -1535,6 +1535,46 @@ mod tests {
     }
 
     #[test]
+    fn bundled_javascript_formatter_uses_the_same_undoable_runtime_path() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut app = offscreen_app(directory.path())?;
+        let compact = "const note={title:'Jotray',local:true};";
+        app.session.model.set_language("javascript")?;
+        app.session.model.insert(compact)?;
+
+        app.run_command(Command::Format)?;
+        wait_for_format(&mut app)?;
+
+        let formatted = "const note = { title: \"Jotray\", local: true };";
+        assert_eq!(app.session.model.editor()?.get_content(), formatted);
+        assert!(app.session.model.undo()?);
+        assert_eq!(app.session.model.editor()?.get_content(), compact);
+        assert!(app.session.model.redo()?);
+        assert_eq!(app.session.model.editor()?.get_content(), formatted);
+        Ok(())
+    }
+
+    #[test]
+    fn canonical_typescript_from_the_ui_formats_tsx_without_a_filename() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut app = offscreen_app(directory.path())?;
+        let compact = "const view=<main><span>note</span></main>;";
+        app.session.model.set_language("typescript")?;
+        app.session.model.insert(compact)?;
+
+        app.run_command(Command::Format)?;
+        wait_for_format(&mut app)?;
+
+        let formatted = app.session.model.editor()?.get_content();
+        assert_ne!(formatted, compact);
+        assert!(formatted.starts_with("const view ="));
+        assert!(formatted.contains("<span>note</span>"));
+        assert!(app.session.model.undo()?);
+        assert_eq!(app.session.model.editor()?.get_content(), compact);
+        Ok(())
+    }
+
+    #[test]
     fn backward_unicode_crlf_selection_formats_only_its_json() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let mut app = offscreen_app(directory.path())?;

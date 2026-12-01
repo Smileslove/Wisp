@@ -31,6 +31,26 @@ source import does not include.
 Winc's product logo, terminal, Git client, remote editing backend, updater,
 and release infrastructure are not included in this import.
 
+## dprint formatter libraries
+
+Jotray links the following unmodified dprint Rust crates as Cargo dependencies:
+
+- `dprint-core` 0.67.4
+- `dprint-plugin-typescript` 0.95.15
+- `dprint-plugin-markdown` 0.19.0
+- `dprint-plugin-toml` 0.7.0
+
+Copyright the dprint contributors. Licensed under the MIT License.
+
+Only the native formatting APIs are used. Jotray does not bundle the dprint CLI,
+Wasm plugins, network installer, project configuration loader, or dprint branding.
+These dependencies provide offline formatting for JavaScript/TypeScript, Markdown,
+and TOML blocks behind Jotray's own provider and transaction boundaries.
+Their transitive Cargo dependency graph contains additional permissively licensed
+libraries (including Apache-2.0 components in the SWC parser stack). Release
+packaging must generate and include a complete dependency license inventory;
+the short source notice above is not a substitute for that distributable report.
+
 The source snapshot is identified in
 [UPSTREAM.json](vendor/winc/UPSTREAM.json). The integration layout and development
 commands are described in [README.md](README.md).

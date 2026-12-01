@@ -2,7 +2,8 @@
 
 //! Whole-block and fragment formatting through an installed `gofmt` executable.
 
-use super::external::{outcome_from_output, source_for_scope, ExternalTool};
+use super::external::ExternalTool;
+use super::output::{outcome_from_output, source_for_scope};
 use crate::{
     CancellationToken, FormatError, FormatOutcome, FormatRequest, FormatterDescriptor, FormatterId,
     FormatterProvider,

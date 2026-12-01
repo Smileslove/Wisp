@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::providers::WincJsonFormatter;
 #[cfg(unix)]
 use crate::providers::{GofmtFormatter, RustfmtFormatter};
+use crate::providers::{MarkdownFormatter, TomlFormatter, TypeScriptFormatter, WincJsonFormatter};
 use crate::{
     CancellationToken, CharSelection, FormatEdit, FormatError, FormatOutcome, FormatRequest,
     FormatScope, FormatterId, FormatterProvider, MAX_FORMAT_INPUT_BYTES, MAX_FORMAT_OUTPUT_BYTES,
@@ -50,7 +50,12 @@ impl FormatterRegistry {
     /// Registry containing Jotray's built-in P0 providers.
     pub fn built_in() -> Self {
         Self {
-            providers: vec![Box::new(WincJsonFormatter)],
+            providers: vec![
+                Box::new(WincJsonFormatter),
+                Box::new(TypeScriptFormatter),
+                Box::new(MarkdownFormatter),
+                Box::new(TomlFormatter),
+            ],
         }
     }
 
@@ -398,7 +403,33 @@ mod tests {
             .descriptors()
             .map(|descriptor| (descriptor.id, descriptor.built_in))
             .collect::<Vec<_>>();
-        assert_eq!(descriptors, vec![(FormatterId("winc-json"), true)]);
+        assert_eq!(
+            descriptors,
+            vec![
+                (FormatterId("winc-json"), true),
+                (FormatterId("dprint-typescript"), true),
+                (FormatterId("dprint-markdown"), true),
+                (FormatterId("dprint-toml"), true),
+            ]
+        );
+    }
+
+    #[test]
+    fn automatic_javascript_routes_to_the_bundled_provider() {
+        let mut input = request("const note={local:true};");
+        input.language = Language::JavaScript;
+        input.language_origin = LanguageOrigin::Automatic;
+        input.raw_language_hint = None;
+        let outcome = FormatterRegistry::built_in()
+            .format(&input, &CancellationToken::default())
+            .expect("automatic JavaScript should use the bundled provider");
+        assert!(matches!(
+            outcome,
+            FormatOutcome::Changed {
+                formatter: FormatterId("dprint-typescript"),
+                ..
+            }
+        ));
     }
 
     #[cfg(unix)]
@@ -415,17 +446,17 @@ mod tests {
                 )
             })
             .collect::<Vec<_>>();
-        assert_eq!(descriptors.len(), 3);
+        assert_eq!(descriptors.len(), 6);
         assert_eq!(
             descriptors[0],
             (FormatterId("winc-json"), &[Language::Json][..], true, true)
         );
         assert_eq!(
-            descriptors[1],
+            descriptors[4],
             (FormatterId("rustfmt"), &[Language::Rust][..], false, false)
         );
         assert_eq!(
-            descriptors[2],
+            descriptors[5],
             (FormatterId("gofmt"), &[Language::Go][..], true, false)
         );
     }

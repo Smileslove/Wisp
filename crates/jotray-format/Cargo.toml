@@ -9,6 +9,10 @@ authors.workspace = true
 description = "Code-formatting providers and WinC formatting adapters for Jotray"
 
 [dependencies]
+dprint-core.workspace = true
+dprint-plugin-markdown.workspace = true
+dprint-plugin-toml.workspace = true
+dprint-plugin-typescript.workspace = true
 jotray-syntax.path = "../jotray-syntax"
 ropey.workspace = true
 winc-core.workspace = true

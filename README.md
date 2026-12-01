@@ -5,7 +5,7 @@ WinC 的原生 Rust 渲染框架、页面结构与语法规则，优先稳定 UI
 
 ## 运行
 
-需要 Rust 工具链。工作区声明最低 Rust 1.89，本次本机验证使用 1.100.1。
+需要 Rust 工具链。工作区声明最低 Rust 1.89，CI 与本次本机验证都包含 Rust 1.89。
 
 ```sh
 cargo run -p jotray
@@ -87,17 +87,27 @@ Tab 插入和显示宽度。状态栏最左侧的设置按钮打开 WinC 风格�
 | 语言 | 实现 | 当前块 | 选区 | 说明 |
 |---|---|---:|---:|---|
 | JSON | WinC 严格 JSON（内置） | 是 | 是 | 遵循缩进和换行设置 |
+| JavaScript / JSX | dprint TypeScript formatter（内置） | 是 | 否 | 标准 JS 解析失败时以固定 JSX 方言重试，支持 `mjs` 提示 |
+| TypeScript / TSX | dprint TypeScript formatter（内置） | 是 | 否 | 标准 TS 解析失败时以固定 TSX 方言重试，不读取文件名 |
+| Markdown | dprint Markdown formatter（内置） | 是 | 否 | 保留围栏代码内容，不递归改写代码块 |
+| TOML | dprint TOML formatter（内置） | 是 | 否 | 使用普通 TOML 规则，不套用 Cargo.toml 约定 |
 | Rust | 本机 `rustfmt` | 是 | 否 | 遵循缩进和换行设置，固定使用 Rust 2021 |
 | Go | 本机 `gofmt` | 是 | 是 | 使用 gofmt 的标准 Tab 排版，保留 Jotray 换行风格 |
 
 Auto 识别和手动选择都经过同一 provider 注册表；用户手动选择的语言始终优先。
+JavaScript、TypeScript、Markdown 和 TOML 直接链接 dprint 的原生 Rust formatter，随 Jotray
+离线提供，不要求用户安装 dprint，不启动 CLI/Wasm，也不读取项目配置或访问网络。
 `rustfmt` / `gofmt` 仅在支持安全进程组监管的 Unix 平台注册，必须已经安装并位于绝对
-`PATH` 目录中；Jotray 不下载工具、不调用 Shell。Windows 当前只启用内置 JSON provider。
+`PATH` 目录中；Jotray 不下载工具、不调用 Shell。Windows 启用全部内置 provider，
+但暂不注册外部 Rust / Go provider。
 外部工具在隔离的临时目录和清理后的环境中运行，固定超时 3 秒，并限制输出和诊断大小。
 
 格式化在单独线程执行并作为一次编辑事务写入，因此可一次撤销；若正文、语言或格式设置已改变，
 旧结果会被丢弃，不会覆盖更新的输入。交互格式化输入限制为 4 MiB，provider 结果限制为
-16 MiB，并统一校验编辑范围和原文。
+16 MiB，并统一校验编辑范围和原文；为约束内置解析器的交互耗时，dprint provider 的单块
+输入上限进一步收紧为 1 MiB。新增的内置 provider 第一版只处理完整块，避免范围格式化越界
+改写上下文；JSON 与 Go 继续保留经过验证的选区格式化。dprint 原生 API 为同步调用，Jotray
+将其放在后台格式化线程，并在调用前后检查取消；执行中的单次原生调用不能被强制中断。
 
 输入后自动在单个后台线程保存，只写改动的块正文；未修改的块文件保持不变。
 保存期间继续编辑不会被旧保存结果标记为已保存。退出会等待最新内容保存，
@@ -112,7 +122,7 @@ crates/jotray-ui/       WinC 风格布局、主题、控件绘制与命中
 crates/jotray-core/     笔记、块、工作区和本地存储
 crates/jotray-editor/   Ropey 文本编辑与撤销/重做
 crates/jotray-syntax/   WinC 语法规则的宿主适配、语言身份与有界 Auto 检测
-crates/jotray-format/   格式化 provider 契约、WinC JSON 适配与安全外部工具代理
+crates/jotray-format/   格式化 provider 契约、内置 dprint/WinC 适配与安全外部工具代理
 vendor/winc/            原样引入的 winc-core、winc-syntax、winc-render、winc-emoji
 ```
 

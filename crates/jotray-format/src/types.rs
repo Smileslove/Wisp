@@ -177,6 +177,15 @@ pub enum FormatError {
         /// Maximum accepted result size in UTF-8 bytes.
         limit_bytes: usize,
     },
+    /// A bundled formatter rejected syntactically invalid or unsupported input.
+    FormatterRejected {
+        /// Stable formatter identity.
+        formatter: FormatterId,
+        /// Sanitized, bounded diagnostic text.
+        diagnostic: String,
+        /// Whether the original diagnostic exceeded the retained budget.
+        truncated: bool,
+    },
     /// The requested external formatter is not installed in an absolute PATH entry.
     ExternalToolUnavailable {
         /// Stable executable name.
@@ -254,6 +263,20 @@ impl std::fmt::Display for FormatError {
                 f,
                 "格式化结果过大（{actual_bytes} 字节，上限 {limit_bytes} 字节）"
             ),
+            Self::FormatterRejected {
+                formatter,
+                diagnostic,
+                truncated,
+            } => {
+                write!(f, "内置格式化器 {} 无法处理当前内容", formatter.0)?;
+                if !diagnostic.is_empty() {
+                    write!(f, "：{diagnostic}")?;
+                }
+                if *truncated {
+                    f.write_str("…")?;
+                }
+                Ok(())
+            }
             Self::ExternalToolUnavailable { tool } => {
                 write!(f, "未找到外部格式化器 {tool}")
             }

@@ -2,7 +2,8 @@
 
 //! Whole-block Rust formatting through an installed `rustfmt` executable.
 
-use super::external::{outcome_from_output, source_for_scope, ExternalTool};
+use super::external::ExternalTool;
+use super::output::{outcome_from_output, source_for_scope};
 use crate::process::WorkingFile;
 use crate::{
     CancellationToken, FormatError, FormatOutcome, FormatRequest, FormatterDescriptor, FormatterId,
