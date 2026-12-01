@@ -6,7 +6,9 @@
 
 use crate::backend::{FontKind, Painter, Stroke};
 use crate::icons;
-use crate::layout::{Layout, BUTTON, RADIUS_ROW, RADIUS_TAB, TAB_GAP, TAB_HEIGHT, UI_FONT};
+#[cfg(test)]
+use crate::layout::TAB_GAP;
+use crate::layout::{Layout, RADIUS_ROW, RADIUS_TAB};
 use crate::theme::{mix, Palette, BLACK, WHITE};
 use crate::{HitTarget, Rect, ShellState, SidebarView, UiModel};
 
@@ -51,11 +53,16 @@ pub(super) fn document_is_open(model: &dyn UiModel, document_index: usize) -> bo
 }
 
 /// Choose a contiguous natural-width tab window that always includes active.
+#[cfg(test)]
 pub(super) fn visible_tab_span(widths: &[f32], active: usize, room: f32) -> (usize, usize) {
+    visible_tab_span_with_gap(widths, active, room, TAB_GAP)
+}
+
+fn visible_tab_span_with_gap(widths: &[f32], active: usize, room: f32, gap: f32) -> (usize, usize) {
     if widths.is_empty() || room <= 0.0 {
         return (0, 0);
     }
-    let full = widths.iter().sum::<f32>() + TAB_GAP * widths.len().saturating_sub(1) as f32;
+    let full = widths.iter().sum::<f32>() + gap * widths.len().saturating_sub(1) as f32;
     if full <= room {
         return (0, widths.len());
     }
@@ -66,10 +73,10 @@ pub(super) fn visible_tab_span(widths: &[f32], active: usize, room: f32) -> (usi
     loop {
         let left = start
             .checked_sub(1)
-            .filter(|&index| used + TAB_GAP + widths[index] <= room);
+            .filter(|&index| used + gap + widths[index] <= room);
         let right = (end < widths.len())
             .then_some(end)
-            .filter(|&index| used + TAB_GAP + widths[index] <= room);
+            .filter(|&index| used + gap + widths[index] <= room);
         let next = match (left, right) {
             (Some(left), Some(right)) => {
                 if active - start < end - active {
@@ -82,7 +89,7 @@ pub(super) fn visible_tab_span(widths: &[f32], active: usize, room: f32) -> (usi
             (None, Some(right)) => (right, false),
             (None, None) => break,
         };
-        used += TAB_GAP + widths[next.0];
+        used += gap + widths[next.0];
         if next.1 {
             start = next.0;
         } else {
@@ -100,6 +107,7 @@ pub(super) fn draw_top_bar(
     palette: &Palette,
     output: &mut DrawOutput,
 ) {
+    let metrics = layout.metrics;
     let toggle_clip = if layout.sidebar_visible {
         layout.sidebar
     } else {
@@ -121,11 +129,11 @@ pub(super) fn draw_top_bar(
         draw_view_switch(frame, layout, state, palette, output);
     }
 
-    let button_y = layout.top_bar.y + (layout.top_bar.h - BUTTON) / 2.0;
+    let button_y = layout.top_bar.y + (layout.top_bar.h - metrics.button_size) / 2.0;
     let available = layout.tabs.w;
-    let plus_room = BUTTON + TAB_GAP;
+    let plus_room = metrics.button_size + metrics.tab_gap;
     let tabs_room = (available - plus_room).max(0.0);
-    let tab_width_limit = tabs_room.max(TAB_WIDTH_MAX);
+    let tab_width_limit = tabs_room.max(metrics.scale(TAB_WIDTH_MAX));
     let documents = open_document_indices(model);
     let active_document_index = model.active_document_index();
     let active = documents
@@ -135,14 +143,18 @@ pub(super) fn draw_top_bar(
     let natural_widths: Vec<f32> = documents
         .iter()
         .map(|&index| {
-            model.document(index).map_or(TAB_WIDTH_MIN, |document| {
-                (frame.measure(FontKind::Ui, UI_FONT, document.name) + TAB_CHROME)
+            model
+                .document(index)
+                .map_or(metrics.scale(TAB_WIDTH_MIN), |document| {
+                    (frame.measure(FontKind::Ui, metrics.ui_font_size, document.name)
+                        + metrics.scale(TAB_CHROME))
                     .ceil()
-                    .clamp(TAB_WIDTH_MIN, tab_width_limit)
-            })
+                    .clamp(metrics.scale(TAB_WIDTH_MIN), tab_width_limit)
+                })
         })
         .collect();
-    let (start, end) = visible_tab_span(&natural_widths, active, tabs_room);
+    let (start, end) =
+        visible_tab_span_with_gap(&natural_widths, active, tabs_room, metrics.tab_gap);
 
     let mut x = layout.tabs.x;
     let mut previous_plain = false;
@@ -151,16 +163,16 @@ pub(super) fn draw_top_bar(
         let Some(document) = model.document(document_index) else {
             continue;
         };
-        let tab_width =
-            natural_widths[tab_index].min((layout.tabs.right() - BUTTON - TAB_GAP - x).max(0.0));
+        let tab_width = natural_widths[tab_index]
+            .min((layout.tabs.right() - metrics.button_size - metrics.tab_gap - x).max(0.0));
         if tab_width <= 0.0 {
             break;
         }
         let tab = Rect::new(
             x,
-            button_y + (BUTTON - TAB_HEIGHT) / 2.0,
+            button_y + (metrics.button_size - metrics.tab_height) / 2.0,
             tab_width,
-            TAB_HEIGHT,
+            metrics.tab_height,
         );
         let active_tab = Some(document_index) == active_document_index;
         let tab_hovered = hovered(state, tab);
@@ -170,10 +182,10 @@ pub(super) fn draw_top_bar(
         let plain = !active_tab && !tab_hovered && !dragged;
         if previous_plain && plain {
             let divider = Rect::new(
-                tab.x - TAB_GAP / 2.0 - 0.5,
-                tab.y + (tab.h - TAB_DIVIDER_HEIGHT) / 2.0,
+                tab.x - metrics.tab_gap / 2.0 - 0.5,
+                tab.y + (tab.h - metrics.scale(TAB_DIVIDER_HEIGHT)) / 2.0,
                 1.0,
-                TAB_DIVIDER_HEIGHT,
+                metrics.scale(TAB_DIVIDER_HEIGHT),
             );
             frame.rect_clipped(divider, palette.tab_divider, 0.0, layout.top_bar);
         }
@@ -183,21 +195,23 @@ pub(super) fn draw_top_bar(
         } else if tab_hovered {
             frame.rect_clipped(tab, palette.hover, RADIUS_TAB, layout.top_bar);
         }
-        let tab_baseline = centered_baseline(frame, FontKind::Ui, UI_FONT, tab);
+        let tab_baseline = centered_baseline(frame, FontKind::Ui, metrics.ui_font_size, tab);
+        let tab_end_inset = metrics.scale(TAB_END_INSET);
+        let tab_close_size = metrics.scale(TAB_CLOSE_SIZE);
         let close = Rect::new(
-            tab.right() - TAB_END_INSET - TAB_CLOSE_SIZE,
-            tab.y + (tab.h - TAB_CLOSE_SIZE) / 2.0,
-            TAB_CLOSE_SIZE,
-            TAB_CLOSE_SIZE,
+            tab.right() - tab_end_inset - tab_close_size,
+            tab.y + (tab.h - tab_close_size) / 2.0,
+            tab_close_size,
+            tab_close_size,
         );
-        let icon_x = tab.x + TAB_ICON_INSET;
-        let label_x = icon_x + icons::FILE_WIDTH + TAB_LABEL_GAP;
+        let icon_x = tab.x + metrics.scale(TAB_ICON_INSET);
+        let label_x = icon_x + icons::FILE_WIDTH + metrics.scale(TAB_LABEL_GAP);
         let tab_clip = tab.intersect(layout.top_bar);
         icons::note(
             frame,
             (
                 icon_x + icons::FILE_WIDTH / 2.0,
-                ui_icon_center_y(frame, UI_FONT, tab),
+                ui_icon_center_y(frame, metrics.ui_font_size, tab),
             ),
             palette.text_muted,
             tab_clip,
@@ -205,11 +219,11 @@ pub(super) fn draw_top_bar(
         draw_elided(
             frame,
             FontKind::Ui,
-            UI_FONT,
+            metrics.ui_font_size,
             label_x,
             tab_baseline,
             document.name,
-            (close.x - TAB_CLOSE_GAP - label_x).max(0.0),
+            (close.x - metrics.scale(TAB_CLOSE_GAP) - label_x).max(0.0),
             if active_tab {
                 palette.text
             } else {
@@ -222,8 +236,14 @@ pub(super) fn draw_top_bar(
             .push((tab, HitTarget::SelectDocument(document_index)));
         output.tab_slots.push((tab, document_index));
         if document.dirty && !tab_hovered {
-            let dot = Rect::new(close.x + 5.0, close.y + 5.0, 6.0, 6.0);
-            frame.rect_clipped(dot, palette.accent, 3.0, tab_clip);
+            let dot_size = metrics.scale(6.0);
+            let dot = Rect::new(
+                close.x + (close.w - dot_size) / 2.0,
+                close.y + (close.h - dot_size) / 2.0,
+                dot_size,
+                dot_size,
+            );
+            frame.rect_clipped(dot, palette.accent, dot_size / 2.0, tab_clip);
         } else if tab_hovered || active_tab {
             let close_hovered = hovered(state, close);
             if close_hovered {
@@ -232,7 +252,7 @@ pub(super) fn draw_top_bar(
             icons::close(
                 frame,
                 center(close),
-                6.5,
+                metrics.scale(6.5),
                 if close_hovered {
                     palette.text_muted
                 } else {
@@ -244,7 +264,7 @@ pub(super) fn draw_top_bar(
         output
             .hits
             .push((close, HitTarget::CloseDocument(document_index)));
-        x += tab_width + TAB_GAP;
+        x += tab_width + metrics.tab_gap;
     }
 
     if let Some((from, target, true)) = state.tab_drag() {
@@ -269,9 +289,9 @@ pub(super) fn draw_top_bar(
             frame.stroke(
                 &[Stroke::Line(
                     marker_x,
-                    target_rect.y + 3.0,
+                    target_rect.y + metrics.scale(3.0),
                     marker_x,
-                    target_rect.bottom() - 3.0,
+                    target_rect.bottom() - metrics.scale(3.0),
                 )],
                 2.0,
                 palette.accent,
@@ -281,16 +301,17 @@ pub(super) fn draw_top_bar(
     }
 
     let plus = Rect::new(
-        x.min(layout.tabs.right() - BUTTON).max(layout.tabs.x),
+        x.min(layout.tabs.right() - metrics.button_size)
+            .max(layout.tabs.x),
         button_y,
-        BUTTON.min(layout.tabs.w),
-        BUTTON,
+        metrics.button_size.min(layout.tabs.w),
+        metrics.button_size,
     );
     draw_hover(frame, plus, state, palette, RADIUS_ROW);
     icons::plus(
         frame,
         center(plus),
-        11.0,
+        metrics.scale(11.0),
         palette.text_muted,
         layout.top_bar,
     );
@@ -304,13 +325,19 @@ fn draw_view_switch(
     palette: &Palette,
     output: &mut DrawOutput,
 ) {
-    let track_width = 2.0 * SEGMENT_WIDTH + SEGMENT_SPACING + 2.0 * SEGMENT_PADDING;
+    let metrics = layout.metrics;
+    let segment_width = metrics.scale(SEGMENT_WIDTH);
+    let segment_height = metrics.scale(SEGMENT_HEIGHT);
+    let segment_spacing = metrics.scale(SEGMENT_SPACING);
+    let segment_padding = metrics.scale(SEGMENT_PADDING);
+    let track_width = 2.0 * segment_width + segment_spacing + 2.0 * segment_padding;
     let track = Rect::new(
-        (layout.sidebar.right() - SEGMENT_RIGHT_INSET - track_width)
-            .max(layout.sidebar_button.right() + SEGMENT_TOGGLE_GAP),
-        layout.sidebar_button.y + (BUTTON - SEGMENT_HEIGHT) / 2.0 - SEGMENT_PADDING,
+        (layout.sidebar.right() - metrics.scale(SEGMENT_RIGHT_INSET) - track_width)
+            .max(layout.sidebar_button.right() + metrics.scale(SEGMENT_TOGGLE_GAP)),
+        layout.sidebar_button.y + (layout.sidebar_button.h - segment_height) / 2.0
+            - segment_padding,
         track_width,
-        SEGMENT_HEIGHT + 2.0 * SEGMENT_PADDING,
+        segment_height + 2.0 * segment_padding,
     );
     frame.rect_clipped(track, palette.hover, RADIUS_TAB, layout.sidebar);
     let track_bg = mix(palette.hover, palette.sidebar_bg, palette.hover.a);
@@ -327,10 +354,10 @@ fn draw_view_switch(
     .enumerate()
     {
         let segment = Rect::new(
-            track.x + SEGMENT_PADDING + index as f32 * (SEGMENT_WIDTH + SEGMENT_SPACING),
-            track.y + SEGMENT_PADDING,
-            SEGMENT_WIDTH,
-            SEGMENT_HEIGHT,
+            track.x + segment_padding + index as f32 * (segment_width + segment_spacing),
+            track.y + segment_padding,
+            segment_width,
+            segment_height,
         );
         if state.sidebar_view == view {
             frame.rect_clipped(segment, edge, RADIUS_ROW, layout.sidebar);

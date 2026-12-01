@@ -6,7 +6,7 @@
 
 use crate::backend::{FontKind, Painter};
 use crate::icons;
-use crate::layout::{Layout, RADIUS_ROW, ROW_HEIGHT, UI_FONT, UI_FONT_SMALL};
+use crate::layout::{Layout, RADIUS_ROW};
 use crate::theme::Palette;
 use crate::{HitTarget, Rect, ShellState, SidebarView, UiModel};
 
@@ -61,14 +61,16 @@ pub(super) fn draw_sidebar(
         return;
     }
 
+    let metrics = layout.metrics;
+    let sidebar_pad = metrics.scale(SIDEBAR_PAD);
     let rows = model.document_count();
-    let content_height = SIDEBAR_PAD + rows as f32 * ROW_HEIGHT + SIDEBAR_PAD;
+    let content_height = sidebar_pad + rows as f32 * metrics.row_height + sidebar_pad;
     output.max_sidebar_scroll_y = (content_height - layout.tree.h).max(0.0);
     let scroll = state
         .sidebar_scroll_y
         .min(output.max_sidebar_scroll_y)
         .max(0.0);
-    let mut y = layout.tree.y + SIDEBAR_PAD - scroll;
+    let mut y = layout.tree.y + sidebar_pad - scroll;
     let active_document_index = model.active_document_index();
     frame.within(layout.tree, |frame| {
         for document_index in 0..model.document_count() {
@@ -77,16 +79,19 @@ pub(super) fn draw_sidebar(
             };
             let active_document = Some(document_index) == active_document_index;
             let row = Rect::new(
-                layout.tree.x + 4.0,
+                layout.tree.x + metrics.scale(4.0),
                 y,
-                (layout.tree.w - 8.0).max(0.0),
-                ROW_HEIGHT,
+                (layout.tree.w - metrics.scale(8.0)).max(0.0),
+                metrics.row_height,
             );
             if vertically_visible(row, layout.tree) {
                 paint_note_row(frame, row, active_document, state, palette, layout.tree);
                 icons::note(
                     frame,
-                    (row.x + 13.0, ui_icon_center_y(frame, UI_FONT, row)),
+                    (
+                        row.x + metrics.scale(13.0),
+                        ui_icon_center_y(frame, metrics.ui_font_size, row),
+                    ),
                     if active_document {
                         palette.text_muted
                     } else {
@@ -94,15 +99,16 @@ pub(super) fn draw_sidebar(
                     },
                     layout.tree,
                 );
-                let row_baseline = centered_baseline(frame, FontKind::Ui, UI_FONT, row);
+                let row_baseline =
+                    centered_baseline(frame, FontKind::Ui, metrics.ui_font_size, row);
                 draw_elided(
                     frame,
                     FontKind::Ui,
-                    UI_FONT,
-                    row.x + 27.0,
+                    metrics.ui_font_size,
+                    row.x + metrics.scale(27.0),
                     row_baseline,
                     document.name,
-                    (row.w - 35.0).max(0.0),
+                    (row.w - metrics.scale(35.0)).max(0.0),
                     if active_document {
                         palette.text
                     } else {
@@ -117,7 +123,7 @@ pub(super) fn draw_sidebar(
                     HitTarget::SelectDocument(document_index),
                 );
             }
-            y += ROW_HEIGHT;
+            y += metrics.row_height;
         }
     });
 }
@@ -130,11 +136,15 @@ fn draw_search_sidebar(
     palette: &Palette,
     output: &mut DrawOutput,
 ) {
+    let metrics = layout.metrics;
+    let sidebar_pad = metrics.scale(SIDEBAR_PAD);
+    let search_field_height = metrics.scale(SEARCH_FIELD_HEIGHT);
+    let search_result_height = metrics.scale(SEARCH_RESULT_HEIGHT);
     let field = Rect::new(
-        layout.tree.x + 7.0,
-        layout.tree.y + 5.0,
-        (layout.tree.w - 14.0).max(0.0),
-        SEARCH_FIELD_HEIGHT,
+        layout.tree.x + metrics.scale(7.0),
+        layout.tree.y + metrics.scale(5.0),
+        (layout.tree.w - metrics.scale(14.0)).max(0.0),
+        search_field_height,
     );
     let field_fill = if state.search_focused {
         palette.selected_unfocused
@@ -152,26 +162,35 @@ fn draw_search_sidebar(
     }
     icons::search(
         frame,
-        (field.x + 15.0, field.y + field.h / 2.0),
+        (field.x + metrics.scale(15.0), field.y + field.h / 2.0),
         palette.text_muted,
         layout.tree,
     );
 
-    let clear = Rect::new(field.right() - 27.0, field.y + 4.0, 24.0, field.h - 8.0);
+    let clear = Rect::new(
+        field.right() - metrics.scale(27.0),
+        field.y + metrics.scale(4.0),
+        metrics.small_button_size,
+        (field.h - metrics.scale(8.0)).max(0.0),
+    );
     let text_clip = Rect::new(
-        field.x + 29.0,
+        field.x + metrics.scale(29.0),
         field.y,
-        (clear.x - field.x - 33.0).max(0.0),
+        (clear.x - field.x - metrics.scale(33.0)).max(0.0),
         field.h,
     );
-    let baseline = centered_baseline(frame, FontKind::Ui, UI_FONT, field);
-    let query_width = frame.measure(FontKind::Ui, UI_FONT, &state.search_query);
+    let baseline = centered_baseline(frame, FontKind::Ui, metrics.ui_font_size, field);
+    let query_width = frame.measure(FontKind::Ui, metrics.ui_font_size, &state.search_query);
     let preedit_width = state
         .preedit
         .as_ref()
         .filter(|_| state.search_focused)
         .map_or(0.0, |preedit| {
-            frame.measure(FontKind::Ui, UI_FONT, &single_line(&preedit.text))
+            frame.measure(
+                FontKind::Ui,
+                metrics.ui_font_size,
+                &single_line(&preedit.text),
+            )
         });
     let total_width = query_width + preedit_width;
     let text_x = if total_width > text_clip.w {
@@ -183,7 +202,7 @@ fn draw_search_sidebar(
     if state.search_query.is_empty() && state.preedit.is_none() {
         frame.text(
             FontKind::Ui,
-            UI_FONT,
+            metrics.ui_font_size,
             text_clip.x,
             baseline,
             "Search notes",
@@ -193,7 +212,12 @@ fn draw_search_sidebar(
     } else {
         if state.search_all_selected() && !state.search_query.is_empty() {
             frame.rect_clipped(
-                Rect::new(text_x, field.y + 5.0, query_width.max(2.0), field.h - 10.0),
+                Rect::new(
+                    text_x,
+                    field.y + metrics.scale(5.0),
+                    query_width.max(2.0),
+                    (field.h - metrics.scale(10.0)).max(1.0),
+                ),
                 palette.selection,
                 3.0,
                 text_clip,
@@ -201,7 +225,7 @@ fn draw_search_sidebar(
         }
         frame.text(
             FontKind::Ui,
-            UI_FONT,
+            metrics.ui_font_size,
             text_x,
             baseline,
             &state.search_query,
@@ -224,13 +248,18 @@ fn draw_search_sidebar(
                 baseline,
                 field,
                 FontKind::Ui,
-                UI_FONT,
+                metrics.ui_font_size,
                 palette,
                 text_clip,
             );
         } else if state.caret_visible && !state.search_all_selected() {
             frame.rect_clipped(
-                Rect::new(caret_x, field.y + 6.0, 1.5, field.h - 12.0),
+                Rect::new(
+                    caret_x,
+                    field.y + metrics.scale(6.0),
+                    1.5,
+                    (field.h - metrics.scale(12.0)).max(1.0),
+                ),
                 palette.caret,
                 0.75,
                 text_clip,
@@ -238,27 +267,33 @@ fn draw_search_sidebar(
         }
         output.caret_rect = Some(Rect::new(
             caret_x.clamp(text_clip.x, text_clip.right()),
-            field.y + 6.0,
+            field.y + metrics.scale(6.0),
             1.5,
-            field.h - 12.0,
+            (field.h - metrics.scale(12.0)).max(1.0),
         ));
     }
     output.hits.push((field, HitTarget::FocusSearch));
 
     if !state.search_query.is_empty() {
         draw_hover(frame, clear, state, palette, RADIUS_ROW);
-        icons::close(frame, center(clear), 8.0, palette.text_muted, layout.tree);
+        icons::close(
+            frame,
+            center(clear),
+            metrics.scale(8.0),
+            palette.text_muted,
+            layout.tree,
+        );
         output.hits.push((clear, HitTarget::ClearSearch));
     }
 
     let result_count = model.search_result_count();
     let results_area = Rect::new(
         layout.tree.x,
-        field.bottom() + 5.0,
+        field.bottom() + metrics.scale(5.0),
         layout.tree.w,
-        (layout.tree.bottom() - field.bottom() - 5.0).max(0.0),
+        (layout.tree.bottom() - field.bottom() - metrics.scale(5.0)).max(0.0),
     );
-    let content_height = result_count as f32 * SEARCH_RESULT_HEIGHT + SIDEBAR_PAD * 2.0;
+    let content_height = result_count as f32 * search_result_height + sidebar_pad * 2.0;
     output.max_sidebar_scroll_y = (content_height - results_area.h).max(0.0);
     let scroll = state
         .sidebar_scroll_y
@@ -272,17 +307,17 @@ fn draw_search_sidebar(
                 "No matching notes"
             };
             let row = Rect::new(
-                results_area.x + 8.0,
-                results_area.y + 18.0,
-                (results_area.w - 16.0).max(0.0),
-                ROW_HEIGHT,
+                results_area.x + metrics.scale(8.0),
+                results_area.y + metrics.scale(18.0),
+                (results_area.w - metrics.scale(16.0)).max(0.0),
+                metrics.row_height,
             );
-            let width = frame.measure(FontKind::Ui, UI_FONT_SMALL, message);
+            let width = frame.measure(FontKind::Ui, metrics.ui_font_small, message);
             frame.text(
                 FontKind::Ui,
-                UI_FONT_SMALL,
+                metrics.ui_font_small,
                 (row.x + (row.w - width) / 2.0).max(row.x),
-                centered_baseline(frame, FontKind::Ui, UI_FONT_SMALL, row),
+                centered_baseline(frame, FontKind::Ui, metrics.ui_font_small, row),
                 message,
                 palette.text_dim,
                 results_area,
@@ -295,10 +330,10 @@ fn draw_search_sidebar(
                 continue;
             };
             let row = Rect::new(
-                results_area.x + 4.0,
-                results_area.y + SIDEBAR_PAD + result_index as f32 * SEARCH_RESULT_HEIGHT - scroll,
-                (results_area.w - 8.0).max(0.0),
-                SEARCH_RESULT_HEIGHT,
+                results_area.x + metrics.scale(4.0),
+                results_area.y + sidebar_pad + result_index as f32 * search_result_height - scroll,
+                (results_area.w - metrics.scale(8.0)).max(0.0),
+                search_result_height,
             );
             if row.bottom() <= results_area.y || row.y >= results_area.bottom() {
                 continue;
@@ -309,15 +344,20 @@ fn draw_search_sidebar(
             let document_name = model
                 .document(result.document_index)
                 .map_or("Missing note", |document| document.name);
-            let title_row = Rect::new(row.x, row.y + 2.0, row.w, 21.0);
+            let title_row = Rect::new(
+                row.x,
+                row.y + metrics.scale(2.0),
+                row.w,
+                metrics.scale(21.0),
+            );
             draw_elided(
                 frame,
                 FontKind::Ui,
-                UI_FONT_SMALL,
-                row.x + 9.0,
-                centered_baseline(frame, FontKind::Ui, UI_FONT_SMALL, title_row),
+                metrics.ui_font_small,
+                row.x + metrics.scale(9.0),
+                centered_baseline(frame, FontKind::Ui, metrics.ui_font_small, title_row),
                 document_name,
-                (row.w - 88.0).max(0.0),
+                (row.w - metrics.scale(88.0)).max(0.0),
                 palette.text,
                 results_area,
             );
@@ -327,25 +367,30 @@ fn draw_search_sidebar(
                 result.line + 1,
                 result.column + 1
             );
-            let place_width = frame.measure(FontKind::Ui, UI_FONT_SMALL, &place);
+            let place_width = frame.measure(FontKind::Ui, metrics.ui_font_small, &place);
             frame.text(
                 FontKind::Ui,
-                UI_FONT_SMALL,
-                row.right() - place_width - 8.0,
-                centered_baseline(frame, FontKind::Ui, UI_FONT_SMALL, title_row),
+                metrics.ui_font_small,
+                row.right() - place_width - metrics.scale(8.0),
+                centered_baseline(frame, FontKind::Ui, metrics.ui_font_small, title_row),
                 &place,
                 palette.text_dim,
                 results_area,
             );
-            let preview_row = Rect::new(row.x, row.y + 22.0, row.w, 21.0);
+            let preview_row = Rect::new(
+                row.x,
+                row.y + metrics.scale(22.0),
+                row.w,
+                metrics.scale(21.0),
+            );
             draw_elided(
                 frame,
                 FontKind::Ui,
-                UI_FONT_SMALL,
-                row.x + 9.0,
-                centered_baseline(frame, FontKind::Ui, UI_FONT_SMALL, preview_row),
+                metrics.ui_font_small,
+                row.x + metrics.scale(9.0),
+                centered_baseline(frame, FontKind::Ui, metrics.ui_font_small, preview_row),
                 first_line(result.preview),
-                (row.w - 18.0).max(0.0),
+                (row.w - metrics.scale(18.0)).max(0.0),
                 palette.text_muted,
                 results_area,
             );

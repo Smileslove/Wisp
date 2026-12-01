@@ -24,6 +24,8 @@ pub const FILE_WIDTH: f32 = 12.0;
 pub enum Direction {
     /// Points downward.
     Down,
+    /// Points right.
+    Right,
 }
 
 /// Draw Winc's compact chevron.
@@ -37,6 +39,7 @@ pub fn chevron(
 ) {
     let angle = match direction {
         Direction::Down => FRAC_PI_2,
+        Direction::Right => 0.0,
     };
     let (a, b) = (size / 2.0, size / 4.0);
     let (sin, cos) = angle.sin_cos();
@@ -196,6 +199,42 @@ pub fn appearance(frame: &mut Painter<'_, '_>, (cx, cy): (f32, f32), color: Colo
     frame.stroke(&[Stroke::Circle(cx, cy, RING)], STROKE, color, clip);
     let half = Rect::new(cx, cy - RING, RING, RING * 2.0).intersect(clip);
     frame.stroke(&[Stroke::Circle(cx, cy, RING / 2.0)], RING, color, half);
+}
+
+/// Draw Winc's 14×11 editor category icon: a `</>` code mark.
+pub fn code(frame: &mut Painter<'_, '_>, (cx, cy): (f32, f32), color: Color, clip: Rect) {
+    frame.stroke(
+        &[
+            Stroke::Line(cx - 3.5, cy - 4.0, cx - 7.0, cy),
+            Stroke::Line(cx - 7.0, cy, cx - 3.5, cy + 4.0),
+            Stroke::Line(cx + 3.5, cy - 4.0, cx + 7.0, cy),
+            Stroke::Line(cx + 7.0, cy, cx + 3.5, cy + 4.0),
+            Stroke::Line(cx + 1.5, cy - 5.5, cx - 1.5, cy + 5.5),
+        ],
+        STROKE,
+        color,
+        clip,
+    );
+}
+
+/// Draw Winc's 15×11 keyboard category icon.
+pub fn keyboard(frame: &mut Painter<'_, '_>, (cx, cy): (f32, f32), color: Color, clip: Rect) {
+    let (w, h) = (15.0, 11.0);
+    let outline = rounded_outline(cx - w / 2.0, cy - h / 2.0, w, h, 2.5);
+    frame.stroke(&outline, STROKE, color, clip);
+    for row in 0..2 {
+        let y = cy - 2.5 + row as f32 * 2.5;
+        for column in 0..4 {
+            let x = cx - 4.5 + column as f32 * 3.0;
+            frame.rect_clipped(Rect::new(x - 0.75, y - 0.75, 1.5, 1.5), color, 0.5, clip);
+        }
+    }
+    frame.stroke(
+        &[Stroke::Line(cx - 3.0, cy + 3.0, cx + 3.0, cy + 3.0)],
+        STROKE,
+        color,
+        clip,
+    );
 }
 
 /// Draw Winc's compact line-style settings gear.

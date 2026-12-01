@@ -949,6 +949,58 @@ impl PersistentSession {
         }
     }
 
+    /// Store the editor font size for the next launch.
+    pub fn set_editor_font_size(&mut self, size: u32) {
+        let previous = self.config.font_size;
+        self.config.set_font_size(size);
+        if self.config.font_size != previous {
+            self.config_revision += 1;
+        }
+    }
+
+    /// Store the editor family; an empty family restores the default.
+    pub fn set_editor_font_family(&mut self, family: &str) {
+        let family = family.trim();
+        if self.config.editor_font_family != family {
+            self.config.editor_font_family = family.to_owned();
+            self.config_revision += 1;
+        }
+    }
+
+    /// Store the interface family independently from the editor.
+    pub fn set_ui_font_family(&mut self, family: &str) {
+        let family = family.trim();
+        if self.config.ui_font_family != family {
+            self.config.ui_font_family = family.to_owned();
+            self.config_revision += 1;
+        }
+    }
+
+    /// Store the interface text size and matching shell geometry.
+    pub fn set_ui_font_size(&mut self, size: u32) {
+        let previous = self.config.ui_font_size;
+        self.config.set_ui_font_size(size);
+        if self.config.ui_font_size != previous {
+            self.config_revision += 1;
+        }
+    }
+
+    /// Store whether editor line numbers are shown.
+    pub fn set_line_numbers(&mut self, visible: bool) {
+        if self.config.show_line_numbers != visible {
+            self.config.show_line_numbers = visible;
+            self.config_revision += 1;
+        }
+    }
+
+    /// Store whether the sidebar is visible.
+    pub fn set_sidebar_visible(&mut self, visible: bool) {
+        if self.config.sidebar_visible != visible {
+            self.config.sidebar_visible = visible;
+            self.config_revision += 1;
+        }
+    }
+
     /// Store a logical window size for the next launch.
     pub fn set_window_size(&mut self, width: u32, height: u32) {
         let next = (width.max(400), height.max(300));

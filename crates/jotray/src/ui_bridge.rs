@@ -6,10 +6,11 @@
 
 use crate::model::{AppModel, IndentStyle as ModelIndentStyle, LineEnding as ModelLineEnding};
 use anyhow::Result;
+use jotray_core::Config;
 use jotray_editor::Editor;
 use jotray_ui::{
     BlockView, DocumentView, EditorOptions, EditorView, IndentStyle, LineEnding, SearchResultView,
-    SelectionView, TextLines, TextPosition, UiModel,
+    SelectionView, ShortcutView, TextLines, TextPosition, TypographyOptions, UiModel,
 };
 use std::borrow::Cow;
 
@@ -46,6 +47,9 @@ impl TextLines for EditorText<'_> {
 pub struct AppView<'a> {
     model: &'a AppModel,
     indent: ModelIndentStyle,
+    font_size: u32,
+    show_line_numbers: bool,
+    typography: TypographyOptions<'a>,
     editor_text: EditorText<'a>,
 }
 
@@ -61,8 +65,24 @@ impl<'a> AppView<'a> {
         Ok(Self {
             model,
             indent,
+            font_size: EditorOptions::default().font_size,
+            show_line_numbers: true,
+            typography: TypographyOptions::default(),
             editor_text: EditorText::new(editor),
         })
+    }
+
+    /// Project persisted display settings without exposing storage types to the UI.
+    pub fn from_config(model: &'a AppModel, config: &'a Config) -> Result<Self> {
+        let mut view = Self::new(model, config.indent_spaces)?;
+        view.font_size = config.font_size.clamp(10, 32);
+        view.show_line_numbers = config.show_line_numbers;
+        view.typography = TypographyOptions {
+            editor_font_family: &config.editor_font_family,
+            ui_font_family: &config.ui_font_family,
+            ui_font_size: config.ui_font_size.clamp(10, 24),
+        };
+        Ok(view)
     }
 }
 
@@ -135,7 +155,17 @@ impl UiModel for AppView<'_> {
         EditorOptions {
             line_ending: ui_line_ending(self.model.line_ending()),
             indent: ui_indent(self.indent),
+            font_size: self.font_size,
+            show_line_numbers: self.show_line_numbers,
         }
+    }
+
+    fn shortcuts(&self) -> &[ShortcutView<'static>] {
+        crate::shortcuts::SHORTCUTS
+    }
+
+    fn typography(&self) -> TypographyOptions<'_> {
+        self.typography
     }
 
     fn search_result_count(&self) -> usize {

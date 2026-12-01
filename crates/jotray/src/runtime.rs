@@ -5,18 +5,20 @@
 
 use crate::model::PersistentSession;
 use crate::save::SaveWorker;
+use crate::shortcuts::{self, Command};
 use crate::ui_bridge::{model_indent, model_line_ending, AppView};
 use anyhow::{bail, Context, Result};
 use arboard::Clipboard;
+#[cfg(test)]
 use jotray_ui::layout::MIN_SIDEBAR_WIDTH;
-use jotray_ui::{ShellState, ThemeMode, UiAction, UiRenderer, Window};
+use jotray_ui::{Layout, ShellState, ThemeMode, UiAction, UiRenderer, Window};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::keyboard::{Key, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::WindowId;
 
 const CARET_BLINK: Duration = Duration::from_millis(530);
@@ -31,10 +33,12 @@ pub fn run_desktop(data_dir: Option<PathBuf>) -> Result<()> {
         .build()
         .context("failed to create the native event loop")?;
     let proxy = event_loop.create_proxy();
+    let save_proxy = proxy.clone();
     let worker = SaveWorker::new(move || {
-        let _ = proxy.send_event(AppEvent::SaveReady);
+        let _ = save_proxy.send_event(AppEvent::SaveReady);
     })?;
     let mut app = JotrayApp::new(session, worker);
+    app.event_proxy = Some(proxy);
     let event_result = event_loop.run_app(&mut app);
 
     // Always drain the old writer before a final synchronous snapshot can be written.
@@ -66,6 +70,7 @@ pub fn run_desktop(data_dir: Option<PathBuf>) -> Result<()> {
 
 enum AppEvent {
     SaveReady,
+    FontCatalogReady,
 }
 
 struct JotrayApp {
@@ -76,6 +81,8 @@ struct JotrayApp {
     shell: ShellState,
     window: Option<Window>,
     renderer: Option<UiRenderer>,
+    event_proxy: Option<EventLoopProxy<AppEvent>>,
+    font_catalog_started: bool,
     modifiers: ModifiersState,
     clipboard: Option<Clipboard>,
     pointer: Option<(f32, f32)>,
@@ -92,15 +99,19 @@ struct JotrayApp {
 impl JotrayApp {
     fn new(session: PersistentSession, worker: SaveWorker) -> Self {
         let theme = theme_from_config(&session.config.theme);
+        let mut shell = ShellState::new(theme);
+        shell.sidebar_visible = session.config.sidebar_visible;
         let now = Instant::now();
         Self {
             session,
             worker,
             closing: false,
             save_requested: false,
-            shell: ShellState::new(theme),
+            shell,
             window: None,
             renderer: None,
+            event_proxy: None,
+            font_catalog_started: false,
             modifiers: ModifiersState::empty(),
             clipboard: None,
             pointer: None,
@@ -128,9 +139,30 @@ impl JotrayApp {
         }
     }
 
+    fn prepare_font_catalog(&mut self) -> Result<()> {
+        if self.font_catalog_started || jotray_ui::font_catalog().is_some() {
+            return Ok(());
+        }
+        let Some(proxy) = self.event_proxy.clone() else {
+            // Offscreen callers can load the catalog explicitly without an event loop.
+            return Ok(());
+        };
+        std::thread::Builder::new()
+            .name("jotray-font-catalog".to_owned())
+            .spawn(move || {
+                jotray_ui::load_font_catalog();
+                let _ = proxy.send_event(AppEvent::FontCatalogReady);
+            })
+            .context("failed to start the system font catalog reader")?;
+        self.font_catalog_started = true;
+        Ok(())
+    }
+
     fn reset_caret(&mut self) {
         self.shell.caret_visible = true;
-        self.shell.request_reveal_caret();
+        if self.shell.editor_focused && !self.shell.settings_is_open() {
+            self.shell.request_reveal_caret();
+        }
         self.next_caret_blink = Instant::now() + CARET_BLINK;
     }
 
@@ -199,12 +231,15 @@ impl JotrayApp {
         } else {
             String::new()
         };
-        let view = AppView::new(&self.session.model, self.session.config.indent_spaces)?;
+        let view = AppView::from_config(&self.session.model, &self.session.config)?;
         let drawn = self.shell.draw(renderer, &view, &status);
         if !drawn {
             self.request_redraw();
         }
-        if self.shell.editor_focused || self.shell.search_focused {
+        if self.shell.editor_focused
+            || self.shell.search_focused
+            || self.shell.settings_search_focused()
+        {
             if let (Some(window), Some(caret)) = (&self.window, self.shell.caret_rect()) {
                 window.inner().set_ime_cursor_area(
                     LogicalPosition::new(f64::from(caret.x), f64::from(caret.y)),
@@ -225,6 +260,14 @@ impl JotrayApp {
         let Some((x, y)) = self.pointer else {
             return Ok(());
         };
+        // Modal input must be resolved before the background sidebar resize area.
+        if self.shell.settings_is_open() {
+            self.sidebar_dragging = false;
+            if let Some(action) = self.shell.pointer_down(x, y) {
+                self.apply_ui_action(action)?;
+            }
+            return Ok(());
+        }
         let sidebar_edge = self
             .renderer
             .as_ref()
@@ -243,6 +286,12 @@ impl JotrayApp {
     }
 
     fn apply_ui_action(&mut self, action: UiAction) -> Result<()> {
+        let settings_open = self.shell.settings_is_open();
+        if settings_open {
+            // A settings control can take focus from a composing search field.
+            // Reset the native composition as well as the UI's preedit display.
+            self.cancel_ime_composition();
+        }
         match action {
             UiAction::ToggleSidebar => self.toggle_sidebar(),
             UiAction::NewDocument => {
@@ -269,6 +318,20 @@ impl JotrayApp {
                 self.shell.editor_focused = true;
             }
             UiAction::ToggleTheme => self.toggle_theme(),
+            UiAction::SetTheme(theme) => self.set_theme(theme),
+            UiAction::SetEditorFontSize(size) => self.session.set_editor_font_size(size),
+            UiAction::SetEditorFontFamily(family) => {
+                self.session.set_editor_font_family(family);
+                self.shell.apply_local(action);
+                self.shell.request_reveal_caret();
+            }
+            UiAction::SetUiFontFamily(family) => {
+                self.session.set_ui_font_family(family);
+                self.shell.apply_local(action);
+                self.shell.request_reveal_caret();
+            }
+            UiAction::SetUiFontSize(size) => self.session.set_ui_font_size(size),
+            UiAction::SetLineNumbers(visible) => self.session.set_line_numbers(visible),
             UiAction::CloseDocument(index) => {
                 self.cancel_ime_composition();
                 self.session.model.close_document(index)?;
@@ -317,17 +380,36 @@ impl JotrayApp {
             | UiAction::FocusSearch
             | UiAction::ClearSearch
             | UiAction::ToggleSettingsMenu
+            | UiAction::CloseSettings
+            | UiAction::SelectSettingsPage(_)
+            | UiAction::FocusSettingsSearch
+            | UiAction::ClearSettingsSearch
+            | UiAction::ToggleSettingsChoice(_)
             | UiAction::ToggleLanguageMenu
             | UiAction::ToggleLineEndingMenu
             | UiAction::ToggleIndentMenu => {
-                self.cancel_ime_composition();
+                if !settings_open {
+                    self.cancel_ime_composition();
+                }
+                self.sidebar_dragging = false;
                 self.shell.apply_local(action);
+                if self.shell.settings_is_open() {
+                    self.prepare_font_catalog()?;
+                }
                 if action == UiAction::ShowNotes {
                     self.shell.editor_focused = self.session.model.has_open_documents();
                 }
+                if matches!(action, UiAction::ShowSearch | UiAction::FocusSearch) {
+                    self.session.set_sidebar_visible(self.shell.sidebar_visible);
+                }
+                self.normalize_restored_focus();
                 self.request_redraw();
                 return Ok(());
             }
+        }
+        if self.shell.settings_is_open() {
+            self.request_redraw();
+            return Ok(());
         }
         if self.shell.editor_focused {
             self.shell.search_focused = false;
@@ -344,11 +426,18 @@ impl JotrayApp {
             self.shell.editor_focused = self.session.model.has_open_documents();
         }
         self.shell.sidebar_visible = !self.shell.sidebar_visible;
+        self.session.set_sidebar_visible(self.shell.sidebar_visible);
     }
 
     fn toggle_theme(&mut self) {
-        self.shell.theme.toggle();
-        let name = match self.shell.theme {
+        let mut theme = self.shell.theme;
+        theme.toggle();
+        self.set_theme(theme);
+    }
+
+    fn set_theme(&mut self, theme: ThemeMode) {
+        self.shell.theme = theme;
+        let name = match theme {
             ThemeMode::Dark => "dark",
             ThemeMode::Light => "light",
         };
@@ -358,18 +447,44 @@ impl JotrayApp {
         }
     }
 
+    fn normalize_restored_focus(&mut self) {
+        if !self.shell.settings_is_open() {
+            if !self.shell.sidebar_visible && self.shell.search_focused {
+                self.shell.search_focused = false;
+                self.shell.editor_focused = self.session.model.has_open_documents();
+            }
+            self.shell.editor_focused &= self.session.model.has_open_documents();
+        }
+    }
+
     fn handle_key(&mut self, event: KeyEvent) -> Result<()> {
         if event.state != ElementState::Pressed {
             return Ok(());
         }
+        self.handle_key_input(
+            &event.logical_key,
+            event.physical_key,
+            event.text.as_deref(),
+        )
+    }
+
+    // Keep input routing separate from Winit's platform-owned KeyEvent payload so
+    // modal isolation can be exercised through the same controller in tests.
+    fn handle_key_input(
+        &mut self,
+        logical_key: &Key,
+        physical_key: PhysicalKey,
+        text: Option<&str>,
+    ) -> Result<()> {
         self.action_error = None;
-        let command = if cfg!(target_os = "macos") {
-            self.modifiers.super_key()
-        } else {
-            self.modifiers.control_key()
+        let command = match physical_key {
+            PhysicalKey::Code(code) => shortcuts::resolve(code, self.modifiers),
+            _ => None,
         };
-        let shift = self.modifiers.shift_key();
-        if matches!(event.logical_key, Key::Named(NamedKey::Escape)) {
+        if self.shell.settings_is_open() {
+            return self.handle_settings_key(logical_key, command, text);
+        }
+        if matches!(logical_key, Key::Named(NamedKey::Escape)) {
             self.cancel_ime_composition();
             let was_searching = self.shell.search_focused;
             self.shell.dismiss_overlays();
@@ -378,49 +493,12 @@ impl JotrayApp {
             }
             return Ok(());
         }
-        if command {
-            if let PhysicalKey::Code(code) = event.physical_key {
-                match code {
-                    KeyCode::KeyB => self.toggle_sidebar(),
-                    KeyCode::KeyF => {
-                        self.cancel_ime_composition();
-                        self.shell.focus_search();
-                    }
-                    KeyCode::KeyN if shift && self.session.model.has_open_documents() => {
-                        self.apply_ui_action(UiAction::NewBlock)?
-                    }
-                    KeyCode::KeyN => self.apply_ui_action(UiAction::NewDocument)?,
-                    KeyCode::KeyW if self.session.model.has_open_documents() => self
-                        .apply_ui_action(UiAction::CloseDocument(
-                            self.session.model.workspace().current_document_index,
-                        ))?,
-                    KeyCode::KeyT if shift => {
-                        self.apply_ui_action(UiAction::ReopenClosedDocument)?
-                    }
-                    KeyCode::KeyS => self.save_now()?,
-                    _ if self.shell.search_focused => self.handle_search_shortcut(code)?,
-                    _ if self.shell.editor_focused && self.session.model.has_open_documents() => {
-                        match code {
-                            KeyCode::KeyZ if shift => {
-                                self.session.model.redo()?;
-                            }
-                            KeyCode::KeyZ => {
-                                self.session.model.undo()?;
-                            }
-                            KeyCode::KeyY => {
-                                self.session.model.redo()?;
-                            }
-                            KeyCode::KeyA => self.session.model.select_all()?,
-                            KeyCode::KeyC => self.copy_selection()?,
-                            KeyCode::KeyX => self.cut_selection()?,
-                            KeyCode::KeyV => self.paste()?,
-                            _ => {}
-                        }
-                    }
-                    _ => {}
-                }
-            }
+        if let Some(command) = command {
+            self.run_command(command)?;
             self.reset_caret();
+            return Ok(());
+        }
+        if shortcuts::primary_pressed(self.modifiers) {
             return Ok(());
         }
         // While composing, only the platform's Ime::Commit inserts text.
@@ -428,7 +506,7 @@ impl JotrayApp {
             return Ok(());
         }
         if self.shell.search_focused {
-            match event.logical_key {
+            match logical_key {
                 Key::Named(NamedKey::Backspace | NamedKey::Delete) => {
                     self.shell.search_backspace();
                 }
@@ -441,11 +519,10 @@ impl JotrayApp {
                     }
                 }
                 _ if !self.modifiers.alt_key() => {
-                    if let Some(text) = event
-                        .text
-                        .filter(|text| !text.is_empty() && !text.chars().any(char::is_control))
+                    if let Some(text) =
+                        text.filter(|text| !text.is_empty() && !text.chars().any(char::is_control))
                     {
-                        self.shell.search_insert(&text);
+                        self.shell.search_insert(text);
                     }
                 }
                 _ => {}
@@ -456,7 +533,7 @@ impl JotrayApp {
         if !self.shell.editor_focused || !self.session.model.has_open_documents() {
             return Ok(());
         }
-        match event.logical_key {
+        match logical_key {
             Key::Named(NamedKey::Backspace) => {
                 self.session.model.backspace()?;
             }
@@ -480,8 +557,8 @@ impl JotrayApp {
             Key::Named(NamedKey::Home) => self.session.model.editor_mut()?.move_home(),
             Key::Named(NamedKey::End) => self.session.model.editor_mut()?.move_end(),
             _ if !self.modifiers.alt_key() => {
-                if let Some(text) = event.text.filter(|text| !text.is_empty()) {
-                    self.session.model.insert(text.to_string())?;
+                if let Some(text) = text.filter(|text| !text.is_empty()) {
+                    self.session.model.insert(text.to_owned())?;
                 }
             }
             _ => {}
@@ -490,21 +567,153 @@ impl JotrayApp {
         Ok(())
     }
 
-    fn handle_search_shortcut(&mut self, code: KeyCode) -> Result<()> {
-        match code {
-            KeyCode::KeyA => {
+    fn run_command(&mut self, command: Command) -> Result<()> {
+        match command {
+            Command::Settings => self.apply_ui_action(UiAction::ToggleSettingsMenu)?,
+            Command::Sidebar => self.toggle_sidebar(),
+            Command::Search => self.apply_ui_action(UiAction::FocusSearch)?,
+            Command::NewNote => self.apply_ui_action(UiAction::NewDocument)?,
+            Command::NewBlock if self.session.model.has_open_documents() => {
+                self.apply_ui_action(UiAction::NewBlock)?;
+            }
+            Command::CloseTab if self.session.model.has_open_documents() => {
+                self.apply_ui_action(UiAction::CloseDocument(
+                    self.session.model.workspace().current_document_index,
+                ))?;
+            }
+            Command::ReopenTab => self.apply_ui_action(UiAction::ReopenClosedDocument)?,
+            Command::Save => self.save_now()?,
+            _ if self.shell.search_focused => self.handle_search_command(command)?,
+            _ if self.shell.editor_focused && self.session.model.has_open_documents() => {
+                match command {
+                    Command::Undo => {
+                        self.session.model.undo()?;
+                    }
+                    Command::Redo => {
+                        self.session.model.redo()?;
+                    }
+                    Command::SelectAll => self.session.model.select_all()?,
+                    Command::Copy => self.copy_selection()?,
+                    Command::Cut => self.cut_selection()?,
+                    Command::Paste => self.paste()?,
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn handle_settings_key(
+        &mut self,
+        logical_key: &Key,
+        command: Option<Command>,
+        text: Option<&str>,
+    ) -> Result<()> {
+        if matches!(logical_key, Key::Named(NamedKey::Escape)) {
+            if self.shell.preedit.is_some() {
+                self.cancel_ime_composition();
+            } else {
+                self.shell.dismiss_overlays();
+                self.normalize_restored_focus();
+            }
+            return Ok(());
+        }
+        match command {
+            Some(Command::Settings) => return self.apply_ui_action(UiAction::CloseSettings),
+            Some(Command::Search) => return self.apply_ui_action(UiAction::FocusSettingsSearch),
+            Some(command) if self.shell.settings_search_focused() => {
+                match command {
+                    Command::SelectAll => {
+                        self.shell.settings_select_all();
+                    }
+                    Command::Copy | Command::Cut => {
+                        let text = self.shell.settings_query().to_owned();
+                        self.clipboard_mut()?
+                            .set_text(text)
+                            .context("clipboard rejected settings search text")?;
+                        if command == Command::Cut {
+                            self.shell.settings_clear_search();
+                        }
+                    }
+                    Command::Paste => {
+                        let text = self
+                            .clipboard_mut()?
+                            .get_text()
+                            .context("clipboard does not contain text")?;
+                        self.shell.settings_insert(&text.replace(['\r', '\n'], " "));
+                    }
+                    _ => {}
+                }
+                return Ok(());
+            }
+            Some(_) => return Ok(()),
+            None => {}
+        }
+        if shortcuts::primary_pressed(self.modifiers) || self.shell.preedit.is_some() {
+            return Ok(());
+        }
+        if matches!(
+            logical_key,
+            Key::Named(NamedKey::ArrowUp | NamedKey::ArrowDown)
+        ) && self
+            .shell
+            .settings_choice_move(matches!(logical_key, Key::Named(NamedKey::ArrowUp)))
+        {
+            return Ok(());
+        }
+        if matches!(logical_key, Key::Named(NamedKey::Tab)) {
+            self.cancel_ime_composition();
+            self.shell.settings_focus_next(self.modifiers.shift_key());
+        } else if matches!(logical_key, Key::Named(NamedKey::Enter))
+            && self.shell.settings_search_focused()
+        {
+            if let Some(
+                action @ (UiAction::SetEditorFontFamily(_) | UiAction::SetUiFontFamily(_)),
+            ) = self.shell.settings_activate_focused()
+            {
+                self.apply_ui_action(action)?;
+            }
+        } else if self.shell.settings_search_focused() {
+            match logical_key {
+                Key::Named(NamedKey::Backspace | NamedKey::Delete) => {
+                    self.shell.settings_backspace();
+                }
+                _ if !self.modifiers.alt_key() => {
+                    if let Some(text) =
+                        text.filter(|text| !text.is_empty() && !text.chars().any(char::is_control))
+                    {
+                        self.shell.settings_insert(text);
+                    }
+                }
+                _ => {}
+            }
+        } else if matches!(logical_key, Key::Named(NamedKey::Enter | NamedKey::Space))
+            || matches!(logical_key, Key::Character(key) if key == " ")
+        {
+            if let Some(action) = self.shell.settings_activate_focused() {
+                self.apply_ui_action(action)?;
+            }
+        }
+        self.reset_caret();
+        Ok(())
+    }
+
+    fn handle_search_command(&mut self, command: Command) -> Result<()> {
+        match command {
+            Command::SelectAll => {
                 self.shell.search_select_all();
             }
-            KeyCode::KeyC | KeyCode::KeyX => {
+            Command::Copy | Command::Cut => {
                 let text = self.shell.search_query.clone();
                 self.clipboard_mut()?
                     .set_text(text)
                     .context("clipboard rejected search text")?;
-                if code == KeyCode::KeyX {
+                if command == Command::Cut {
                     self.shell.clear_search();
                 }
             }
-            KeyCode::KeyV => {
+            Command::Paste => {
                 let text = self
                     .clipboard_mut()?
                     .get_text()
@@ -513,6 +722,21 @@ impl JotrayApp {
             }
             _ => {}
         }
+        Ok(())
+    }
+
+    fn handle_ime_commit(&mut self, text: String) -> Result<()> {
+        self.shell.clear_preedit();
+        if self.shell.settings_is_open() {
+            if self.shell.settings_search_focused() {
+                self.shell.settings_insert(&text);
+            }
+        } else if self.shell.search_focused {
+            self.shell.search_insert(&text);
+        } else if self.shell.editor_focused && self.session.model.has_open_documents() {
+            self.session.model.insert(text)?;
+        }
+        self.reset_caret();
         Ok(())
     }
 
@@ -556,20 +780,27 @@ impl JotrayApp {
     }
 
     fn update_sidebar_drag(&mut self, x: f32) {
-        if !self.sidebar_dragging {
+        if !self.sidebar_dragging || self.shell.settings_is_open() {
             return;
         }
-        let window_limit = self
-            .renderer
-            .as_ref()
-            .map(|renderer| (renderer.logical_size().0 * 0.48).max(MIN_SIDEBAR_WIDTH))
-            .unwrap_or(SIDEBAR_MAX);
-        self.shell.sidebar_width = x.clamp(MIN_SIDEBAR_WIDTH, SIDEBAR_MAX.min(window_limit));
+        let Some(renderer) = self.renderer.as_ref() else {
+            return;
+        };
+        let width = renderer.logical_size().0;
+        self.shell.sidebar_width = Layout::clamped_sidebar_width(
+            width,
+            x.min(SIDEBAR_MAX),
+            self.session.config.ui_font_size,
+        );
     }
 }
 
 impl ApplicationHandler<AppEvent> for JotrayApp {
-    fn user_event(&mut self, event_loop: &ActiveEventLoop, _event: AppEvent) {
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: AppEvent) {
+        if matches!(event, AppEvent::FontCatalogReady) {
+            self.request_redraw();
+            return;
+        }
         if let Err(error) = self.finish_save(event_loop) {
             tracing::error!(%error, "Background save failed; notes remain dirty");
             self.closing = false;
@@ -611,6 +842,14 @@ impl ApplicationHandler<AppEvent> for JotrayApp {
         renderer.resize();
         self.renderer = Some(renderer);
         self.window = Some(window);
+        if !self.session.config.editor_font_family.is_empty()
+            || !self.session.config.ui_font_family.is_empty()
+        {
+            if let Err(error) = self.prepare_font_catalog() {
+                tracing::warn!(%error, "Could not load configured fonts; keeping the default fonts");
+                self.action_error = Some(concise_error(&error));
+            }
+        }
         self.shell.request_reveal_caret();
         self.request_redraw();
         tracing::info!("Native Jotray window and WinC renderer are ready");
@@ -679,22 +918,20 @@ impl ApplicationHandler<AppEvent> for JotrayApp {
                 result
             }
             WindowEvent::Ime(Ime::Preedit(text, cursor)) => {
-                self.shell.set_preedit(text, cursor);
+                if self.shell.settings_search_focused()
+                    || (!self.shell.settings_is_open()
+                        && (self.shell.editor_focused || self.shell.search_focused))
+                {
+                    self.shell.set_preedit(text, cursor);
+                } else {
+                    self.shell.clear_preedit();
+                }
                 self.reset_caret();
                 self.request_redraw();
                 Ok(())
             }
             WindowEvent::Ime(Ime::Commit(text)) => {
-                self.shell.clear_preedit();
-                let result = if self.shell.search_focused {
-                    self.shell.search_insert(&text);
-                    Ok(())
-                } else if self.shell.editor_focused && self.session.model.has_open_documents() {
-                    self.session.model.insert(text).map(|_| ())
-                } else {
-                    Ok(())
-                };
-                self.reset_caret();
+                let result = self.handle_ime_commit(text);
                 self.request_redraw();
                 result
             }
@@ -762,6 +999,7 @@ impl ApplicationHandler<AppEvent> for JotrayApp {
             WindowEvent::Focused(focused) => {
                 self.window_focused = focused;
                 self.shell.editor_focused = focused
+                    && !self.shell.settings_is_open()
                     && !self.shell.search_focused
                     && self.session.model.has_open_documents();
                 if let Some(renderer) = self.renderer.as_mut() {
@@ -807,7 +1045,10 @@ impl ApplicationHandler<AppEvent> for JotrayApp {
             }
         }
 
-        if self.window_focused && !self.occluded && now >= self.next_caret_blink {
+        let caret_active = self.shell.editor_focused
+            || self.shell.search_focused
+            || self.shell.settings_search_focused();
+        if self.window_focused && !self.occluded && caret_active && now >= self.next_caret_blink {
             self.shell.caret_visible = !self.shell.caret_visible;
             self.next_caret_blink = now + CARET_BLINK;
             self.request_redraw();
@@ -826,7 +1067,7 @@ impl ApplicationHandler<AppEvent> for JotrayApp {
         if self.session.needs_save() && !self.worker.is_busy() {
             wake_at = Some(self.last_save_attempt + save_interval);
         }
-        if self.window_focused && !self.occluded {
+        if self.window_focused && !self.occluded && caret_active {
             wake_at = Some(match wake_at {
                 Some(deadline) => deadline.min(self.next_caret_blink),
                 None => self.next_caret_blink,
@@ -867,6 +1108,8 @@ fn concise_error(error: &anyhow::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jotray_ui::{SettingsChoice, SettingsPage, UiModel};
+    use winit::keyboard::KeyCode;
 
     fn offscreen_app(directory: &std::path::Path) -> Result<JotrayApp> {
         let session = PersistentSession::load(Some(directory))?;
@@ -1007,25 +1250,24 @@ mod tests {
         let theme = app.shell.theme;
 
         assert_eq!(painted_action_count(&mut app, UiAction::ToggleTheme)?, 1);
-        click_painted_action(&mut app, UiAction::ToggleSettingsMenu)?;
-        assert_eq!(painted_action_count(&mut app, UiAction::ToggleTheme)?, 2);
         click_painted_action(&mut app, UiAction::ToggleTheme)?;
         assert_ne!(app.shell.theme, theme);
         assert_eq!(
             theme_from_config(&app.session.config.theme),
             app.shell.theme
         );
-        assert_eq!(painted_action_count(&mut app, UiAction::ToggleTheme)?, 1);
 
         click_painted_action(&mut app, UiAction::ToggleSettingsMenu)?;
-        assert_eq!(painted_action_count(&mut app, UiAction::ToggleTheme)?, 2);
+        assert!(app.shell.settings_is_open());
         click_painted_action(&mut app, UiAction::ToggleSidebar)?;
         assert!(!app.shell.sidebar_visible);
-        assert_eq!(painted_action_count(&mut app, UiAction::ToggleTheme)?, 1);
-        click_painted_action(&mut app, UiAction::ToggleSettingsMenu)?;
-        assert_eq!(painted_action_count(&mut app, UiAction::ToggleTheme)?, 2);
+        assert!(!app.session.config.sidebar_visible);
+        assert!(app.shell.settings_is_open());
         click_painted_action(&mut app, UiAction::ToggleSidebar)?;
         assert!(app.shell.sidebar_visible);
+        assert!(app.session.config.sidebar_visible);
+        click_painted_action(&mut app, UiAction::CloseSettings)?;
+        assert!(!app.shell.settings_is_open());
         assert_eq!(painted_action_count(&mut app, UiAction::ToggleTheme)?, 1);
 
         click_painted_action(&mut app, UiAction::ToggleLanguageMenu)?;
@@ -1038,6 +1280,12 @@ mod tests {
         assert!(app.sidebar_dragging);
         app.update_sidebar_drag(-100.0);
         assert_eq!(app.shell.sidebar_width, MIN_SIDEBAR_WIDTH);
+        app.session.set_ui_font_size(24);
+        app.update_sidebar_drag(-100.0);
+        assert_eq!(
+            app.shell.sidebar_width,
+            Layout::clamped_sidebar_width(1100.0, -100.0, 24)
+        );
         app.update_sidebar_drag(2000.0);
         assert_eq!(app.shell.sidebar_width, SIDEBAR_MAX);
         app.sidebar_dragging = false;
@@ -1045,6 +1293,242 @@ mod tests {
         assert_eq!(app.shell.sidebar_width, SIDEBAR_MAX);
         assert_eq!(app.session.model.editor()?.get_content(), "unchanged 笔记");
         assert_eq!(app.session.model.workspace().documents.len(), 1);
+        Ok(())
+    }
+
+    fn primary_modifier() -> ModifiersState {
+        if cfg!(target_os = "macos") {
+            ModifiersState::SUPER
+        } else {
+            ModifiersState::CONTROL
+        }
+    }
+
+    fn key(app: &mut JotrayApp, code: KeyCode, logical: Key, text: Option<&str>) -> Result<()> {
+        app.handle_key_input(&logical, PhysicalKey::Code(code), text)
+    }
+
+    #[test]
+    fn modal_routes_keyboard_and_ime_without_editing_the_note() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut app = offscreen_app(directory.path())?;
+        app.session.model.insert("keep this note 原文")?;
+        let selection = app.session.model.editor()?.selection;
+        app.modifiers = primary_modifier();
+        key(&mut app, KeyCode::Comma, Key::Character(",".into()), None)?;
+        assert!(app.shell.settings_is_open());
+        assert!(!app.shell.editor_focused);
+        app.apply_ui_action(UiAction::SelectSettingsPage(SettingsPage::Editor))?;
+        app.redraw()?;
+        for code in [
+            KeyCode::KeyN,
+            KeyCode::KeyW,
+            KeyCode::KeyZ,
+            KeyCode::KeyX,
+            KeyCode::KeyV,
+        ] {
+            key(&mut app, code, Key::Character("x".into()), None)?;
+        }
+        app.modifiers = ModifiersState::empty();
+        key(
+            &mut app,
+            KeyCode::KeyX,
+            Key::Character("x".into()),
+            Some("x"),
+        )?;
+        key(
+            &mut app,
+            KeyCode::Backspace,
+            Key::Named(NamedKey::Backspace),
+            None,
+        )?;
+        app.handle_ime_commit("不应进入笔记".to_owned())?;
+        assert_eq!(
+            app.session.model.editor()?.get_content(),
+            "keep this note 原文"
+        );
+        assert_eq!(app.session.model.editor()?.selection, selection);
+        assert_eq!(app.session.model.workspace().documents.len(), 1);
+        assert!(app.session.model.has_open_documents());
+
+        app.apply_ui_action(UiAction::FocusSettingsSearch)?;
+        key(
+            &mut app,
+            KeyCode::KeyA,
+            Key::Character("a".into()),
+            Some("a"),
+        )?;
+        app.modifiers = primary_modifier();
+        key(&mut app, KeyCode::KeyA, Key::Character("a".into()), None)?;
+        app.handle_ime_commit("字号".to_owned())?;
+        assert_eq!(app.shell.settings_query(), "字号");
+        app.redraw()?;
+        assert!(app.shell.caret_rect().is_some());
+        assert_eq!(
+            app.session.model.editor()?.get_content(),
+            "keep this note 原文"
+        );
+
+        app.shell.set_preedit("输入中".to_owned(), Some((0, 3)));
+        app.modifiers = ModifiersState::empty();
+        key(
+            &mut app,
+            KeyCode::Escape,
+            Key::Named(NamedKey::Escape),
+            None,
+        )?;
+        assert!(app.shell.settings_is_open());
+        assert!(app.shell.preedit.is_none());
+        key(
+            &mut app,
+            KeyCode::Escape,
+            Key::Named(NamedKey::Escape),
+            None,
+        )?;
+        assert!(!app.shell.settings_is_open());
+        assert!(app.shell.editor_focused);
+        key(
+            &mut app,
+            KeyCode::KeyX,
+            Key::Character("x".into()),
+            Some("x"),
+        )?;
+        assert!(app.session.model.editor()?.get_content().ends_with('x'));
+        Ok(())
+    }
+
+    #[test]
+    fn settings_changes_stay_open_and_reach_rendered_model_and_storage() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut app = offscreen_app(directory.path())?;
+        app.session.model.insert("note body")?;
+        app.session.save()?;
+        click_painted_action(&mut app, UiAction::ToggleSettingsMenu)?;
+        click_painted_action(&mut app, UiAction::SetTheme(ThemeMode::Light))?;
+        click_painted_action(&mut app, UiAction::SelectSettingsPage(SettingsPage::Editor))?;
+        click_painted_action(&mut app, UiAction::SetEditorFontSize(15))?;
+        click_painted_action(&mut app, UiAction::SetLineNumbers(false))?;
+        click_painted_action(
+            &mut app,
+            UiAction::ToggleSettingsChoice(SettingsChoice::Indent),
+        )?;
+        app.redraw()?;
+        key(
+            &mut app,
+            KeyCode::ArrowDown,
+            Key::Named(NamedKey::ArrowDown),
+            None,
+        )?;
+        key(&mut app, KeyCode::Enter, Key::Named(NamedKey::Enter), None)?;
+        assert!(app.shell.settings_is_open());
+        let options = AppView::from_config(&app.session.model, &app.session.config)?.options();
+        assert_eq!(options.font_size, 15);
+        assert!(!options.show_line_numbers);
+        assert_eq!(options.indent, jotray_ui::IndentStyle::Spaces(8));
+        assert_eq!(app.shell.theme, ThemeMode::Light);
+        app.session.save()?;
+        let reloaded = PersistentSession::load(Some(directory.path()))?;
+        assert_eq!(reloaded.config.font_size, 15);
+        assert!(!reloaded.config.show_line_numbers);
+        assert_eq!(reloaded.config.indent_spaces, 8);
+        assert_eq!(reloaded.config.theme, "light");
+        assert_eq!(reloaded.model.editor()?.get_content(), "note body");
+        Ok(())
+    }
+
+    #[test]
+    fn font_picker_keeps_input_modal_and_persists_independent_typography() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut app = offscreen_app(directory.path())?;
+        let catalog = jotray_ui::load_font_catalog();
+        let editor_family = catalog
+            .iter()
+            .find(|font| font.monospace)
+            .or_else(|| catalog.first())
+            .context("system font catalog is empty")?
+            .name;
+        let ui_family = catalog
+            .iter()
+            .filter(|font| !font.monospace)
+            .max_by_key(|font| font.name.len())
+            .context("system catalog has no interface font")?
+            .name;
+        app.session.model.insert("Original 中文 🙂 note")?;
+        let original_selection = app.session.model.editor()?.selection;
+        app.redraw()?;
+        let original_top_bar = app.shell.layout(1100.0, 740.0).top_bar.h;
+
+        click_painted_action(&mut app, UiAction::ToggleSettingsMenu)?;
+        click_painted_action(&mut app, UiAction::SelectSettingsPage(SettingsPage::Editor))?;
+        click_painted_action(
+            &mut app,
+            UiAction::ToggleSettingsChoice(SettingsChoice::EditorFont),
+        )?;
+        app.handle_ime_commit(editor_family.to_owned())?;
+        assert_eq!(app.shell.settings_query(), editor_family);
+        click_painted_action(&mut app, UiAction::SetEditorFontFamily(editor_family))?;
+        assert!(app.shell.settings_is_open());
+        assert_eq!(app.session.config.editor_font_family, editor_family);
+
+        click_painted_action(
+            &mut app,
+            UiAction::SelectSettingsPage(SettingsPage::Appearance),
+        )?;
+        click_painted_action(&mut app, UiAction::SetUiFontSize(15))?;
+        click_painted_action(
+            &mut app,
+            UiAction::ToggleSettingsChoice(SettingsChoice::UiFont),
+        )?;
+        app.handle_ime_commit(ui_family.to_owned())?;
+        app.redraw()?;
+        key(&mut app, KeyCode::Enter, Key::Named(NamedKey::Enter), None)?;
+        app.redraw()?;
+        assert_eq!(app.session.config.ui_font_family, ui_family);
+        assert!(app.shell.settings_is_open());
+        assert!(app.shell.layout(1100.0, 740.0).top_bar.h > original_top_bar);
+
+        let view = AppView::from_config(&app.session.model, &app.session.config)?;
+        assert_eq!(view.typography().editor_font_family, editor_family);
+        assert_eq!(view.typography().ui_font_family, ui_family);
+        assert_eq!(view.typography().ui_font_size, 15);
+        assert_eq!(view.options().font_size, 14);
+        assert_eq!(
+            app.session.model.editor()?.get_content(),
+            "Original 中文 🙂 note"
+        );
+        assert_eq!(app.session.model.editor()?.selection, original_selection);
+        app.session.save()?;
+        let reloaded = PersistentSession::load(Some(directory.path()))?;
+        assert_eq!(reloaded.config.editor_font_family, editor_family);
+        assert_eq!(reloaded.config.ui_font_family, ui_family);
+        assert_eq!(reloaded.config.ui_font_size, 15);
+        Ok(())
+    }
+
+    #[test]
+    fn modal_blocks_background_drag_and_restores_visible_focus() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut app = offscreen_app(directory.path())?;
+        app.apply_ui_action(UiAction::ShowSearch)?;
+        app.shell.search_insert("existing note search");
+        app.redraw()?;
+        app.sidebar_dragging = true;
+        app.apply_ui_action(UiAction::ToggleSettingsMenu)?;
+        assert!(!app.sidebar_dragging);
+        app.redraw()?;
+        let width = app.shell.sidebar_width;
+        let edge = app.shell.layout(1100.0, 740.0).sidebar_width;
+        app.pointer = Some((edge, 100.0));
+        app.handle_pointer_down()?;
+        app.update_sidebar_drag(400.0);
+        assert!(!app.sidebar_dragging);
+        assert_eq!(app.shell.sidebar_width, width);
+        assert!(app.shell.settings_is_open());
+        app.apply_ui_action(UiAction::ToggleSidebar)?;
+        app.apply_ui_action(UiAction::CloseSettings)?;
+        assert!(!app.shell.search_focused);
+        assert!(app.shell.editor_focused);
+        assert_eq!(app.shell.search_query, "existing note search");
         Ok(())
     }
 

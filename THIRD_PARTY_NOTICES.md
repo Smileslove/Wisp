@@ -11,7 +11,7 @@ Licensed under the Apache License, Version 2.0.
 - `vendor/winc/crates/winc-render/` and `vendor/winc/crates/winc-emoji/` retain
   the original source files and crate manifests without modification.
 - `vendor/winc/Cargo.toml` is a reduced workspace manifest written for Jotray.
-- The themes, dimensions, icon drawing functions, and shell layout in
+- The themes, dimensions, icon drawing functions, shell layout, and settings panel in
   `crates/jotray-ui/` adapt the corresponding Winc application code for a
   block-based notepad. Source and modification notices appear in those files.
 

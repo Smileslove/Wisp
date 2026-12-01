@@ -4,12 +4,15 @@
 
 use std::cell::RefCell;
 
-use crate::layout::{Layout, DEFAULT_SIDEBAR_WIDTH};
+use crate::layout::{Layout, ShellMetrics, DEFAULT_SIDEBAR_WIDTH};
 use crate::renderer::{
     active_caret_content_rect, document_content_height, draw_shell, DrawOutput, RenderCaches,
 };
 use crate::theme::ThemeMode;
-use crate::{HitRegion, HitTarget, Rect, UiModel, UiRenderer};
+use crate::{
+    font_catalog, EditorOptions, HitRegion, HitTarget, IndentStyle, Rect, SettingsChoice,
+    SettingsPage, ThemeMode as PublicThemeMode, UiModel, UiRenderer,
+};
 
 /// Sidebar's two top-level views.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -21,9 +24,734 @@ pub enum SidebarView {
     Search,
 }
 
+/// Static setting rows shared by filtering, focus traversal, and painting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SettingKind {
+    Theme,
+    Sidebar,
+    UiFont,
+    UiFontSize,
+    EditorFont,
+    EditorFontSize,
+    Indent,
+    LineNumbers,
+}
+
+impl SettingKind {
+    pub(crate) const fn page(self) -> SettingsPage {
+        match self {
+            Self::Theme | Self::Sidebar | Self::UiFont | Self::UiFontSize => {
+                SettingsPage::Appearance
+            }
+            Self::EditorFont | Self::EditorFontSize | Self::Indent | Self::LineNumbers => {
+                SettingsPage::Editor
+            }
+        }
+    }
+}
+
+pub(crate) fn text_matches_settings_query(query: &str, fields: &[&str]) -> bool {
+    query.split_whitespace().all(|token| {
+        let token = token.to_lowercase();
+        fields
+            .iter()
+            .any(|field| field.to_lowercase().contains(&token))
+    })
+}
+
+pub(crate) fn setting_matches_query(setting: SettingKind, query: &str) -> bool {
+    if query.trim().is_empty() {
+        return true;
+    }
+    let fields: &[&str] = match setting {
+        SettingKind::Theme => &["外观", "主题", "浅色", "深色", "light", "dark", "theme"],
+        SettingKind::Sidebar => &["外观", "侧栏", "显示侧栏", "sidebar"],
+        SettingKind::UiFont => &["外观", "界面字体", "字体", "interface font", "ui font"],
+        SettingKind::UiFontSize => &[
+            "外观",
+            "界面字号",
+            "字体大小",
+            "interface size",
+            "ui font size",
+            "10",
+            "24",
+        ],
+        SettingKind::EditorFont => &[
+            "编辑器",
+            "正文字体",
+            "编辑器字体",
+            "editor font",
+            "monospace",
+            "等宽",
+        ],
+        SettingKind::EditorFontSize => {
+            &["编辑器", "字号", "字体大小", "editor font size", "10", "32"]
+        }
+        SettingKind::Indent => &["编辑器", "缩进", "制表符", "空格", "tab", "spaces"],
+        SettingKind::LineNumbers => &["编辑器", "行号", "line numbers", "gutter"],
+    };
+    text_matches_settings_query(query, fields)
+}
+
+/// One font choice after applying the picker's query and sort policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FontChoiceItem {
+    pub(crate) name: &'static str,
+    pub(crate) monospace: bool,
+    pub(crate) is_default: bool,
+}
+
+fn font_name_matches(choice: SettingsChoice, item: FontChoiceItem, query: &str) -> bool {
+    if query.trim().is_empty() {
+        return true;
+    }
+    let default_label = match choice {
+        SettingsChoice::EditorFont => "默认 等宽 原始 系统 default monospace editor font",
+        SettingsChoice::UiFont => "默认 界面 原始 系统 default interface ui font",
+        SettingsChoice::Indent => "",
+    };
+    if item.is_default {
+        text_matches_settings_query(query, &[default_label])
+    } else if item.monospace {
+        text_matches_settings_query(query, &[item.name, "等宽 monospace"])
+    } else {
+        text_matches_settings_query(query, &[item.name])
+    }
+}
+
+/// Return searchable installed fonts. Editor choices place monospaced families
+/// first but retain every installed family after them.
+pub(crate) fn filtered_font_choices(choice: SettingsChoice, query: &str) -> Vec<FontChoiceItem> {
+    if choice == SettingsChoice::Indent {
+        return Vec::new();
+    }
+    let mut values = Vec::new();
+    let default = FontChoiceItem {
+        name: "",
+        monospace: true,
+        is_default: true,
+    };
+    if font_name_matches(choice, default, query) {
+        values.push(default);
+    }
+    let installed = font_catalog().unwrap_or_default();
+    let mut append = |monospace: Option<bool>| {
+        values.extend(installed.iter().filter_map(|family| {
+            if monospace.is_some_and(|expected| family.monospace != expected) {
+                return None;
+            }
+            let item = FontChoiceItem {
+                name: family.name,
+                monospace: family.monospace,
+                is_default: false,
+            };
+            font_name_matches(choice, item, query).then_some(item)
+        }));
+    };
+    if choice == SettingsChoice::EditorFont {
+        append(Some(true));
+        append(Some(false));
+    } else {
+        append(None);
+    }
+    values
+}
+
+/// Grow a settings control from its default-14-pixel geometry without making
+/// compact rows too short for the configured interface font.
+pub(crate) fn settings_grow(ui_font_size: u32, value: f32) -> f32 {
+    let metrics = ShellMetrics::new(ui_font_size);
+    let delta = metrics.ui_font_size - 14.0;
+    (value + delta).max(metrics.ui_font_size + 4.0)
+}
+
+/// Number of complete font rows painted by the picker for a settings card.
+/// Keyboard navigation and popup drawing share this calculation.
+pub(crate) fn font_picker_visible_rows(card_height: f32, ui_font_size: u32) -> usize {
+    let metrics = ShellMetrics::new(ui_font_size);
+    let pad = metrics.scale(6.0);
+    let search = settings_grow(ui_font_size, 30.0);
+    let row = settings_grow(ui_font_size, 30.0);
+    let popup_height = (card_height - pad * 2.0).max(search);
+    let list_height = (popup_height - pad * 2.0 - search - metrics.scale(4.0)).max(0.0);
+    ((list_height / row).floor() as usize).clamp(1, 8)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SettingsFocus {
+    Search,
+    Page(SettingsPage),
+    Theme(PublicThemeMode),
+    Sidebar,
+    UiFont,
+    UiFontSizeDecrease,
+    UiFontSizeIncrease,
+    EditorFont,
+    EditorFontSizeDecrease,
+    EditorFontSizeIncrease,
+    FontChoice(SettingsChoice),
+    Indent,
+    IndentChoice(IndentStyle),
+    LineNumbers,
+    Close,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct FocusSnapshot {
+    editor: bool,
+    search: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ChoiceReturn {
+    focused: SettingsFocus,
+    search_focused: bool,
+    query_all_selected: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct FontPickerState {
+    pub(crate) query: String,
+    pub(crate) query_all_selected: bool,
+    pub(crate) selected_name: Option<&'static str>,
+    preferred_name: Option<&'static str>,
+    pub(crate) scroll_row: usize,
+    pub(crate) items: Vec<FontChoiceItem>,
+    catalog_loaded: bool,
+    reconcile_current_when_catalog_ready: bool,
+}
+
+/// Modal settings state kept separate from sidebar search and editor focus.
+#[derive(Debug, Clone)]
+pub(crate) struct SettingsState {
+    pub(crate) open: bool,
+    pub(crate) selected: SettingsPage,
+    pub(crate) query: String,
+    pub(crate) query_all_selected: bool,
+    pub(crate) search_focused: bool,
+    pub(crate) focused: SettingsFocus,
+    pub(crate) keyboard: bool,
+    pub(crate) scroll_y: f32,
+    pub(crate) max_scroll_y: f32,
+    pub(crate) choice: Option<SettingsChoice>,
+    pub(crate) font_picker: FontPickerState,
+    pub(crate) options: EditorOptions,
+    pub(crate) editor_font_family: String,
+    pub(crate) ui_font_family: String,
+    pub(crate) ui_font_size: u32,
+    pub(crate) last_card: Rect,
+    pub(crate) last_body: Rect,
+    choice_return: Option<ChoiceReturn>,
+    before: FocusSnapshot,
+}
+
+impl Default for SettingsState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            selected: SettingsPage::Appearance,
+            query: String::new(),
+            query_all_selected: false,
+            search_focused: false,
+            focused: SettingsFocus::Page(SettingsPage::Appearance),
+            keyboard: false,
+            scroll_y: 0.0,
+            max_scroll_y: 0.0,
+            choice: None,
+            font_picker: FontPickerState::default(),
+            options: EditorOptions::default(),
+            editor_font_family: String::new(),
+            ui_font_family: String::new(),
+            ui_font_size: 14,
+            last_card: Rect::default(),
+            last_body: Rect::default(),
+            choice_return: None,
+            before: FocusSnapshot::default(),
+        }
+    }
+}
+
+impl SettingsState {
+    fn metrics(&self) -> ShellMetrics {
+        ShellMetrics::new(self.ui_font_size)
+    }
+
+    fn is_font_choice(choice: SettingsChoice) -> bool {
+        matches!(choice, SettingsChoice::EditorFont | SettingsChoice::UiFont)
+    }
+
+    fn active_font_choice(&self) -> Option<SettingsChoice> {
+        self.choice.filter(|choice| Self::is_font_choice(*choice))
+    }
+
+    fn current_family(&self, choice: SettingsChoice) -> &str {
+        match choice {
+            SettingsChoice::EditorFont => &self.editor_font_family,
+            SettingsChoice::UiFont => &self.ui_font_family,
+            SettingsChoice::Indent => "",
+        }
+    }
+
+    fn current_static_family(&self, choice: SettingsChoice) -> Option<&'static str> {
+        let current = self.current_family(choice).trim();
+        if current.is_empty() {
+            return Some("");
+        }
+        let catalog = font_catalog()?;
+        Some(
+            catalog
+                .iter()
+                .find(|family| family.name == current)
+                .map_or("", |family| family.name),
+        )
+    }
+
+    fn remember_choice_return(&mut self) {
+        if self.choice_return.is_none() {
+            self.choice_return = Some(ChoiceReturn {
+                focused: self.focused,
+                search_focused: self.search_focused,
+                query_all_selected: self.query_all_selected,
+            });
+        }
+    }
+
+    fn open_choice(&mut self, choice: SettingsChoice) {
+        self.remember_choice_return();
+        self.choice = Some(choice);
+        self.search_focused = false;
+        match choice {
+            SettingsChoice::Indent => {
+                self.focused = SettingsFocus::IndentChoice(self.options.indent);
+            }
+            SettingsChoice::EditorFont | SettingsChoice::UiFont => {
+                let catalog_loaded = font_catalog().is_some();
+                let reconcile_current_when_catalog_ready =
+                    !catalog_loaded && !self.current_family(choice).trim().is_empty();
+                let current = self.current_static_family(choice);
+                self.font_picker = FontPickerState {
+                    query: String::new(),
+                    query_all_selected: false,
+                    selected_name: (!reconcile_current_when_catalog_ready)
+                        .then_some(current)
+                        .flatten(),
+                    preferred_name: current,
+                    scroll_row: 0,
+                    items: filtered_font_choices(choice, ""),
+                    catalog_loaded,
+                    reconcile_current_when_catalog_ready,
+                };
+                self.focused = SettingsFocus::FontChoice(choice);
+                if !reconcile_current_when_catalog_ready {
+                    self.normalize_font_picker_selection();
+                }
+            }
+        }
+    }
+
+    fn close_choice(&mut self) {
+        let choice = self.choice.take();
+        self.font_picker = FontPickerState::default();
+        if let Some(previous) = self.choice_return.take() {
+            self.focused = previous.focused;
+            self.search_focused = previous.search_focused;
+            self.query_all_selected = previous.query_all_selected;
+        } else if let Some(choice) = choice {
+            self.search_focused = false;
+            self.focused = match choice {
+                SettingsChoice::Indent => SettingsFocus::Indent,
+                SettingsChoice::EditorFont => SettingsFocus::EditorFont,
+                SettingsChoice::UiFont => SettingsFocus::UiFont,
+            };
+        }
+    }
+
+    fn picker_visible_rows(&self) -> usize {
+        font_picker_visible_rows(self.last_card.h, self.ui_font_size)
+    }
+
+    fn normalize_font_picker_selection(&mut self) {
+        let Some(choice) = self.active_font_choice() else {
+            return;
+        };
+        let selected_is_visible = self.font_picker.selected_name.is_some_and(|selected| {
+            self.font_picker
+                .items
+                .iter()
+                .any(|item| item.name == selected)
+        });
+        if !selected_is_visible {
+            let preferred = self.font_picker.preferred_name.filter(|preferred| {
+                self.font_picker
+                    .items
+                    .iter()
+                    .any(|item| item.name == *preferred)
+            });
+            let current = self.current_static_family(choice).filter(|current| {
+                self.font_picker
+                    .items
+                    .iter()
+                    .any(|item| item.name == *current)
+            });
+            self.font_picker.selected_name = preferred
+                .or(current)
+                .or_else(|| self.font_picker.items.first().map(|item| item.name));
+        }
+        self.focused = SettingsFocus::FontChoice(choice);
+        self.reveal_font_picker_selection();
+    }
+
+    fn rebuild_font_picker_items(&mut self, query_changed: bool) {
+        let Some(choice) = self.active_font_choice() else {
+            return;
+        };
+        let items = filtered_font_choices(choice, &self.font_picker.query);
+        if query_changed {
+            self.font_picker.selected_name = None;
+            self.font_picker.scroll_row = 0;
+        }
+        self.font_picker.items = items;
+        self.font_picker.catalog_loaded = font_catalog().is_some();
+        self.normalize_font_picker_selection();
+    }
+
+    fn refresh_font_picker_catalog(&mut self) {
+        let Some(choice) = self.active_font_choice() else {
+            return;
+        };
+        let catalog_loaded = font_catalog().is_some();
+        if catalog_loaded == self.font_picker.catalog_loaded {
+            return;
+        }
+        self.font_picker.items = filtered_font_choices(choice, &self.font_picker.query);
+        self.font_picker.catalog_loaded = catalog_loaded;
+        if catalog_loaded
+            && self.font_picker.reconcile_current_when_catalog_ready
+            && self.font_picker.query.is_empty()
+        {
+            self.font_picker.reconcile_current_when_catalog_ready = false;
+            let current = self.current_static_family(choice);
+            self.font_picker.selected_name = current;
+            self.font_picker.preferred_name = current;
+        } else if catalog_loaded {
+            self.font_picker.reconcile_current_when_catalog_ready = false;
+        }
+        self.normalize_font_picker_selection();
+    }
+
+    fn reveal_font_picker_selection(&mut self) {
+        let visible = self.picker_visible_rows();
+        let maximum = self.font_picker.items.len().saturating_sub(visible);
+        let Some(selected_name) = self.font_picker.selected_name else {
+            self.font_picker.scroll_row = self.font_picker.scroll_row.min(maximum);
+            return;
+        };
+        let Some(selected) = self
+            .font_picker
+            .items
+            .iter()
+            .position(|item| item.name == selected_name)
+        else {
+            self.font_picker.scroll_row = self.font_picker.scroll_row.min(maximum);
+            return;
+        };
+        if selected < self.font_picker.scroll_row {
+            self.font_picker.scroll_row = selected;
+        } else if selected >= self.font_picker.scroll_row.saturating_add(visible) {
+            self.font_picker.scroll_row = selected.saturating_add(1).saturating_sub(visible);
+        }
+        self.font_picker.scroll_row = self.font_picker.scroll_row.min(maximum);
+    }
+
+    fn scroll_font_picker(&mut self, delta_y: f32) -> bool {
+        if self.active_font_choice().is_none() {
+            return false;
+        }
+        let maximum = self
+            .font_picker
+            .items
+            .len()
+            .saturating_sub(self.picker_visible_rows());
+        if maximum == 0 || delta_y.abs() <= f32::EPSILON {
+            return false;
+        }
+        let row = settings_grow(self.ui_font_size, 30.0).max(1.0);
+        let amount = ((delta_y.abs() / row).ceil() as usize).max(1);
+        let next = if delta_y > 0.0 {
+            self.font_picker.scroll_row.saturating_sub(amount)
+        } else {
+            self.font_picker
+                .scroll_row
+                .saturating_add(amount)
+                .min(maximum)
+        };
+        if next == self.font_picker.scroll_row {
+            return false;
+        }
+        self.font_picker.scroll_row = next;
+        true
+    }
+
+    fn focusable(&self) -> Vec<SettingsFocus> {
+        let mut values = vec![
+            SettingsFocus::Search,
+            SettingsFocus::Page(SettingsPage::Appearance),
+            SettingsFocus::Page(SettingsPage::Editor),
+            SettingsFocus::Page(SettingsPage::Shortcuts),
+        ];
+        let searching = !self.query.trim().is_empty();
+        let visible = |kind: SettingKind| {
+            if searching {
+                setting_matches_query(kind, &self.query)
+            } else {
+                kind.page() == self.selected
+            }
+        };
+        if visible(SettingKind::Theme) {
+            values.extend([
+                SettingsFocus::Theme(PublicThemeMode::Light),
+                SettingsFocus::Theme(PublicThemeMode::Dark),
+            ]);
+        }
+        if visible(SettingKind::Sidebar) {
+            values.push(SettingsFocus::Sidebar);
+        }
+        if visible(SettingKind::UiFont) {
+            values.push(SettingsFocus::UiFont);
+        }
+        if visible(SettingKind::UiFontSize) {
+            values.extend([
+                SettingsFocus::UiFontSizeDecrease,
+                SettingsFocus::UiFontSizeIncrease,
+            ]);
+        }
+        if visible(SettingKind::EditorFont) {
+            values.push(SettingsFocus::EditorFont);
+        }
+        if visible(SettingKind::EditorFontSize) {
+            values.extend([
+                SettingsFocus::EditorFontSizeDecrease,
+                SettingsFocus::EditorFontSizeIncrease,
+            ]);
+        }
+        if visible(SettingKind::Indent) {
+            values.push(SettingsFocus::Indent);
+        }
+        if visible(SettingKind::LineNumbers) {
+            values.push(SettingsFocus::LineNumbers);
+        }
+        values.push(SettingsFocus::Close);
+        values
+    }
+
+    fn action_for_focus(&self) -> Option<HitTarget> {
+        let editor_size = self.options.clamped_font_size();
+        let ui_size = self.ui_font_size.clamp(10, 24);
+        Some(match self.focused {
+            SettingsFocus::Search => HitTarget::FocusSettingsSearch,
+            SettingsFocus::Page(page) => HitTarget::SelectSettingsPage(page),
+            SettingsFocus::Theme(theme) => HitTarget::SetTheme(theme),
+            SettingsFocus::Sidebar => HitTarget::ToggleSidebar,
+            SettingsFocus::UiFont => HitTarget::ToggleSettingsChoice(SettingsChoice::UiFont),
+            SettingsFocus::UiFontSizeDecrease if ui_size > 10 => {
+                HitTarget::SetUiFontSize(ui_size - 1)
+            }
+            SettingsFocus::UiFontSizeIncrease if ui_size < 24 => {
+                HitTarget::SetUiFontSize(ui_size + 1)
+            }
+            SettingsFocus::UiFontSizeDecrease | SettingsFocus::UiFontSizeIncrease => return None,
+            SettingsFocus::EditorFont => {
+                HitTarget::ToggleSettingsChoice(SettingsChoice::EditorFont)
+            }
+            SettingsFocus::EditorFontSizeDecrease if editor_size > 10 => {
+                HitTarget::SetEditorFontSize(editor_size - 1)
+            }
+            SettingsFocus::EditorFontSizeIncrease if editor_size < 32 => {
+                HitTarget::SetEditorFontSize(editor_size + 1)
+            }
+            SettingsFocus::EditorFontSizeDecrease | SettingsFocus::EditorFontSizeIncrease => {
+                return None
+            }
+            SettingsFocus::FontChoice(SettingsChoice::EditorFont) => {
+                let family = self.font_picker.selected_name?;
+                if !self
+                    .font_picker
+                    .items
+                    .iter()
+                    .any(|item| item.name == family)
+                {
+                    return None;
+                }
+                HitTarget::SetEditorFontFamily(family)
+            }
+            SettingsFocus::FontChoice(SettingsChoice::UiFont) => {
+                let family = self.font_picker.selected_name?;
+                if !self
+                    .font_picker
+                    .items
+                    .iter()
+                    .any(|item| item.name == family)
+                {
+                    return None;
+                }
+                HitTarget::SetUiFontFamily(family)
+            }
+            SettingsFocus::FontChoice(SettingsChoice::Indent) => return None,
+            SettingsFocus::Indent => HitTarget::ToggleSettingsChoice(SettingsChoice::Indent),
+            SettingsFocus::IndentChoice(value) => HitTarget::SetIndent(value),
+            SettingsFocus::LineNumbers => {
+                HitTarget::SetLineNumbers(!self.options.show_line_numbers)
+            }
+            SettingsFocus::Close => HitTarget::CloseSettings,
+        })
+    }
+
+    fn focus_for_action(&mut self, action: HitTarget) {
+        self.focused = match action {
+            HitTarget::FocusSettingsSearch | HitTarget::ClearSettingsSearch
+                if self.active_font_choice().is_some() =>
+            {
+                SettingsFocus::FontChoice(
+                    self.active_font_choice().unwrap_or(SettingsChoice::UiFont),
+                )
+            }
+            HitTarget::FocusSettingsSearch | HitTarget::ClearSettingsSearch => {
+                SettingsFocus::Search
+            }
+            HitTarget::SelectSettingsPage(page) => SettingsFocus::Page(page),
+            HitTarget::SetTheme(theme) => SettingsFocus::Theme(theme),
+            HitTarget::ToggleSidebar => SettingsFocus::Sidebar,
+            HitTarget::ToggleSettingsChoice(SettingsChoice::UiFont) => SettingsFocus::UiFont,
+            HitTarget::SetUiFontSize(value) if value < self.ui_font_size.clamp(10, 24) => {
+                SettingsFocus::UiFontSizeDecrease
+            }
+            HitTarget::SetUiFontSize(_) => SettingsFocus::UiFontSizeIncrease,
+            HitTarget::ToggleSettingsChoice(SettingsChoice::EditorFont) => {
+                SettingsFocus::EditorFont
+            }
+            HitTarget::SetEditorFontSize(value) if value < self.options.clamped_font_size() => {
+                SettingsFocus::EditorFontSizeDecrease
+            }
+            HitTarget::SetEditorFontSize(_) => SettingsFocus::EditorFontSizeIncrease,
+            HitTarget::SetEditorFontFamily(family) => {
+                self.font_picker.selected_name = Some(family);
+                self.font_picker.preferred_name = Some(family);
+                SettingsFocus::FontChoice(SettingsChoice::EditorFont)
+            }
+            HitTarget::SetUiFontFamily(family) => {
+                self.font_picker.selected_name = Some(family);
+                self.font_picker.preferred_name = Some(family);
+                SettingsFocus::FontChoice(SettingsChoice::UiFont)
+            }
+            HitTarget::ToggleSettingsChoice(SettingsChoice::Indent) => SettingsFocus::Indent,
+            HitTarget::SetIndent(value) => SettingsFocus::IndentChoice(value),
+            HitTarget::SetLineNumbers(_) => SettingsFocus::LineNumbers,
+            HitTarget::CloseSettings => SettingsFocus::Close,
+            _ => return,
+        };
+    }
+
+    fn focused_setting(&self) -> Option<SettingKind> {
+        match self.focused {
+            SettingsFocus::Theme(_) => Some(SettingKind::Theme),
+            SettingsFocus::Sidebar => Some(SettingKind::Sidebar),
+            SettingsFocus::UiFont => Some(SettingKind::UiFont),
+            SettingsFocus::UiFontSizeDecrease | SettingsFocus::UiFontSizeIncrease => {
+                Some(SettingKind::UiFontSize)
+            }
+            SettingsFocus::EditorFont => Some(SettingKind::EditorFont),
+            SettingsFocus::EditorFontSizeDecrease | SettingsFocus::EditorFontSizeIncrease => {
+                Some(SettingKind::EditorFontSize)
+            }
+            SettingsFocus::FontChoice(SettingsChoice::EditorFont) => Some(SettingKind::EditorFont),
+            SettingsFocus::FontChoice(SettingsChoice::UiFont) => Some(SettingKind::UiFont),
+            SettingsFocus::FontChoice(SettingsChoice::Indent) => Some(SettingKind::Indent),
+            SettingsFocus::Indent | SettingsFocus::IndentChoice(_) => Some(SettingKind::Indent),
+            SettingsFocus::LineNumbers => Some(SettingKind::LineNumbers),
+            SettingsFocus::Search | SettingsFocus::Page(_) | SettingsFocus::Close => None,
+        }
+    }
+
+    /// Content-space top of a static setting row. These values mirror the
+    /// Winc settings constants used by the painter: 7 top pixels, 26 title,
+    /// 54 described row, and 16 between searched page groups.
+    fn focused_row_content_top(&self) -> Option<f32> {
+        let target = self.focused_setting()?;
+        let searching = !self.query.trim().is_empty();
+        let pages = [
+            (
+                SettingsPage::Appearance,
+                [
+                    SettingKind::Theme,
+                    SettingKind::Sidebar,
+                    SettingKind::UiFont,
+                    SettingKind::UiFontSize,
+                ],
+            ),
+            (
+                SettingsPage::Editor,
+                [
+                    SettingKind::EditorFont,
+                    SettingKind::EditorFontSize,
+                    SettingKind::Indent,
+                    SettingKind::LineNumbers,
+                ],
+            ),
+        ];
+        let metrics = self.metrics();
+        let mut y = metrics.scale(7.0);
+        for (page, values) in pages {
+            if !searching && page != self.selected {
+                continue;
+            }
+            let visible = values
+                .into_iter()
+                .filter(|setting| !searching || setting_matches_query(*setting, &self.query))
+                .collect::<Vec<_>>();
+            if visible.is_empty() {
+                continue;
+            }
+            y += settings_grow(self.ui_font_size, 26.0);
+            if let Some(index) = visible.iter().position(|setting| *setting == target) {
+                return Some(y + index as f32 * settings_grow(self.ui_font_size, 54.0));
+            }
+            y += visible.len() as f32 * settings_grow(self.ui_font_size, 54.0);
+            if searching {
+                y += metrics.scale(16.0);
+            }
+        }
+        None
+    }
+
+    fn reveal_keyboard_focus(&mut self) -> bool {
+        let Some(content_top) = self.focused_row_content_top() else {
+            return false;
+        };
+        if self.last_body.h <= 0.0 {
+            return false;
+        }
+        let row_top = self.last_body.y + content_top - self.scroll_y;
+        let metrics = self.metrics();
+        let row_bottom = row_top + settings_grow(self.ui_font_size, 54.0);
+        let top = self.last_body.y + metrics.scale(4.0);
+        let bottom = self.last_body.bottom() - metrics.scale(4.0);
+        let mut next = self.scroll_y;
+        if row_top < top {
+            next -= top - row_top;
+        } else if row_bottom > bottom {
+            next += row_bottom - bottom;
+        }
+        let next = next.clamp(0.0, self.max_scroll_y);
+        if (next - self.scroll_y).abs() <= f32::EPSILON {
+            return false;
+        }
+        self.scroll_y = next;
+        true
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OpenMenu {
-    Settings,
     Language,
     LineEnding,
     Indent,
@@ -86,6 +814,7 @@ pub struct ShellState {
     last_tree: Rect,
     caret_rect: Option<Rect>,
     reveal_caret: bool,
+    pub(crate) settings: SettingsState,
 }
 
 impl ShellState {
@@ -116,12 +845,19 @@ impl ShellState {
             last_tree: Rect::default(),
             caret_rect: None,
             reveal_caret: false,
+            settings: SettingsState::default(),
         }
     }
 
     /// Compute the current logical layout.
     pub fn layout(&self, width: f32, height: f32) -> Layout {
-        Layout::new(width, height, self.sidebar_visible, self.sidebar_width)
+        Layout::with_ui_font_size(
+            width,
+            height,
+            self.sidebar_visible,
+            self.sidebar_width,
+            self.settings.ui_font_size,
+        )
     }
 
     /// Update the pointer and return whether hover state changed.
@@ -129,6 +865,11 @@ impl ShellState {
         let next = Some((x, y));
         let pointer_changed = self.pointer != next;
         self.pointer = next;
+
+        if self.settings.open {
+            let drag_changed = self.tab_drag.take().is_some();
+            return pointer_changed || drag_changed;
+        }
 
         let target = self
             .closest_tab(x)
@@ -166,6 +907,29 @@ impl ShellState {
     /// beginning, so this method subtracts the delta. Returns whether the
     /// retained scroll position changed.
     pub fn wheel(&mut self, delta_y: f32) -> bool {
+        if self.settings.open {
+            if self.settings.active_font_choice().is_some() {
+                let over_card = self
+                    .pointer
+                    .is_some_and(|(x, y)| self.settings.last_card.contains(x, y));
+                return over_card && self.settings.scroll_font_picker(delta_y);
+            }
+            if self.settings.choice.is_some() {
+                return false;
+            }
+            let over_body = self
+                .pointer
+                .is_some_and(|(x, y)| self.settings.last_body.contains(x, y));
+            if !over_body {
+                return false;
+            }
+            let next = (self.settings.scroll_y - delta_y).clamp(0.0, self.settings.max_scroll_y);
+            if (next - self.settings.scroll_y).abs() <= f32::EPSILON {
+                return false;
+            }
+            self.settings.scroll_y = next;
+            return true;
+        }
         let sidebar = self
             .pointer
             .is_some_and(|(x, y)| self.last_tree.contains(x, y));
@@ -192,12 +956,71 @@ impl ShellState {
             .rev()
             .find(|(_, (rect, _))| rect.contains(x, y));
         let action = hit.map(|(_, (_, target))| *target);
-        let settings_selection = self.open_menu == Some(OpenMenu::Settings)
-            && hit.is_some_and(|(index, (_, target))| {
-                index >= self.overlay_hit_start && is_settings_selection(*target)
-            });
+
+        if self.settings.open {
+            self.tab_drag = None;
+            if self.settings.last_card.w <= 0.0 || self.settings.last_card.h <= 0.0 {
+                return None;
+            }
+            if let Some(choice) = self.settings.choice {
+                let stays_in_choice = matches!(
+                    action,
+                    Some(HitTarget::ToggleSettingsChoice(candidate)) if candidate == choice
+                ) || matches!(
+                    action,
+                    Some(
+                        HitTarget::SetIndent(_)
+                            | HitTarget::SetEditorFontFamily(_)
+                            | HitTarget::SetUiFontFamily(_)
+                            | HitTarget::FocusSettingsSearch
+                            | HitTarget::ClearSettingsSearch
+                    )
+                );
+                if !stays_in_choice {
+                    return Some(HitTarget::ToggleSettingsChoice(choice));
+                }
+            }
+            if let Some(action) = action {
+                if matches!(action, HitTarget::ToggleSettingsChoice(_))
+                    && self.settings.choice.is_none()
+                {
+                    self.settings.remember_choice_return();
+                }
+                self.settings.keyboard = false;
+                self.settings.focus_for_action(action);
+                if matches!(action, HitTarget::SetIndent(_)) {
+                    self.settings.choice = None;
+                    self.settings.choice_return = None;
+                    self.settings.focused = SettingsFocus::Indent;
+                }
+                if matches!(
+                    action,
+                    HitTarget::SetEditorFontFamily(_) | HitTarget::SetUiFontFamily(_)
+                ) {
+                    self.settings.close_choice();
+                    self.clear_preedit();
+                    return Some(action);
+                }
+                if !matches!(
+                    action,
+                    HitTarget::FocusSettingsSearch
+                        | HitTarget::ClearSettingsSearch
+                        | HitTarget::ToggleSettingsChoice(_)
+                ) {
+                    self.settings.search_focused = false;
+                    self.settings.query_all_selected = false;
+                    self.clear_preedit();
+                } else if self.settings.active_font_choice().is_none()
+                    && !matches!(action, HitTarget::ToggleSettingsChoice(_))
+                {
+                    self.settings.search_focused = true;
+                }
+                return Some(action);
+            }
+            return (!self.settings.last_card.contains(x, y)).then_some(HitTarget::CloseSettings);
+        }
+
         let action_stays_in_open_menu = match self.open_menu {
-            Some(OpenMenu::Settings) => settings_selection || action.is_some_and(is_menu_toggle),
             Some(_) => action.is_some_and(is_overlay_action),
             None => true,
         };
@@ -230,7 +1053,7 @@ impl ShellState {
             self.search_focused = false;
             self.search_all_selected = false;
         }
-        if settings_selection || action.is_some_and(is_menu_selection) {
+        if action.is_some_and(is_menu_selection) {
             self.open_menu = None;
         }
         action
@@ -239,6 +1062,10 @@ impl ShellState {
     /// Finish a possible tab drag and return a stable workspace-index action.
     pub fn pointer_up(&mut self, x: f32, y: f32) -> Option<HitTarget> {
         let _ = self.pointer_moved(x, y);
+        if self.settings.open {
+            self.tab_drag = None;
+            return None;
+        }
         let drag = self.tab_drag.take()?;
         (drag.started && drag.from != drag.target).then_some(HitTarget::ReorderDocument {
             from: drag.from,
@@ -261,8 +1088,67 @@ impl ShellState {
                 true
             }
             HitTarget::ToggleSettingsMenu => {
-                self.toggle_menu(OpenMenu::Settings);
+                if self.settings.open {
+                    self.close_settings();
+                } else {
+                    self.open_settings();
+                }
                 true
+            }
+            HitTarget::CloseSettings => {
+                self.close_settings();
+                true
+            }
+            HitTarget::SelectSettingsPage(page) => {
+                if self.settings.open {
+                    self.settings.close_choice();
+                    self.settings.selected = page;
+                    self.settings.query.clear();
+                    self.settings.query_all_selected = false;
+                    self.settings.focused = SettingsFocus::Page(page);
+                    self.settings.search_focused = false;
+                    self.settings.scroll_y = 0.0;
+                    self.clear_preedit();
+                }
+                true
+            }
+            HitTarget::FocusSettingsSearch => {
+                if self.settings.open {
+                    if let Some(choice) = self.settings.active_font_choice() {
+                        self.settings.focused = SettingsFocus::FontChoice(choice);
+                        self.settings.font_picker.query_all_selected = false;
+                    } else {
+                        self.settings.search_focused = true;
+                        self.settings.focused = SettingsFocus::Search;
+                        self.settings.query_all_selected = false;
+                        self.settings.close_choice();
+                    }
+                    self.clear_preedit();
+                }
+                true
+            }
+            HitTarget::ClearSettingsSearch => {
+                self.settings_clear_search();
+                true
+            }
+            HitTarget::ToggleSettingsChoice(choice) => {
+                if self.settings.open {
+                    if self.settings.choice == Some(choice) {
+                        self.settings.close_choice();
+                    } else {
+                        if self.settings.choice.is_some() {
+                            self.settings.close_choice();
+                        }
+                        self.settings.open_choice(choice);
+                    }
+                    self.clear_preedit();
+                }
+                true
+            }
+            HitTarget::SetEditorFontFamily(_) | HitTarget::SetUiFontFamily(_) => {
+                self.settings.close_choice();
+                self.clear_preedit();
+                false
             }
             HitTarget::ShowNotes => {
                 self.sidebar_view = SidebarView::Notes;
@@ -298,6 +1184,255 @@ impl ShellState {
             }
             _ => false,
         }
+    }
+
+    /// Whether the modal settings panel is currently open.
+    pub fn settings_is_open(&self) -> bool {
+        self.settings.open
+    }
+
+    /// Whether keyboard and IME text currently belong to settings search.
+    pub fn settings_search_focused(&self) -> bool {
+        self.settings.open
+            && (self.settings.search_focused || self.settings.active_font_choice().is_some())
+    }
+
+    /// Current active settings query (global search or an open font picker).
+    pub fn settings_query(&self) -> &str {
+        if self.settings.active_font_choice().is_some() {
+            &self.settings.font_picker.query
+        } else {
+            &self.settings.query
+        }
+    }
+
+    /// Insert committed Unicode text into the active settings query.
+    pub fn settings_insert(&mut self, text: &str) -> bool {
+        if !self.settings_search_focused() || text.is_empty() {
+            return false;
+        }
+        let text = text.replace(['\n', '\r'], " ");
+        if self.settings.active_font_choice().is_some() {
+            self.settings
+                .font_picker
+                .reconcile_current_when_catalog_ready = false;
+            if self.settings.font_picker.query_all_selected {
+                self.settings.font_picker.query.clear();
+            }
+            self.settings.font_picker.query.push_str(&text);
+            self.settings.font_picker.query_all_selected = false;
+            self.settings.rebuild_font_picker_items(true);
+        } else {
+            if self.settings.query_all_selected {
+                self.settings.query.clear();
+            }
+            self.settings.query.push_str(&text);
+            self.settings.query_all_selected = false;
+            self.settings.scroll_y = 0.0;
+        }
+        self.clear_preedit();
+        true
+    }
+
+    /// Remove the last Unicode scalar, or the selected active settings query.
+    pub fn settings_backspace(&mut self) -> bool {
+        if !self.settings_search_focused() {
+            return false;
+        }
+        let picker = self.settings.active_font_choice().is_some();
+        if picker {
+            self.settings
+                .font_picker
+                .reconcile_current_when_catalog_ready = false;
+        }
+        let changed = if picker {
+            if self.settings.font_picker.query_all_selected
+                && !self.settings.font_picker.query.is_empty()
+            {
+                self.settings.font_picker.query.clear();
+                true
+            } else {
+                self.settings.font_picker.query.pop().is_some()
+            }
+        } else if self.settings.query_all_selected && !self.settings.query.is_empty() {
+            self.settings.query.clear();
+            true
+        } else {
+            self.settings.query.pop().is_some()
+        };
+        if picker {
+            self.settings.font_picker.query_all_selected = false;
+        } else {
+            self.settings.query_all_selected = false;
+        }
+        if changed {
+            if picker {
+                self.settings.rebuild_font_picker_items(true);
+            } else {
+                self.settings.scroll_y = 0.0;
+            }
+            self.clear_preedit();
+        }
+        changed
+    }
+
+    /// Select the complete settings query for the next replacement edit.
+    pub fn settings_select_all(&mut self) -> bool {
+        if !self.settings_search_focused() || self.settings_query().is_empty() {
+            return false;
+        }
+        if self.settings.active_font_choice().is_some() {
+            let changed = !self.settings.font_picker.query_all_selected;
+            self.settings.font_picker.query_all_selected = true;
+            changed
+        } else {
+            let changed = !self.settings.query_all_selected;
+            self.settings.query_all_selected = true;
+            changed
+        }
+    }
+
+    /// Clear the active settings query without affecting any other query.
+    pub fn settings_clear_search(&mut self) -> bool {
+        if !self.settings.open {
+            return false;
+        }
+        let picker = self.settings.active_font_choice().is_some();
+        let changed = if picker {
+            self.settings
+                .font_picker
+                .reconcile_current_when_catalog_ready = false;
+            let changed = !self.settings.font_picker.query.is_empty()
+                || self.settings.font_picker.query_all_selected
+                || self.preedit.is_some();
+            self.settings.font_picker.query.clear();
+            self.settings.font_picker.query_all_selected = false;
+            self.settings.rebuild_font_picker_items(true);
+            changed
+        } else {
+            let changed = !self.settings.query.is_empty()
+                || self.settings.query_all_selected
+                || self.preedit.is_some();
+            self.settings.query.clear();
+            self.settings.query_all_selected = false;
+            self.settings.scroll_y = 0.0;
+            changed
+        };
+        self.clear_preedit();
+        changed
+    }
+
+    /// Move keyboard focus through visible settings controls.
+    pub fn settings_focus_next(&mut self, reverse: bool) -> bool {
+        if !self.settings.open {
+            return false;
+        }
+        if self.settings.choice.is_some() {
+            return self.settings_choice_move(reverse);
+        }
+        let values = self.settings.focusable();
+        let current = values
+            .iter()
+            .position(|focus| *focus == self.settings.focused)
+            .unwrap_or(0);
+        let next = if reverse {
+            current.checked_sub(1).unwrap_or(values.len() - 1)
+        } else {
+            (current + 1) % values.len()
+        };
+        let focus = values[next];
+        let changed = self.settings.focused != focus
+            || self.settings.search_focused != (focus == SettingsFocus::Search);
+        self.settings.focused = focus;
+        self.settings.keyboard = true;
+        self.settings.search_focused = focus == SettingsFocus::Search;
+        self.settings.query_all_selected = false;
+        self.settings.choice = None;
+        self.clear_preedit();
+        self.settings.reveal_keyboard_focus();
+        changed
+    }
+
+    /// Move keyboard focus through the currently open settings choice list.
+    pub fn settings_choice_move(&mut self, reverse: bool) -> bool {
+        if !self.settings.open || self.settings.choice.is_none() {
+            return false;
+        }
+        if let Some(choice) = self.settings.active_font_choice() {
+            self.settings
+                .font_picker
+                .reconcile_current_when_catalog_ready = false;
+            if self.settings.font_picker.items.is_empty() {
+                return false;
+            }
+            let current = self
+                .settings
+                .font_picker
+                .items
+                .iter()
+                .position(|item| Some(item.name) == self.settings.font_picker.selected_name);
+            let length = self.settings.font_picker.items.len();
+            let next = if reverse {
+                current
+                    .and_then(|index| index.checked_sub(1))
+                    .unwrap_or(length - 1)
+            } else {
+                current.map_or(0, |index| (index + 1) % length)
+            };
+            let selected = self.settings.font_picker.items[next].name;
+            self.settings.font_picker.selected_name = Some(selected);
+            self.settings.font_picker.preferred_name = Some(selected);
+            self.settings.focused = SettingsFocus::FontChoice(choice);
+            self.settings.keyboard = true;
+            self.settings.reveal_font_picker_selection();
+            self.clear_preedit();
+            return true;
+        }
+        if self.settings.choice != Some(SettingsChoice::Indent) {
+            return false;
+        }
+        let choices = [
+            IndentStyle::Tabs,
+            IndentStyle::Spaces(2),
+            IndentStyle::Spaces(4),
+            IndentStyle::Spaces(8),
+        ];
+        let current_value = match self.settings.focused {
+            SettingsFocus::IndentChoice(value) => value,
+            _ => self.settings.options.indent,
+        };
+        let current = choices
+            .iter()
+            .position(|value| *value == current_value)
+            .unwrap_or(0);
+        let next = if reverse {
+            current.checked_sub(1).unwrap_or(choices.len() - 1)
+        } else {
+            (current + 1) % choices.len()
+        };
+        self.settings.focused = SettingsFocus::IndentChoice(choices[next]);
+        self.settings.keyboard = true;
+        self.settings.search_focused = false;
+        self.clear_preedit();
+        true
+    }
+
+    /// Return the semantic action activated by Enter or Space on keyboard focus.
+    pub fn settings_activate_focused(&mut self) -> Option<HitTarget> {
+        if self.settings.active_font_choice().is_some() {
+            self.settings.normalize_font_picker_selection();
+        }
+        let action = self
+            .settings
+            .open
+            .then(|| self.settings.action_for_focus())
+            .flatten();
+        if matches!(action, Some(HitTarget::SetIndent(_))) {
+            self.settings.choice = None;
+            self.settings.choice_return = None;
+            self.settings.focused = SettingsFocus::Indent;
+        }
+        action
     }
 
     /// Insert committed Unicode text into the search query.
@@ -363,9 +1498,25 @@ impl ShellState {
         self.search_all_selected
     }
 
-    /// Dismiss the active popup, or release search focus when no popup is open.
+    /// Dismiss IME composition, a popup, settings, or sidebar search focus.
+    ///
+    /// The ordering lets Escape cancel composition first and a settings choice
+    /// popover second without accidentally closing the complete modal.
     pub fn dismiss_overlays(&mut self) -> bool {
+        if self.preedit.is_some() {
+            self.clear_preedit();
+            return true;
+        }
         if self.open_menu.take().is_some() {
+            return true;
+        }
+        if self.settings.choice.is_some() {
+            self.settings.close_choice();
+            self.clear_preedit();
+            return true;
+        }
+        if self.settings.open {
+            self.close_settings();
             return true;
         }
         if self.search_focused {
@@ -377,7 +1528,65 @@ impl ShellState {
         false
     }
 
+    fn open_settings(&mut self) {
+        self.settings.before = FocusSnapshot {
+            editor: self.editor_focused,
+            search: self.search_focused,
+        };
+        self.settings.open = true;
+        self.settings.selected = SettingsPage::Appearance;
+        self.settings.query.clear();
+        self.settings.query_all_selected = false;
+        self.settings.search_focused = false;
+        self.settings.focused = SettingsFocus::Page(SettingsPage::Appearance);
+        self.settings.keyboard = false;
+        self.settings.scroll_y = 0.0;
+        self.settings.max_scroll_y = 0.0;
+        self.settings.choice = None;
+        self.settings.choice_return = None;
+        self.settings.font_picker = FontPickerState::default();
+        self.open_menu = None;
+        self.tab_drag = None;
+        self.hits.clear();
+        self.tab_slots.clear();
+        self.settings.last_card = Rect::default();
+        self.settings.last_body = Rect::default();
+        self.editor_focused = false;
+        self.search_focused = false;
+        self.search_all_selected = false;
+        self.clear_preedit();
+    }
+
+    fn close_settings(&mut self) {
+        if !self.settings.open {
+            return;
+        }
+        let before = self.settings.before;
+        self.settings.open = false;
+        self.settings.query.clear();
+        self.settings.query_all_selected = false;
+        self.settings.search_focused = false;
+        self.settings.scroll_y = 0.0;
+        self.settings.max_scroll_y = 0.0;
+        self.settings.choice = None;
+        self.settings.choice_return = None;
+        self.settings.font_picker = FontPickerState::default();
+        self.hits.clear();
+        self.tab_slots.clear();
+        self.settings.last_card = Rect::default();
+        self.settings.last_body = Rect::default();
+        self.editor_focused = before.editor;
+        self.search_focused = before.search;
+        if before.editor {
+            self.reveal_caret = true;
+        }
+        self.clear_preedit();
+    }
+
     fn toggle_menu(&mut self, menu: OpenMenu) {
+        if self.settings.open {
+            return;
+        }
         self.open_menu = (self.open_menu != Some(menu)).then_some(menu);
         self.search_focused = false;
         self.search_all_selected = false;
@@ -471,6 +1680,39 @@ impl ShellState {
         model: &dyn UiModel,
         save_status: &str,
     ) -> bool {
+        let typography = model.typography();
+        let ui_font_size = typography.clamped_ui_font_size();
+        let previous_font_revision = renderer.font_revision();
+        let _ = renderer.sync_typography(typography);
+        let fonts_changed = renderer.font_revision() != previous_font_revision;
+        let ui_size_changed = self.settings.ui_font_size != ui_font_size;
+        if self.settings.editor_font_family != typography.editor_font_family {
+            self.settings.editor_font_family.clear();
+            self.settings
+                .editor_font_family
+                .push_str(typography.editor_font_family);
+        }
+        if self.settings.ui_font_family != typography.ui_font_family {
+            self.settings.ui_font_family.clear();
+            self.settings
+                .ui_font_family
+                .push_str(typography.ui_font_family);
+        }
+        self.settings.ui_font_size = ui_font_size;
+        if ui_size_changed {
+            self.settings.reveal_font_picker_selection();
+        }
+        self.settings.refresh_font_picker_catalog();
+        let options = model.options();
+        let editor_size_changed =
+            self.settings.options.clamped_font_size() != options.clamped_font_size();
+        self.settings.options = options;
+        if fonts_changed || ui_size_changed || editor_size_changed {
+            self.hits.clear();
+            self.tab_slots.clear();
+            self.caret_rect = None;
+            self.request_reveal_caret();
+        }
         if std::mem::take(&mut self.reveal_caret) {
             self.ensure_caret_visible(renderer, model);
         }
@@ -481,18 +1723,33 @@ impl ShellState {
         let drawn = renderer.draw(|frame| {
             result = Some(draw_shell(frame, &layout, model, self, save_status));
         });
+        let mut stale_settings_hits = false;
         if let Some(result) = result {
             self.hits = result.hits;
             self.tab_slots = result.tab_slots;
             self.max_scroll_y = result.max_scroll_y;
             self.max_sidebar_scroll_y = result.max_sidebar_scroll_y;
+            self.settings.max_scroll_y = result.max_settings_scroll_y;
+            self.settings.last_card = result.settings_card;
+            self.settings.last_body = result.settings_body;
             self.caret_rect = result.caret_rect;
             self.overlay_hit_start = result.overlay_hit_start;
             self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y);
             self.sidebar_scroll_y = self.sidebar_scroll_y.clamp(0.0, self.max_sidebar_scroll_y);
+            self.settings.scroll_y = self
+                .settings
+                .scroll_y
+                .clamp(0.0, self.settings.max_scroll_y);
+            if ui_size_changed && self.settings.open && self.settings.reveal_keyboard_focus() {
+                // The frame was painted with the old scroll offset. Discard its
+                // hit map and request one more frame with the newly revealed row.
+                self.hits.clear();
+                self.caret_rect = None;
+                stale_settings_hits = true;
+            }
             self.last_tree = layout.tree;
         }
-        drawn
+        drawn && !stale_settings_hits
     }
 
     /// Hit regions from the last successfully painted frame.
@@ -525,20 +1782,6 @@ fn is_overlay_action(action: HitTarget) -> bool {
             | HitTarget::SetLineEnding(_)
             | HitTarget::SetIndent(_)
     )
-}
-
-fn is_menu_toggle(action: HitTarget) -> bool {
-    matches!(
-        action,
-        HitTarget::ToggleSettingsMenu
-            | HitTarget::ToggleLanguageMenu
-            | HitTarget::ToggleLineEndingMenu
-            | HitTarget::ToggleIndentMenu
-    )
-}
-
-fn is_settings_selection(action: HitTarget) -> bool {
-    matches!(action, HitTarget::ToggleSidebar | HitTarget::ToggleTheme)
 }
 
 fn is_menu_selection(action: HitTarget) -> bool {
@@ -574,6 +1817,14 @@ impl Default for ShellState {
 mod tests {
     use super::*;
     use crate::test_support::{MockModel, MockText};
+    use crate::ShortcutView;
+
+    const TEST_SHORTCUT: ShortcutView<'static> = ShortcutView {
+        category: "Editor",
+        label: "Example command",
+        keys: "⌘E",
+    };
+    static MANY_SHORTCUTS: [ShortcutView<'static>; 20] = [TEST_SHORTCUT; 20];
 
     #[test]
     fn constructor_sets_interactive_defaults() {
@@ -626,13 +1877,13 @@ mod tests {
     }
 
     #[test]
-    fn popup_menus_are_mutually_exclusive_and_escape_dismisses_them() {
+    fn popup_menus_and_modal_settings_dismiss_in_order() {
         let mut state = ShellState::default();
         assert!(state.apply_local(HitTarget::ToggleSettingsMenu));
-        assert_eq!(state.open_menu, Some(OpenMenu::Settings));
-        assert!(state.apply_local(HitTarget::ToggleSettingsMenu));
+        assert!(state.settings_is_open());
         assert_eq!(state.open_menu, None);
         assert!(state.apply_local(HitTarget::ToggleSettingsMenu));
+        assert!(!state.settings_is_open());
         assert!(state.apply_local(HitTarget::ToggleLanguageMenu));
         assert_eq!(state.open_menu, Some(OpenMenu::Language));
         assert!(state.apply_local(HitTarget::ToggleIndentMenu));
@@ -643,7 +1894,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_rows_win_over_content_but_base_controls_only_dismiss() {
+    fn modal_settings_replace_background_hits_and_keep_choices_open() {
         let model = MockModel::mixed();
         let mut state = ShellState::default();
         let mut renderer = UiRenderer::offscreen(800.0, 500.0, 1.0, state.theme)
@@ -651,59 +1902,296 @@ mod tests {
 
         assert!(state.apply_local(HitTarget::ToggleSettingsMenu));
         assert!(state.draw(&mut renderer, &model, "Saved"));
-        let new_document = state
-            .hit_regions()
-            .iter()
-            .find(|(_, action)| *action == HitTarget::NewDocument)
-            .map(|(rect, _)| *rect)
-            .expect("top bar must expose a new-document button");
-        assert_eq!(
-            state.pointer_down(
-                new_document.x + new_document.w / 2.0,
-                new_document.y + new_document.h / 2.0,
-            ),
-            None
-        );
-        assert_eq!(state.open_menu, None);
-
-        assert!(state.apply_local(HitTarget::ToggleSettingsMenu));
-        assert!(state.draw(&mut renderer, &model, "Saved"));
-        let theme_hits = state
-            .hit_regions()
-            .iter()
-            .filter(|(_, action)| *action == HitTarget::ToggleTheme)
-            .map(|(rect, _)| *rect)
-            .collect::<Vec<_>>();
-        assert_eq!(theme_hits.len(), 2);
-
-        let direct_theme = theme_hits[0];
-        assert_eq!(
-            state.pointer_down(
-                direct_theme.x + direct_theme.w / 2.0,
-                direct_theme.y + direct_theme.h / 2.0,
-            ),
-            None
-        );
-        assert_eq!(state.open_menu, None);
-        assert_eq!(state.theme, ThemeMode::Dark);
-
-        assert!(state.apply_local(HitTarget::ToggleSettingsMenu));
-        assert!(state.draw(&mut renderer, &model, "Saved"));
+        assert!(state.settings_is_open());
+        assert!(!state.hit_regions().iter().any(|(_, action)| matches!(
+            action,
+            HitTarget::NewDocument | HitTarget::EditorPosition { .. }
+        )));
         let settings_theme = state
             .hit_regions()
             .iter()
             .rev()
-            .find(|(_, action)| *action == HitTarget::ToggleTheme)
+            .find(|(_, action)| *action == HitTarget::SetTheme(ThemeMode::Light))
             .map(|(rect, _)| *rect)
-            .expect("settings menu must expose a theme row");
+            .expect("settings panel must expose an explicit light-theme choice");
         let action = state.pointer_down(
             settings_theme.x + settings_theme.w / 2.0,
             settings_theme.y + settings_theme.h / 2.0,
         );
-        assert_eq!(action, Some(HitTarget::ToggleTheme));
-        assert_eq!(state.open_menu, None);
-        assert!(state.apply_local(action.expect("painted menu row must be actionable")));
-        assert_eq!(state.theme, ThemeMode::Light);
+        assert_eq!(action, Some(HitTarget::SetTheme(ThemeMode::Light)));
+        assert!(state.settings_is_open());
+        assert!(!state.apply_local(action.expect("painted settings row must be actionable")));
+
+        let card = state.settings.last_card;
+        assert_eq!(
+            state.pointer_down(card.x - 1.0, card.y - 1.0),
+            Some(HitTarget::CloseSettings)
+        );
+        assert!(state.apply_local(HitTarget::CloseSettings));
+        assert!(!state.settings_is_open());
+        assert!(state.hit_regions().is_empty());
+    }
+
+    #[test]
+    fn settings_query_is_independent_and_page_selection_exits_global_results() {
+        let mut state = ShellState {
+            search_query: "note query".to_owned(),
+            ..ShellState::default()
+        };
+        assert!(state.apply_local(HitTarget::ToggleSettingsMenu));
+        assert!(state.apply_local(HitTarget::FocusSettingsSearch));
+        assert!(state.settings_insert("字号"));
+        assert_eq!(state.settings_query(), "字号");
+        assert_eq!(state.search_query, "note query");
+
+        assert!(state.apply_local(HitTarget::SelectSettingsPage(SettingsPage::Shortcuts)));
+        assert!(state.settings_query().is_empty());
+        assert_eq!(state.settings.selected, SettingsPage::Shortcuts);
+        assert!(!state.settings_search_focused());
+    }
+
+    #[test]
+    fn indent_choice_supports_keyboard_cycle_and_activation_without_closing_modal() {
+        let mut state = ShellState::default();
+        assert!(state.apply_local(HitTarget::ToggleSettingsMenu));
+        assert!(state.apply_local(HitTarget::SelectSettingsPage(SettingsPage::Editor)));
+        state.settings.focused = SettingsFocus::Indent;
+        state.settings.keyboard = true;
+        assert!(state.apply_local(HitTarget::ToggleSettingsChoice(SettingsChoice::Indent)));
+        assert_eq!(
+            state.settings.focused,
+            SettingsFocus::IndentChoice(IndentStyle::Spaces(4))
+        );
+        assert!(state.settings_choice_move(false));
+        assert_eq!(
+            state.settings_activate_focused(),
+            Some(HitTarget::SetIndent(IndentStyle::Spaces(8)))
+        );
+        assert_eq!(state.settings.choice, None);
+        assert_eq!(state.settings.focused, SettingsFocus::Indent);
+        assert!(state.settings_is_open());
+    }
+
+    #[test]
+    fn font_picker_query_is_independent_and_escape_restores_global_search_focus() {
+        let mut state = ShellState::default();
+        assert!(state.apply_local(HitTarget::ToggleSettingsMenu));
+        assert!(state.apply_local(HitTarget::FocusSettingsSearch));
+        assert!(state.settings_insert("字体"));
+        assert!(state.apply_local(HitTarget::ToggleSettingsChoice(SettingsChoice::EditorFont,)));
+        assert_eq!(state.settings_query(), "");
+        assert!(state.settings_search_focused());
+
+        assert!(state.settings_insert("mono"));
+        assert_eq!(state.settings_query(), "mono");
+        assert_eq!(state.settings.query, "字体");
+        assert!(state.settings_select_all());
+        assert!(state.settings_insert("Menlo"));
+        assert_eq!(state.settings_query(), "Menlo");
+        assert_eq!(state.settings.query, "字体");
+
+        assert!(state.dismiss_overlays());
+        assert!(state.settings_is_open());
+        assert_eq!(state.settings.choice, None);
+        assert_eq!(state.settings_query(), "字体");
+        assert!(state.settings_search_focused());
+        assert_eq!(state.settings.focused, SettingsFocus::Search);
+    }
+
+    #[test]
+    fn editor_font_picker_prioritizes_monospace_and_activates_filtered_first_item() {
+        let catalog = crate::load_font_catalog();
+        let choices = filtered_font_choices(SettingsChoice::EditorFont, "");
+        assert!(choices.first().is_some_and(|item| item.is_default));
+        let first_proportional = choices
+            .iter()
+            .position(|item| !item.is_default && !item.monospace);
+        if let Some(index) = first_proportional {
+            assert!(choices[index..].iter().all(|item| !item.monospace));
+        }
+
+        let query = catalog.first().map_or("default", |family| family.name);
+        let expected = filtered_font_choices(SettingsChoice::EditorFont, query)
+            .first()
+            .map(|item| item.name)
+            .expect("default or an installed font must match the query");
+        let mut state = ShellState::default();
+        assert!(state.apply_local(HitTarget::ToggleSettingsMenu));
+        assert!(state.apply_local(HitTarget::ToggleSettingsChoice(SettingsChoice::EditorFont,)));
+        assert!(state.settings_insert(query));
+        assert_eq!(
+            state.settings_activate_focused(),
+            Some(HitTarget::SetEditorFontFamily(expected))
+        );
+        assert!(!state.apply_local(HitTarget::SetEditorFontFamily(expected)));
+        assert!(state.settings_is_open());
+        assert_eq!(state.settings.choice, None);
+    }
+
+    #[test]
+    fn catalog_ready_reconciles_untouched_picker_but_not_user_input() {
+        let family = crate::load_font_catalog()
+            .first()
+            .map(|font| font.name)
+            .expect("system font catalog must expose a family");
+        let mut state = ShellState::default();
+        assert!(state.apply_local(HitTarget::ToggleSettingsMenu));
+        state.settings.editor_font_family = family.to_owned();
+        assert!(state.apply_local(HitTarget::ToggleSettingsChoice(SettingsChoice::EditorFont,)));
+
+        state.settings.font_picker.selected_name = Some("");
+        state.settings.font_picker.catalog_loaded = false;
+        state
+            .settings
+            .font_picker
+            .reconcile_current_when_catalog_ready = true;
+        state.settings.refresh_font_picker_catalog();
+        assert_eq!(state.settings.font_picker.selected_name, Some(family));
+
+        state
+            .settings
+            .font_picker
+            .reconcile_current_when_catalog_ready = true;
+        assert!(state.settings_insert("user query"));
+        assert!(
+            !state
+                .settings
+                .font_picker
+                .reconcile_current_when_catalog_ready
+        );
+        let selected_after_input = state.settings.font_picker.selected_name;
+        state.settings.font_picker.catalog_loaded = false;
+        state.settings.refresh_font_picker_catalog();
+        assert_eq!(
+            state.settings.font_picker.selected_name,
+            selected_after_input
+        );
+    }
+
+    #[test]
+    fn clearing_an_empty_font_result_restores_the_configured_family() {
+        let family = crate::load_font_catalog()
+            .first()
+            .map(|font| font.name)
+            .expect("system font catalog must expose a family");
+        let mut state = ShellState::default();
+        assert!(state.apply_local(HitTarget::ToggleSettingsMenu));
+        state.settings.editor_font_family = family.to_owned();
+        assert!(state.apply_local(HitTarget::ToggleSettingsChoice(SettingsChoice::EditorFont,)));
+        assert_eq!(state.settings.font_picker.selected_name, Some(family));
+
+        assert!(state.settings_insert("__font_name_that_cannot_exist__"));
+        assert_eq!(state.settings.font_picker.selected_name, None);
+        assert_eq!(state.settings_activate_focused(), None);
+        assert!(state.settings_clear_search());
+        assert_eq!(state.settings.font_picker.selected_name, Some(family));
+        assert_eq!(
+            state.settings_activate_focused(),
+            Some(HitTarget::SetEditorFontFamily(family))
+        );
+    }
+
+    #[test]
+    fn unavailable_configured_family_uses_default_without_erasing_its_name() {
+        crate::load_font_catalog();
+        let mut state = ShellState::default();
+        assert!(state.apply_local(HitTarget::ToggleSettingsMenu));
+        state.settings.ui_font_family = "__missing_ui_font__".to_owned();
+        assert!(state.apply_local(HitTarget::ToggleSettingsChoice(SettingsChoice::UiFont,)));
+
+        assert_eq!(state.settings.ui_font_family, "__missing_ui_font__");
+        assert_eq!(state.settings.font_picker.selected_name, Some(""));
+        assert_eq!(
+            state.settings_activate_focused(),
+            Some(HitTarget::SetUiFontFamily(""))
+        );
+    }
+
+    #[test]
+    fn settings_wheel_is_modal_and_tab_reveals_offscreen_controls() {
+        let mut model = MockModel::mixed();
+        model.shortcuts = &MANY_SHORTCUTS;
+        let mut state = ShellState::default();
+        let mut renderer = UiRenderer::offscreen(400.0, 300.0, 1.0, state.theme)
+            .expect("offscreen renderer must load platform fonts");
+        assert!(state.apply_local(HitTarget::ToggleSettingsMenu));
+        assert!(state.apply_local(HitTarget::FocusSettingsSearch));
+        assert!(state.settings_insert("e"));
+        assert!(state.draw(&mut renderer, &model, "Saved"));
+        assert!(state.settings.max_scroll_y > 0.0);
+
+        let body = state.settings.last_body;
+        state.pointer = Some((body.x + body.w / 2.0, body.y + body.h / 2.0));
+        let editor_scroll = state.scroll_y;
+        assert!(state.wheel(-80.0));
+        assert!(state.settings.scroll_y > 0.0);
+        assert_eq!(state.scroll_y, editor_scroll);
+
+        state.settings.scroll_y = state.settings.max_scroll_y;
+        state.settings.focused = SettingsFocus::Page(SettingsPage::Shortcuts);
+        let old_scroll = state.settings.scroll_y;
+        assert!(state.settings_focus_next(false));
+        assert_eq!(
+            state.settings.focused,
+            SettingsFocus::Theme(ThemeMode::Light)
+        );
+        assert!(state.settings.scroll_y < old_scroll);
+    }
+
+    #[test]
+    fn narrow_settings_tab_focus_matches_painted_hits_at_min_and_max_ui_size() {
+        for ui_font_size in [10, 24] {
+            let mut model = MockModel::mixed();
+            model.typography.ui_font_size = ui_font_size;
+            let mut state = ShellState::default();
+            let mut renderer = UiRenderer::offscreen(400.0, 300.0, 1.0, state.theme)
+                .expect("offscreen renderer must load platform fonts");
+            assert!(state.apply_local(HitTarget::ToggleSettingsMenu));
+            assert!(state.draw(&mut renderer, &model, ""));
+
+            let focus_count = state.settings.focusable().len();
+            for _ in 0..focus_count {
+                assert!(state.settings_focus_next(false));
+                if !state.draw(&mut renderer, &model, "") {
+                    assert!(state.draw(&mut renderer, &model, ""));
+                }
+                if let Some(expected) = state.settings.action_for_focus() {
+                    assert!(
+                        state
+                            .hit_regions()
+                            .iter()
+                            .any(|(_, action)| *action == expected),
+                        "{ui_font_size}px focus {:?} had no painted hit for {expected:?}",
+                        state.settings.focused
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn increasing_ui_size_reveals_the_resized_stepper_before_hits_are_reused() {
+        let mut model = MockModel::mixed();
+        model.typography.ui_font_size = 14;
+        let mut state = ShellState::default();
+        let mut renderer = UiRenderer::offscreen(400.0, 300.0, 1.0, state.theme)
+            .expect("offscreen renderer must load platform fonts");
+        assert!(state.apply_local(HitTarget::ToggleSettingsMenu));
+        assert!(state.draw(&mut renderer, &model, ""));
+        state.settings.focused = SettingsFocus::UiFontSizeIncrease;
+        state.settings.keyboard = true;
+
+        for ui_font_size in 15..=24 {
+            model.typography.ui_font_size = ui_font_size;
+            if !state.draw(&mut renderer, &model, "") {
+                assert!(state.hit_regions().is_empty());
+                assert!(state.draw(&mut renderer, &model, ""));
+            }
+            assert!(state
+                .hit_regions()
+                .iter()
+                .any(|(_, action)| { *action == HitTarget::SetUiFontSize(ui_font_size - 1) }));
+        }
     }
 
     #[test]

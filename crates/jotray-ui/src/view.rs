@@ -167,12 +167,76 @@ impl Default for IndentStyle {
 }
 
 /// Active editor rendering options.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct EditorOptions {
     /// Line-ending convention.
     pub line_ending: LineEnding,
     /// Indentation convention.
     pub indent: IndentStyle,
+    /// Editor text size in logical pixels.
+    pub font_size: u32,
+    /// Whether line numbers and the complete number gutter are visible.
+    pub show_line_numbers: bool,
+}
+
+impl Default for EditorOptions {
+    fn default() -> Self {
+        Self {
+            line_ending: LineEnding::default(),
+            indent: IndentStyle::default(),
+            font_size: 14,
+            show_line_numbers: true,
+        }
+    }
+}
+
+impl EditorOptions {
+    /// Font size clamped to the range exposed by the settings panel.
+    pub fn clamped_font_size(self) -> u32 {
+        self.font_size.clamp(10, 32)
+    }
+}
+
+/// Font families and interface size selected by the application.
+///
+/// Empty family names preserve Jotray's platform defaults. The renderer owns
+/// family resolution while layout consumes only the clamped interface size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TypographyOptions<'a> {
+    /// Editor font family, or an empty string for the platform default.
+    pub editor_font_family: &'a str,
+    /// Shell/interface font family, or an empty string for the WinC default.
+    pub ui_font_family: &'a str,
+    /// Shell/interface font size in logical pixels.
+    pub ui_font_size: u32,
+}
+
+impl Default for TypographyOptions<'_> {
+    fn default() -> Self {
+        Self {
+            editor_font_family: "",
+            ui_font_family: "",
+            ui_font_size: 14,
+        }
+    }
+}
+
+impl TypographyOptions<'_> {
+    /// Return the interface size supported by the shell layout.
+    pub fn clamped_ui_font_size(self) -> u32 {
+        self.ui_font_size.clamp(10, 24)
+    }
+}
+
+/// One application-provided row on the keyboard-shortcut settings page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShortcutView<'a> {
+    /// Group heading, such as “编辑” or “窗口”.
+    pub category: &'a str,
+    /// User-facing command label.
+    pub label: &'a str,
+    /// Preformatted platform-aware key sequence.
+    pub keys: &'a str,
 }
 
 /// One application-provided search match.
@@ -213,8 +277,48 @@ pub trait UiModel {
     fn active_editor(&self) -> Option<EditorView<'_>>;
     /// Active editor rendering options.
     fn options(&self) -> EditorOptions;
+    /// Editor and shell typography selected by the application.
+    fn typography(&self) -> TypographyOptions<'_> {
+        TypographyOptions::default()
+    }
+    /// Keyboard shortcuts shown in settings.
+    ///
+    /// The executable should project the same static binding table used for
+    /// command dispatch so the reference never drifts from actual behavior.
+    fn shortcuts(&self) -> &[ShortcutView<'static>] {
+        &[]
+    }
     /// Number of search results for the shell's current query.
     fn search_result_count(&self) -> usize;
     /// Borrow one search result by result-list index.
     fn search_result(&self, index: usize) -> Option<SearchResultView<'_>>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typography_defaults_preserve_winc_and_clamp_interface_size() {
+        let defaults = TypographyOptions::default();
+        assert_eq!(defaults.editor_font_family, "");
+        assert_eq!(defaults.ui_font_family, "");
+        assert_eq!(defaults.clamped_ui_font_size(), 14);
+        assert_eq!(
+            TypographyOptions {
+                ui_font_size: 1,
+                ..defaults
+            }
+            .clamped_ui_font_size(),
+            10
+        );
+        assert_eq!(
+            TypographyOptions {
+                ui_font_size: u32::MAX,
+                ..defaults
+            }
+            .clamped_ui_font_size(),
+            24
+        );
+    }
 }

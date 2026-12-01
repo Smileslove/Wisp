@@ -6,14 +6,13 @@
 
 use crate::backend::{FontKind, Painter};
 use crate::icons::{self, Direction};
-use crate::layout::{Layout, RADIUS_ROW, UI_FONT_SMALL};
+use crate::layout::{Layout, ShellMetrics, RADIUS_ROW};
 use crate::theme::Palette;
 use crate::{HitRegion, HitTarget, IndentStyle, Rect, ShellState, UiModel};
 
 use super::common::{active_block, center, centered_baseline, draw_elided, draw_hover};
 use super::editor::language_label;
 
-const STATUS_BUTTON: f32 = 24.0;
 const STATUS_INSET: f32 = 5.0;
 const STATUS_CONTROL_GAP: f32 = 2.0;
 
@@ -26,29 +25,38 @@ pub(super) fn draw_status(
     palette: &Palette,
     hits: &mut Vec<HitRegion>,
 ) {
+    let metrics = layout.metrics;
+    let status_inset = metrics.scale(STATUS_INSET);
+    let status_gap = metrics.scale(STATUS_CONTROL_GAP);
     let settings = Rect::new(
-        layout.status.x + STATUS_INSET,
-        layout.status.y + 1.0,
-        STATUS_BUTTON,
-        STATUS_BUTTON,
+        layout.status.x + status_inset,
+        layout.status.y + (layout.status.h - metrics.small_button_size) / 2.0,
+        metrics.small_button_size,
+        metrics.small_button_size,
     );
     draw_hover(frame, settings, state, palette, RADIUS_ROW);
     icons::gear(frame, center(settings), palette.text_muted, layout.status);
     hits.push((settings, HitTarget::ToggleSettingsMenu));
 
-    let theme_x = settings.right() + STATUS_CONTROL_GAP;
-    let available_theme_width = (layout.status.right() - STATUS_INSET - theme_x).max(0.0);
-    let mut left = settings.right() + 8.0;
-    if available_theme_width >= STATUS_BUTTON {
-        let theme = Rect::new(theme_x, layout.status.y + 1.0, STATUS_BUTTON, STATUS_BUTTON);
+    let theme_x = settings.right() + status_gap;
+    let available_theme_width = (layout.status.right() - status_inset - theme_x).max(0.0);
+    let mut left = settings.right() + metrics.scale(8.0);
+    if available_theme_width >= metrics.small_button_size {
+        let theme = Rect::new(
+            theme_x,
+            layout.status.y + (layout.status.h - metrics.small_button_size) / 2.0,
+            metrics.small_button_size,
+            metrics.small_button_size,
+        );
         draw_hover(frame, theme, state, palette, RADIUS_ROW);
         icons::appearance(frame, center(theme), palette.text_muted, layout.status);
         hits.push((theme, HitTarget::ToggleTheme));
-        left = theme.right() + 8.0;
+        left = theme.right() + metrics.scale(8.0);
     }
 
-    let status_baseline = centered_baseline(frame, FontKind::Ui, UI_FONT_SMALL, layout.status);
-    let mut right = layout.status.right() - 6.0;
+    let status_baseline =
+        centered_baseline(frame, FontKind::Ui, metrics.ui_font_small, layout.status);
+    let mut right = layout.status.right() - metrics.scale(6.0);
 
     if let Some((_, _, block)) = active_block(model) {
         let options = model.options();
@@ -57,9 +65,15 @@ pub(super) fn draw_status(
             IndentStyle::Tabs => "Tabs".to_owned(),
             IndentStyle::Spaces(columns) => format!("Spaces: {}", columns.max(1)),
         };
-        if let Some(rect) =
-            status_control_rect(frame, layout.status, right, left, &indent_label, true)
-        {
+        if let Some(rect) = status_control_rect(
+            frame,
+            metrics,
+            layout.status,
+            right,
+            left,
+            &indent_label,
+            true,
+        ) {
             draw_status_control(
                 frame,
                 rect,
@@ -68,15 +82,22 @@ pub(super) fn draw_status(
                 palette,
                 layout.status,
                 true,
+                metrics,
             );
             hits.push((rect, HitTarget::ToggleIndentMenu));
-            right = rect.x - 2.0;
+            right = rect.x - metrics.scale(2.0);
         }
 
         let line_ending = options.line_ending;
-        if let Some(rect) =
-            status_control_rect(frame, layout.status, right, left, line_ending.label(), true)
-        {
+        if let Some(rect) = status_control_rect(
+            frame,
+            metrics,
+            layout.status,
+            right,
+            left,
+            line_ending.label(),
+            true,
+        ) {
             draw_status_control(
                 frame,
                 rect,
@@ -85,15 +106,22 @@ pub(super) fn draw_status(
                 palette,
                 layout.status,
                 true,
+                metrics,
             );
             hits.push((rect, HitTarget::ToggleLineEndingMenu));
-            right = rect.x - 2.0;
+            right = rect.x - metrics.scale(2.0);
         }
 
         let language = language_label(block);
-        if let Some(rect) =
-            status_control_rect(frame, layout.status, right, left, language.as_ref(), true)
-        {
+        if let Some(rect) = status_control_rect(
+            frame,
+            metrics,
+            layout.status,
+            right,
+            left,
+            language.as_ref(),
+            true,
+        ) {
             draw_status_control(
                 frame,
                 rect,
@@ -102,9 +130,10 @@ pub(super) fn draw_status(
                 palette,
                 layout.status,
                 true,
+                metrics,
             );
             hits.push((rect, HitTarget::ToggleLanguageMenu));
-            right = rect.x - 2.0;
+            right = rect.x - metrics.scale(2.0);
         }
 
         if let Some(editor) = model.active_editor() {
@@ -114,18 +143,18 @@ pub(super) fn draw_status(
                 editor.selection.end.column + 1
             );
             if let Some(rect) =
-                status_control_rect(frame, layout.status, right, left, &position, false)
+                status_control_rect(frame, metrics, layout.status, right, left, &position, false)
             {
                 frame.text(
                     FontKind::Ui,
-                    UI_FONT_SMALL,
-                    rect.x + 6.0,
+                    metrics.ui_font_small,
+                    rect.x + metrics.scale(6.0),
                     status_baseline,
                     &position,
                     palette.text_muted,
                     layout.status,
                 );
-                right = rect.x - 4.0;
+                right = rect.x - metrics.scale(4.0);
             }
         }
     }
@@ -139,7 +168,7 @@ pub(super) fn draw_status(
     draw_elided(
         frame,
         FontKind::Ui,
-        UI_FONT_SMALL,
+        metrics.ui_font_small,
         left,
         status_baseline,
         save_status,
@@ -151,22 +180,25 @@ pub(super) fn draw_status(
 
 fn status_control_rect(
     frame: &mut Painter<'_, '_>,
+    metrics: ShellMetrics,
     status: Rect,
     right: f32,
     left: f32,
     label: &str,
     chevron: bool,
 ) -> Option<Rect> {
-    let width =
-        frame.measure(FontKind::Ui, UI_FONT_SMALL, label) + if chevron { 22.0 } else { 12.0 };
-    let width = width.ceil().clamp(36.0, 104.0);
+    let width = frame.measure(FontKind::Ui, metrics.ui_font_small, label)
+        + metrics.scale(if chevron { 22.0 } else { 12.0 });
+    let width = width
+        .ceil()
+        .clamp(metrics.scale(36.0), metrics.scale(104.0));
     let rect = Rect::new(
         right - width,
-        status.y + 2.0,
+        status.y + metrics.scale(2.0),
         width,
-        (status.h - 4.0).max(0.0),
+        (status.h - metrics.scale(4.0)).max(0.0),
     );
-    (rect.x >= left + 72.0).then_some(rect)
+    (rect.x >= left + metrics.scale(72.0)).then_some(rect)
 }
 
 fn draw_status_control(
@@ -177,24 +209,25 @@ fn draw_status_control(
     palette: &Palette,
     clip: Rect,
     chevron: bool,
+    metrics: ShellMetrics,
 ) {
     draw_hover(frame, rect, state, palette, RADIUS_ROW);
     draw_elided(
         frame,
         FontKind::Ui,
-        UI_FONT_SMALL,
-        rect.x + 6.0,
-        centered_baseline(frame, FontKind::Ui, UI_FONT_SMALL, rect),
+        metrics.ui_font_small,
+        rect.x + metrics.scale(6.0),
+        centered_baseline(frame, FontKind::Ui, metrics.ui_font_small, rect),
         label,
-        (rect.w - if chevron { 18.0 } else { 10.0 }).max(0.0),
+        (rect.w - metrics.scale(if chevron { 18.0 } else { 10.0 })).max(0.0),
         palette.text_muted,
         clip,
     );
     if chevron {
         icons::chevron(
             frame,
-            (rect.right() - 8.0, rect.y + rect.h / 2.0),
-            5.0,
+            (rect.right() - metrics.scale(8.0), rect.y + rect.h / 2.0),
+            metrics.scale(5.0),
             Direction::Down,
             palette.text_dim,
             clip,

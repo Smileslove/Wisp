@@ -14,12 +14,14 @@
 mod common;
 mod editor;
 mod menus;
+mod settings;
 mod sidebar;
 mod status;
 mod tabs;
 
 use editor::draw_blocks;
 use menus::draw_overlays;
+use settings::draw_settings;
 use sidebar::draw_sidebar;
 use status::draw_status;
 use tabs::draw_top_bar;
@@ -38,6 +40,9 @@ pub(crate) struct DrawOutput {
     pub(crate) caret_rect: Option<Rect>,
     pub(crate) tab_slots: Vec<(Rect, usize)>,
     pub(crate) overlay_hit_start: usize,
+    pub(crate) max_settings_scroll_y: f32,
+    pub(crate) settings_card: Rect,
+    pub(crate) settings_body: Rect,
 }
 
 pub(crate) fn draw_shell(
@@ -76,6 +81,15 @@ pub(crate) fn draw_shell(
     );
     output.overlay_hit_start = output.hits.len();
     draw_overlays(frame, layout, model, state, palette, &mut output.hits);
+    if state.settings.open {
+        // Settings is modal: its controls are the only pointer targets in the
+        // completed frame, and its search caret supersedes the editor's IME area.
+        output.hits.clear();
+        output.tab_slots.clear();
+        output.overlay_hit_start = 0;
+        output.caret_rect = None;
+        draw_settings(frame, layout.window, model, state, palette, &mut output);
+    }
 
     output
 }
@@ -90,7 +104,7 @@ mod tests {
     use jotray_syntax::Language;
 
     use super::common::{center, push_clipped_hit};
-    use super::editor::{block_height, byte_to_char_index, syntax_language};
+    use super::editor::{block_height, byte_to_char_index, syntax_language, EditorMetrics};
     use super::menus::language_hint_matches;
     use super::tabs::visible_tab_span;
     use super::*;
@@ -100,7 +114,9 @@ mod tests {
     };
     use crate::layout::{hit, BLOCK_BOTTOM_PAD, BLOCK_TOP_PAD, LINE_HEIGHT};
     use crate::test_support::{MockBlock, MockDocument, MockModel, MockSearchResult, MockText};
-    use crate::{HitTarget, IndentStyle, ThemeMode};
+    use crate::{
+        EditorOptions, HitTarget, IndentStyle, SettingsPage, ThemeMode, TypographyOptions,
+    };
 
     fn offscreen_output(
         scale: f32,
@@ -156,7 +172,7 @@ mod tests {
     #[test]
     fn block_height_counts_every_line() {
         assert_eq!(
-            block_height(3),
+            block_height(3, EditorMetrics::new(EditorOptions::default())),
             BLOCK_TOP_PAD + LINE_HEIGHT * 3.0 + BLOCK_BOTTOM_PAD
         );
     }
@@ -259,6 +275,266 @@ mod tests {
             gutter_right(scrolled_layout, &scrolled_output, 1),
             long_block_text_left
         );
+    }
+
+    #[test]
+    fn editor_font_size_drives_rows_hits_caret_scroll_and_visual_cache() {
+        let content = (0..80)
+            .map(|line| format!("line {line} with wide glyphs 界"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut model = MockModel::mixed();
+        model.documents[0].blocks.truncate(1);
+        model.documents[0].blocks[0].text.clone_from(&content);
+        model.documents[0].blocks[0].revision = 2;
+        model.editor_text = MockText(content);
+        model.editor_revision = 2;
+        model.selection = crate::SelectionView::cursor(crate::TextPosition::new(0, 1));
+        model.options.font_size = 10;
+        let state = ShellState::default();
+
+        let (_, small) = offscreen_output(1.0, &model, &state);
+        let small_hit = small
+            .hits
+            .iter()
+            .find(|(_, target)| {
+                *target
+                    == HitTarget::EditorPosition {
+                        block_index: 0,
+                        line: 0,
+                        column: 1,
+                    }
+            })
+            .map(|(rect, _)| *rect)
+            .expect("small editor must expose scalar hit regions");
+        let small_caret = small.caret_rect.expect("small editor caret");
+
+        model.options.font_size = 32;
+        let (_, large) = offscreen_output(1.0, &model, &state);
+        let large_hit = large
+            .hits
+            .iter()
+            .find(|(_, target)| {
+                *target
+                    == HitTarget::EditorPosition {
+                        block_index: 0,
+                        line: 0,
+                        column: 1,
+                    }
+            })
+            .map(|(rect, _)| *rect)
+            .expect("large editor must expose scalar hit regions");
+        let large_caret = large.caret_rect.expect("large editor caret");
+
+        assert!(large_hit.w > small_hit.w * 2.0);
+        assert!(large_hit.h > small_hit.h * 2.0);
+        assert!(large_caret.h > small_caret.h * 2.0);
+        assert!(large.max_scroll_y > small.max_scroll_y * 2.0);
+        let caches = state.render_caches.borrow();
+        assert!(caches.visuals.entries.keys().any(|key| key.font_size == 10));
+        assert!(caches.visuals.entries.keys().any(|key| key.font_size == 32));
+    }
+
+    #[test]
+    fn editor_family_revision_rebuilds_line_widths_and_keeps_caret_hittable() {
+        let model = MockModel::mixed();
+        let state = ShellState::default();
+        let mut renderer = crate::UiRenderer::offscreen(900.0, 600.0, 1.0, state.theme)
+            .expect("offscreen renderer must load the platform fonts");
+        let (width, height) = renderer.logical_size();
+        let layout = Layout::new(width, height, true, 300.0);
+        assert!(renderer.draw(|frame| {
+            let _ = draw_shell(frame, &layout, &model, &state, "Saved");
+        }));
+        assert!(state
+            .render_caches
+            .borrow()
+            .visuals
+            .entries
+            .keys()
+            .any(|key| key.font_revision == 0));
+
+        let catalog = crate::load_font_catalog();
+        let family = catalog
+            .iter()
+            .find(|family| family.monospace)
+            .or_else(|| catalog.first())
+            .expect("the platform font catalog must not be empty")
+            .name;
+        assert!(renderer
+            .sync_typography(TypographyOptions {
+                editor_font_family: family,
+                ..TypographyOptions::default()
+            })
+            .expect("font reload must retain a usable fallback"));
+        let mut second = None;
+        assert!(renderer.draw(|frame| {
+            second = Some(draw_shell(frame, &layout, &model, &state, "Saved"));
+        }));
+        assert!(state
+            .render_caches
+            .borrow()
+            .visuals
+            .entries
+            .keys()
+            .any(|key| key.font_revision == 1));
+
+        let second = second.expect("second frame output");
+        let caret = second.caret_rect.expect("active editor caret");
+        let caret_hit = second
+            .hits
+            .iter()
+            .find(|(_, target)| {
+                *target
+                    == HitTarget::EditorPosition {
+                        block_index: 0,
+                        line: model.selection.end.line,
+                        column: model.selection.end.column,
+                    }
+            })
+            .map(|(rect, _)| *rect)
+            .expect("caret column must retain a hit region");
+        assert!(caret_hit.contains(caret.x, caret.y + caret.h / 2.0));
+    }
+
+    #[test]
+    fn maximum_ui_font_expands_shell_text_rows_and_hit_targets() {
+        let model = MockModel::mixed();
+        let state = ShellState::default();
+        let mut renderer = crate::UiRenderer::offscreen(520.0, 260.0, 1.0, state.theme)
+            .expect("offscreen renderer must load the platform fonts");
+        let layout = Layout::with_ui_font_size(520.0, 260.0, true, 300.0, 24);
+        let mut output = None;
+        assert!(renderer.draw(|frame| {
+            output = Some(draw_shell(frame, &layout, &model, &state, "Saved"));
+        }));
+        let output = output.expect("maximum-size shell output");
+        let sidebar_row = output
+            .hits
+            .iter()
+            .find(|(rect, target)| {
+                *target == HitTarget::SelectDocument(0)
+                    && rect.y >= layout.tree.y
+                    && rect.right() <= layout.tree.right()
+            })
+            .map(|(rect, _)| *rect)
+            .expect("sidebar document row");
+        assert_eq!(sidebar_row.h, layout.metrics.row_height);
+        let new_document = output
+            .hits
+            .iter()
+            .find(|(_, target)| *target == HitTarget::NewDocument)
+            .map(|(rect, _)| *rect)
+            .expect("new-document button");
+        assert_eq!(new_document.h, layout.metrics.button_size);
+        let settings = output
+            .hits
+            .iter()
+            .find(|(_, target)| *target == HitTarget::ToggleSettingsMenu)
+            .map(|(rect, _)| *rect)
+            .expect("settings button");
+        assert_eq!(settings.h, layout.metrics.small_button_size);
+        assert!(output.hits.iter().all(|(rect, _)| {
+            rect.w >= 0.0
+                && rect.h >= 0.0
+                && rect.x.is_finite()
+                && rect.y.is_finite()
+                && rect.right().is_finite()
+                && rect.bottom().is_finite()
+        }));
+    }
+
+    #[test]
+    fn hiding_line_numbers_removes_gutter_width_and_gutter_hit() {
+        let mut model = MockModel::mixed();
+        let state = ShellState::default();
+        model.options.show_line_numbers = true;
+        let (layout, shown) = offscreen_output(1.0, &model, &state);
+        let shown_gutter = shown
+            .hits
+            .iter()
+            .find(|(rect, target)| {
+                rect.x == layout.editor.x
+                    && *target
+                        == HitTarget::EditorPosition {
+                            block_index: 0,
+                            line: 0,
+                            column: 0,
+                        }
+            })
+            .map(|(rect, _)| *rect)
+            .expect("visible line numbers must expose a gutter hit");
+
+        model.options.show_line_numbers = false;
+        let (_, hidden) = offscreen_output(1.0, &model, &state);
+        assert!(!hidden.hits.iter().any(|(rect, target)| {
+            rect.x == layout.editor.x
+                && matches!(
+                    target,
+                    HitTarget::EditorPosition {
+                        block_index: 0,
+                        line: 0,
+                        column: 0
+                    }
+                )
+        }));
+        let y = shown_gutter.y + shown_gutter.h / 2.0;
+        assert!(matches!(
+            hit(&shown.hits, layout.editor.x + 1.0, y),
+            Some(HitTarget::EditorPosition { column: 0, .. })
+        ));
+        assert_eq!(
+            hit(&hidden.hits, layout.editor.x + 1.0, y),
+            Some(HitTarget::SelectBlock(0))
+        );
+        let hidden_text = hidden
+            .hits
+            .iter()
+            .filter_map(|(rect, target)| {
+                matches!(
+                    target,
+                    HitTarget::EditorPosition {
+                        block_index: 0,
+                        line: 0,
+                        ..
+                    }
+                )
+                .then_some(rect.x)
+            })
+            .fold(f32::INFINITY, f32::min);
+        assert!(hidden_text < shown_gutter.right());
+    }
+
+    #[test]
+    fn settings_search_filters_across_pages_and_owns_the_ime_caret() {
+        let model = MockModel::mixed();
+        let mut state = ShellState::default();
+        assert!(state.apply_local(HitTarget::ToggleSettingsMenu));
+        assert!(state.apply_local(HitTarget::FocusSettingsSearch));
+        assert!(state.settings_insert("字号"));
+        state.set_preedit("界".to_owned(), Some((3, 3)));
+
+        let (_, output) = offscreen_output(1.0, &model, &state);
+        assert!(output
+            .hits
+            .iter()
+            .any(|(_, action)| matches!(action, HitTarget::SetEditorFontSize(_))));
+        assert!(!output
+            .hits
+            .iter()
+            .any(|(_, action)| matches!(action, HitTarget::SetTheme(_))));
+        let caret = output
+            .caret_rect
+            .expect("settings search must own IME position");
+        assert!(output.settings_card.contains(caret.x, caret.y));
+
+        assert!(state.apply_local(HitTarget::SelectSettingsPage(SettingsPage::Appearance)));
+        assert!(state.settings_query().is_empty());
+        let (_, appearance) = offscreen_output(1.0, &model, &state);
+        assert!(appearance
+            .hits
+            .iter()
+            .any(|(_, action)| *action == HitTarget::SetTheme(ThemeMode::Light)));
     }
 
     #[test]
@@ -405,6 +681,8 @@ mod tests {
             language: Language::Text,
             theme: ThemeMode::Dark,
             indent: IndentStyle::Spaces(4),
+            font_size: 14,
+            font_revision: 0,
             scale: 1.0f32.to_bits(),
         };
         let visual = cache.get_or_insert_with(key, || LineVisual {

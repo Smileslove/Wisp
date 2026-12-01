@@ -4,8 +4,8 @@ use crate::cli::{PreviewOptions, PreviewScene};
 use crate::model::AppModel;
 use crate::ui_bridge::AppView;
 use anyhow::{bail, Context, Result};
-use jotray_core::{Block, Document, Workspace};
-use jotray_ui::{ShellState, ThemeMode, UiAction, UiRenderer};
+use jotray_core::{Block, Config, Document, Workspace};
+use jotray_ui::{SettingsChoice, SettingsPage, ShellState, ThemeMode, UiAction, UiRenderer};
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::BufWriter;
@@ -28,6 +28,10 @@ pub fn render_preview(options: &PreviewOptions) -> Result<()> {
     .context("failed to initialize the offscreen WinC renderer")?;
     let mut model = preview_model()?;
     let mut shell = ShellState::new(theme);
+    if !options.editor_font.is_empty() || !options.ui_font.is_empty() {
+        // Previews have no native event loop; finish font discovery before the one frame.
+        jotray_ui::load_font_catalog();
+    }
     match options.scene {
         PreviewScene::Notes => {}
         PreviewScene::Search => {
@@ -47,6 +51,25 @@ pub fn render_preview(options: &PreviewOptions) -> Result<()> {
         PreviewScene::SettingsMenu => {
             shell.apply_local(UiAction::ToggleSettingsMenu);
         }
+        PreviewScene::SettingsEditor => {
+            shell.apply_local(UiAction::ToggleSettingsMenu);
+            shell.apply_local(UiAction::SelectSettingsPage(SettingsPage::Editor));
+        }
+        PreviewScene::SettingsShortcuts => {
+            shell.apply_local(UiAction::ToggleSettingsMenu);
+            shell.apply_local(UiAction::SelectSettingsPage(SettingsPage::Shortcuts));
+        }
+        PreviewScene::SettingsSearch => {
+            shell.apply_local(UiAction::ToggleSettingsMenu);
+            shell.apply_local(UiAction::FocusSettingsSearch);
+            shell.settings_insert("字号");
+        }
+        PreviewScene::SettingsFonts => {
+            jotray_ui::load_font_catalog();
+            shell.apply_local(UiAction::ToggleSettingsMenu);
+            shell.apply_local(UiAction::SelectSettingsPage(SettingsPage::Editor));
+            shell.apply_local(UiAction::ToggleSettingsChoice(SettingsChoice::EditorFont));
+        }
         PreviewScene::ClosedTabs => {
             for index in 0..model.workspace().documents.len() {
                 model.close_document(index)?;
@@ -54,7 +77,14 @@ pub fn render_preview(options: &PreviewOptions) -> Result<()> {
             shell.editor_focused = false;
         }
     }
-    let view = AppView::new(&model, 4)?;
+    let config = Config {
+        editor_font_family: options.editor_font.clone(),
+        ui_font_family: options.ui_font.clone(),
+        font_size: options.editor_size,
+        ui_font_size: options.ui_size,
+        ..Config::default()
+    };
+    let view = AppView::from_config(&model, &config)?;
     if !shell.draw(&mut renderer, &view, "") {
         bail!("WinC did not produce an offscreen frame");
     }

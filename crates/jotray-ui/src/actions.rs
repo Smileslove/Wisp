@@ -2,13 +2,57 @@
 
 //! Semantic actions emitted by shell hit testing.
 
-use crate::{IndentStyle, LineEnding};
+use crate::{IndentStyle, LineEnding, ThemeMode};
+
+/// Top-level page in the modal settings panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum SettingsPage {
+    /// Theme and shell appearance controls.
+    #[default]
+    Appearance,
+    /// Editor typography and layout controls.
+    Editor,
+    /// Application-provided keyboard shortcut reference.
+    Shortcuts,
+}
+
+impl SettingsPage {
+    /// Localized page title used by the built-in settings chrome.
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Appearance => "外观",
+            Self::Editor => "编辑器",
+            Self::Shortcuts => "快捷键",
+        }
+    }
+}
+
+/// Select-style control that can own a settings popover.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SettingsChoice {
+    /// Editor indentation convention.
+    Indent,
+    /// Editor body font family.
+    EditorFont,
+    /// Application interface font family.
+    UiFont,
+}
 
 /// Application or shell action associated with a hit region.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UiAction {
-    /// Open or close the compact settings menu in the bottom status bar.
+    /// Open or close the modal settings panel.
     ToggleSettingsMenu,
+    /// Close the modal settings panel.
+    CloseSettings,
+    /// Select one of the settings panel's three pages.
+    SelectSettingsPage(SettingsPage),
+    /// Move keyboard and IME focus to the settings search field.
+    FocusSettingsSearch,
+    /// Clear the settings search query.
+    ClearSettingsSearch,
+    /// Open or close a select-style settings choice list.
+    ToggleSettingsChoice(SettingsChoice),
     /// Show or hide the complete sidebar island.
     ToggleSidebar,
     /// Create a new workspace document.
@@ -21,6 +65,8 @@ pub enum UiAction {
     NewBlock,
     /// Switch between light and dark themes locally.
     ToggleTheme,
+    /// Select an explicit light or dark theme from settings.
+    SetTheme(ThemeMode),
     /// Switch the sidebar to its notes segment locally.
     ShowNotes,
     /// Switch the sidebar to its search segment locally.
@@ -60,6 +106,16 @@ pub enum UiAction {
     SetLineEnding(LineEnding),
     /// Set the active document's indentation convention.
     SetIndent(IndentStyle),
+    /// Set editor text size in logical pixels.
+    SetEditorFontSize(u32),
+    /// Set the editor body font family; an empty family restores the default.
+    SetEditorFontFamily(&'static str),
+    /// Set the interface font family; an empty family restores the default.
+    SetUiFontFamily(&'static str),
+    /// Set interface text size in logical pixels.
+    SetUiFontSize(u32),
+    /// Show or hide editor line numbers and their gutter.
+    SetLineNumbers(bool),
     /// Place the editor selection in the active document.
     EditorPosition {
         /// Block index within the active document.

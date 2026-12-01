@@ -5,6 +5,7 @@ pub mod model;
 pub mod preview;
 mod runtime;
 pub mod save;
+mod shortcuts;
 pub mod ui_bridge;
 
 use anyhow::Result;

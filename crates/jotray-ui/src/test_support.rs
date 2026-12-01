@@ -1,8 +1,8 @@
 use std::borrow::Cow;
 
 use crate::{
-    BlockView, DocumentView, EditorOptions, EditorView, SearchResultView, SelectionView, TextLines,
-    TextPosition, UiModel,
+    BlockView, DocumentView, EditorOptions, EditorView, SearchResultView, SelectionView,
+    ShortcutView, TextLines, TextPosition, TypographyOptions, UiModel,
 };
 
 #[derive(Clone)]
@@ -85,7 +85,9 @@ pub(crate) struct MockModel {
     pub selection: SelectionView,
     pub editor_revision: u64,
     pub options: EditorOptions,
+    pub typography: TypographyOptions<'static>,
     pub search_results: Vec<MockSearchResult>,
+    pub shortcuts: &'static [ShortcutView<'static>],
 }
 
 impl Default for MockModel {
@@ -99,7 +101,9 @@ impl Default for MockModel {
             selection: SelectionView::cursor(TextPosition::default()),
             editor_revision: 0,
             options: EditorOptions::default(),
+            typography: TypographyOptions::default(),
             search_results: Vec::new(),
+            shortcuts: &[],
         }
     }
 }
@@ -181,6 +185,14 @@ impl UiModel for MockModel {
 
     fn options(&self) -> EditorOptions {
         self.options
+    }
+
+    fn typography(&self) -> TypographyOptions<'_> {
+        self.typography
+    }
+
+    fn shortcuts(&self) -> &[ShortcutView<'static>] {
+        self.shortcuts
     }
 
     fn search_result_count(&self) -> usize {

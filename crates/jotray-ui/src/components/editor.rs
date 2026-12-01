@@ -16,13 +16,12 @@ use crate::backend::{Color, Faux, FontKind, Painter, Stroke};
 use crate::cache::{LineVisual, LineVisualKey, SyntaxRun};
 use crate::icons;
 use crate::layout::{
-    Layout, BLOCK_BOTTOM_PAD, BLOCK_TOP_PAD, CODE_FONT, LINE_HEIGHT, RADIUS_ROW, UI_FONT,
-    UI_FONT_SMALL,
+    Layout, ShellMetrics, BLOCK_BOTTOM_PAD, BLOCK_TOP_PAD, LINE_HEIGHT_RATIO, RADIUS_ROW,
 };
 use crate::theme::{mix, Palette};
 use crate::{
-    BlockView, DocumentView, EditorView, HitRegion, HitTarget, IndentStyle, Preedit, Rect,
-    SelectionView, ShellState, ThemeMode, UiModel,
+    BlockView, DocumentView, EditorOptions, EditorView, HitRegion, HitTarget, IndentStyle, Preedit,
+    Rect, SelectionView, ShellState, ThemeMode, UiModel,
 };
 
 use super::common::{centered_baseline, draw_hover, hovered, push_clipped_hit};
@@ -41,8 +40,30 @@ struct EditorColumns {
     text_left: f32,
 }
 
-pub(super) fn block_height(lines: usize) -> f32 {
-    BLOCK_TOP_PAD + lines.max(1) as f32 * LINE_HEIGHT + BLOCK_BOTTOM_PAD
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct EditorMetrics {
+    font_size: f32,
+    line_height: f32,
+    number_font_size: f32,
+}
+
+impl EditorMetrics {
+    pub(super) fn new(options: EditorOptions) -> Self {
+        let font_size = options.clamped_font_size() as f32;
+        Self {
+            font_size,
+            line_height: font_size * LINE_HEIGHT_RATIO,
+            number_font_size: (font_size - 1.0).max(9.0),
+        }
+    }
+}
+
+fn new_block_height(metrics: ShellMetrics) -> f32 {
+    metrics.small_button_size + (NEW_BLOCK_HEIGHT - crate::layout::BUTTON_SMALL)
+}
+
+pub(super) fn block_height(lines: usize, metrics: EditorMetrics) -> f32 {
+    BLOCK_TOP_PAD + lines.max(1) as f32 * metrics.line_height + BLOCK_BOTTOM_PAD
 }
 
 pub(super) fn syntax_language(hint: &str) -> Language {
@@ -57,12 +78,20 @@ fn editor_columns(
     frame: &mut Painter<'_, '_>,
     editor: Rect,
     line_counts: &[usize],
+    metrics: EditorMetrics,
+    show_line_numbers: bool,
 ) -> EditorColumns {
+    if !show_line_numbers {
+        return EditorColumns {
+            number_right: editor.x,
+            text_left: editor.x + GUTTER_LEFT_PAD,
+        };
+    }
     let max_line_count = line_counts.iter().copied().max().unwrap_or(1).max(1);
     let digit_columns = decimal_digits(max_line_count).max(2);
     let max_digit_width = DIGITS
         .iter()
-        .map(|digit| frame.measure(FontKind::Ui, UI_FONT_SMALL, digit))
+        .map(|digit| frame.measure(FontKind::Ui, metrics.number_font_size, digit))
         .fold(0.0f32, f32::max);
     let number_right = (editor.x + GUTTER_LEFT_PAD + max_digit_width * digit_columns as f32).ceil();
     EditorColumns {
@@ -84,10 +113,11 @@ pub(super) fn line_positions(
     frame: &mut Painter<'_, '_>,
     line: &str,
     indent: IndentStyle,
+    font_size: f32,
 ) -> Vec<f32> {
     let chars: Vec<char> = line.chars().collect();
-    let raw = frame.advances_faux(FontKind::Mono, Faux::default(), CODE_FONT, &chars);
-    let space = frame.measure(FontKind::Mono, CODE_FONT, " ").max(1.0);
+    let raw = frame.advances_faux(FontKind::Mono, Faux::default(), font_size, &chars);
+    let space = frame.measure(FontKind::Mono, font_size, " ").max(1.0);
     let tab = space * indent.columns() as f32;
     let mut positions = Vec::with_capacity(chars.len() + 1);
     positions.push(0.0);
@@ -114,6 +144,7 @@ pub(super) fn cached_line_visual(
     active: bool,
     source_revision: u64,
     indent: IndentStyle,
+    font_size: u32,
 ) -> Arc<LineVisual> {
     let language = syntax_language(block.language);
     let source_revision = if active {
@@ -129,6 +160,8 @@ pub(super) fn cached_line_visual(
         language,
         theme: state.theme,
         indent,
+        font_size,
+        font_revision: frame.font_revision(),
         scale: frame.scale().to_bits(),
     };
     state
@@ -136,7 +169,7 @@ pub(super) fn cached_line_visual(
         .borrow_mut()
         .visuals
         .get_or_insert_with(key, || {
-            build_line_visual(frame, line, language, state.theme, indent)
+            build_line_visual(frame, line, language, state.theme, indent, font_size as f32)
         })
 }
 
@@ -146,8 +179,9 @@ fn build_line_visual(
     language: Language,
     theme: ThemeMode,
     indent: IndentStyle,
+    font_size: f32,
 ) -> LineVisual {
-    let positions = line_positions(frame, line, indent);
+    let positions = line_positions(frame, line, indent, font_size);
     let syntax_theme = if theme == ThemeMode::Dark {
         jotray_syntax::Theme::dark()
     } else {
@@ -196,22 +230,25 @@ pub(super) fn push_editor_hits(
     positions: &[f32],
     block_index: usize,
     line: usize,
+    show_line_numbers: bool,
 ) {
     let line_clip = row.intersect(clip);
     if line_clip.w <= 0.0 || line_clip.h <= 0.0 {
         return;
     }
-    let gutter = Rect::new(row.x, row.y, (text_left - row.x).max(0.0), row.h);
-    push_clipped_hit(
-        hits,
-        gutter,
-        clip,
-        HitTarget::EditorPosition {
-            block_index,
-            line,
-            column: 0,
-        },
-    );
+    if show_line_numbers {
+        let gutter = Rect::new(row.x, row.y, (text_left - row.x).max(0.0), row.h);
+        push_clipped_hit(
+            hits,
+            gutter,
+            clip,
+            HitTarget::EditorPosition {
+                block_index,
+                line,
+                column: 0,
+            },
+        );
+    }
     for column in 0..positions.len() {
         let left = if column == 0 {
             text_left
@@ -293,10 +330,23 @@ pub(super) fn draw_blocks(
     }
 
     let editor = model.active_editor();
+    let options = model.options();
+    let metrics = EditorMetrics::new(options);
     let line_counts = block_line_counts(model, document_index, document, editor, state);
-    let columns = editor_columns(frame, layout.editor, &line_counts);
-    let content_height =
-        line_counts.iter().copied().map(block_height).sum::<f32>() + NEW_BLOCK_HEIGHT;
+    let columns = editor_columns(
+        frame,
+        layout.editor,
+        &line_counts,
+        metrics,
+        options.show_line_numbers,
+    );
+    let new_block_height = new_block_height(layout.metrics);
+    let content_height = line_counts
+        .iter()
+        .copied()
+        .map(|lines| block_height(lines, metrics))
+        .sum::<f32>()
+        + new_block_height;
     output.max_scroll_y = (content_height - layout.editor_viewport.h).max(0.0);
     let scroll = state.scroll_y.min(output.max_scroll_y).max(0.0);
     let mut block_y = layout.editor_viewport.y - scroll;
@@ -308,7 +358,7 @@ pub(super) fn draw_blocks(
                 continue;
             };
             let active = block_index == document.current_block_index;
-            let block_height = block_height(line_count);
+            let block_height = block_height(line_count, metrics);
             let block_rect = Rect::new(viewport.x, block_y, viewport.w, block_height);
             if block_rect.bottom() > viewport.y && block_rect.y < viewport.bottom() {
                 let block_background = if block_index % 2 == 0 {
@@ -347,7 +397,8 @@ pub(super) fn draw_blocks(
                     block_y + BLOCK_TOP_PAD,
                     editor,
                     state,
-                    model.options().indent,
+                    options,
+                    metrics,
                     columns,
                     block_background,
                     palette,
@@ -363,21 +414,25 @@ pub(super) fn draw_blocks(
             viewport.x + BLOCK_SIDE_PAD,
             block_y,
             (viewport.w - BLOCK_SIDE_PAD * 2.0).max(0.0),
-            NEW_BLOCK_HEIGHT,
+            new_block_height,
         );
         draw_hover(frame, new_block, state, palette, RADIUS_ROW);
         icons::plus(
             frame,
-            (new_block.x + 12.0, new_block.y + new_block.h / 2.0),
-            9.0,
+            (
+                new_block.x + layout.metrics.scale(12.0),
+                new_block.y + new_block.h / 2.0,
+            ),
+            layout.metrics.scale(9.0),
             palette.text_dim,
             viewport,
         );
-        let new_block_baseline = centered_baseline(frame, FontKind::Ui, UI_FONT_SMALL, new_block);
+        let new_block_baseline =
+            centered_baseline(frame, FontKind::Ui, layout.metrics.ui_font_small, new_block);
         frame.text(
             FontKind::Ui,
-            UI_FONT_SMALL,
-            new_block.x + 24.0,
+            layout.metrics.ui_font_small,
+            new_block.x + layout.metrics.scale(24.0),
             new_block_baseline,
             "New block",
             palette.text_dim,
@@ -397,7 +452,8 @@ fn draw_block_lines(
     top: f32,
     editor: Option<EditorView<'_>>,
     state: &ShellState,
-    indent: IndentStyle,
+    options: EditorOptions,
+    metrics: EditorMetrics,
     columns: EditorColumns,
     block_background: Color,
     palette: &Palette,
@@ -407,13 +463,21 @@ fn draw_block_lines(
 ) {
     let text_left = columns.text_left;
     let caret_line = editor.map_or(usize::MAX, |editor| editor.selection.end.line);
-    let first_line = (((clip.y - top) / LINE_HEIGHT).floor().max(0.0) as usize).min(line_count);
-    let last_line =
-        (((clip.bottom() - top) / LINE_HEIGHT).ceil().max(0.0) as usize).min(line_count);
+    let first_line =
+        (((clip.y - top) / metrics.line_height).floor().max(0.0) as usize).min(line_count);
+    let last_line = (((clip.bottom() - top) / metrics.line_height)
+        .ceil()
+        .max(0.0) as usize)
+        .min(line_count);
 
     for line_index in first_line..last_line {
-        let line_top = top + line_index as f32 * LINE_HEIGHT;
-        let row = Rect::new(layout.editor.x, line_top, layout.editor.w, LINE_HEIGHT);
+        let line_top = top + line_index as f32 * metrics.line_height;
+        let row = Rect::new(
+            layout.editor.x,
+            line_top,
+            layout.editor.w,
+            metrics.line_height,
+        );
         if row.bottom() <= clip.y || row.y >= clip.bottom() {
             continue;
         }
@@ -437,7 +501,8 @@ fn draw_block_lines(
             line.as_ref(),
             live,
             editor.map_or(block.revision, |editor| editor.revision),
-            indent,
+            options.indent,
+            options.clamped_font_size(),
         );
         let positions = &visual.positions;
         if let Some(editor) = editor.filter(|_| active) {
@@ -455,30 +520,34 @@ fn draw_block_lines(
             );
         }
 
-        let number = (line_index + 1).to_string();
-        let number_width = frame.measure(FontKind::Ui, UI_FONT_SMALL, &number);
-        let number_baseline = centered_baseline(frame, FontKind::Ui, UI_FONT_SMALL, row);
-        frame.text(
-            FontKind::Ui,
-            UI_FONT_SMALL,
-            columns.number_right - number_width,
-            number_baseline,
-            &number,
-            if current {
-                palette.gutter_text_current
-            } else {
-                palette.gutter_text
-            },
-            clip,
-        );
+        if options.show_line_numbers {
+            let number = (line_index + 1).to_string();
+            let number_width = frame.measure(FontKind::Ui, metrics.number_font_size, &number);
+            let number_baseline =
+                centered_baseline(frame, FontKind::Ui, metrics.number_font_size, row);
+            frame.text(
+                FontKind::Ui,
+                metrics.number_font_size,
+                columns.number_right - number_width,
+                number_baseline,
+                &number,
+                if current {
+                    palette.gutter_text_current
+                } else {
+                    palette.gutter_text
+                },
+                clip,
+            );
+        }
 
-        let baseline = centered_baseline(frame, FontKind::Mono, CODE_FONT, row);
+        let baseline = centered_baseline(frame, FontKind::Mono, metrics.font_size, row);
         draw_syntax_line(
             frame,
             line.as_ref(),
             &visual,
             text_left,
             baseline,
+            metrics.font_size,
             palette,
             clip,
         );
@@ -491,9 +560,10 @@ fn draw_block_lines(
             positions,
             block_index,
             line_index,
+            options.show_line_numbers,
         );
 
-        if current && !state.search_focused {
+        if current && state.editor_focused {
             let column = editor
                 .map(|editor| editor.selection.end.column)
                 .unwrap_or(0)
@@ -516,7 +586,8 @@ fn draw_block_lines(
                     caret_x,
                     baseline,
                     row,
-                    indent,
+                    options.indent,
+                    metrics.font_size,
                     current_background,
                     palette,
                     clip,
@@ -588,13 +659,14 @@ fn draw_syntax_line(
     visual: &LineVisual,
     text_left: f32,
     baseline: f32,
+    font_size: f32,
     palette: &Palette,
     clip: Rect,
 ) {
     for run in &visual.runs {
         frame.text(
             FontKind::Mono,
-            CODE_FONT,
+            font_size,
             text_left + visual.positions[run.char_start],
             baseline,
             &line[run.byte_start..run.byte_end],
@@ -611,12 +683,13 @@ fn draw_preedit(
     baseline: f32,
     row: Rect,
     indent: IndentStyle,
+    font_size: f32,
     background: Color,
     palette: &Palette,
     clip: Rect,
 ) {
     let text = preedit.text.replace(['\n', '\r'], " ");
-    let positions = line_positions(frame, &text, indent);
+    let positions = line_positions(frame, &text, indent, font_size);
     let width = *positions.last().unwrap_or(&0.0);
     // Composition is an insertion preview. Clear the same span first so the
     // uncommitted glyphs never overprint the original text after the caret.
@@ -650,7 +723,7 @@ fn draw_preedit(
     }
     frame.text(
         FontKind::Mono,
-        CODE_FONT,
+        font_size,
         x,
         baseline,
         &text,
@@ -689,6 +762,7 @@ fn draw_empty_editor(
     output: &mut DrawOutput,
 ) {
     let area = layout.editor_viewport;
+    let metrics = layout.metrics;
     if area.w <= 0.0 || area.h <= 0.0 {
         return;
     }
@@ -701,14 +775,14 @@ fn draw_empty_editor(
         area.x + 12.0,
         (area.y + area.h * 0.42).round(),
         (area.w - 24.0).max(0.0),
-        28.0,
+        metrics.small_button_size + 4.0,
     );
-    let title_width = frame.measure(FontKind::Ui, UI_FONT, title);
+    let title_width = frame.measure(FontKind::Ui, metrics.ui_font_size, title);
     frame.text(
         FontKind::Ui,
-        UI_FONT,
+        metrics.ui_font_size,
         (title_row.x + (title_row.w - title_width) / 2.0).max(title_row.x),
-        centered_baseline(frame, FontKind::Ui, UI_FONT, title_row),
+        centered_baseline(frame, FontKind::Ui, metrics.ui_font_size, title_row),
         title,
         palette.text_muted,
         area,
@@ -724,13 +798,20 @@ fn draw_empty_editor(
     };
     let total_width = choices
         .iter()
-        .map(|(label, _)| frame.measure(FontKind::Ui, UI_FONT_SMALL, label) + 24.0)
+        .map(|(label, _)| {
+            frame.measure(FontKind::Ui, metrics.ui_font_small, label) + metrics.scale(24.0)
+        })
         .sum::<f32>()
-        + choices.len().saturating_sub(1) as f32 * 8.0;
-    let mut x = (area.x + (area.w - total_width) / 2.0).max(area.x + 8.0);
+        + choices.len().saturating_sub(1) as f32 * metrics.scale(8.0);
+    let mut x = (area.x + (area.w - total_width) / 2.0).max(area.x + metrics.scale(8.0));
     for &(label, action) in choices {
-        let width = frame.measure(FontKind::Ui, UI_FONT_SMALL, label) + 24.0;
-        let button = Rect::new(x, title_row.bottom() + 9.0, width, 28.0);
+        let width = frame.measure(FontKind::Ui, metrics.ui_font_small, label) + metrics.scale(24.0);
+        let button = Rect::new(
+            x,
+            title_row.bottom() + metrics.scale(9.0),
+            width,
+            metrics.small_button_size + 4.0,
+        );
         if hovered(state, button) {
             frame.rect_clipped(button, palette.hover, RADIUS_ROW, area);
         } else {
@@ -738,25 +819,27 @@ fn draw_empty_editor(
         }
         frame.text(
             FontKind::Ui,
-            UI_FONT_SMALL,
-            button.x + 12.0,
-            centered_baseline(frame, FontKind::Ui, UI_FONT_SMALL, button),
+            metrics.ui_font_small,
+            button.x + metrics.scale(12.0),
+            centered_baseline(frame, FontKind::Ui, metrics.ui_font_small, button),
             label,
             palette.text,
             area,
         );
         push_clipped_hit(&mut output.hits, button, area, action);
-        x += width + 8.0;
+        x += width + metrics.scale(8.0);
     }
 }
 
 pub(crate) fn document_content_height(model: &dyn UiModel, state: &ShellState) -> f32 {
+    let shell_metrics = ShellMetrics::new(model.typography().clamped_ui_font_size());
     let Some(document_index) = model.active_document_index() else {
-        return NEW_BLOCK_HEIGHT;
+        return new_block_height(shell_metrics);
     };
     let Some(document) = model.document(document_index) else {
-        return NEW_BLOCK_HEIGHT;
+        return new_block_height(shell_metrics);
     };
+    let metrics = EditorMetrics::new(model.options());
     block_line_counts(
         model,
         document_index,
@@ -765,9 +848,9 @@ pub(crate) fn document_content_height(model: &dyn UiModel, state: &ShellState) -
         state,
     )
     .into_iter()
-    .map(block_height)
+    .map(|lines| block_height(lines, metrics))
     .sum::<f32>()
-        + NEW_BLOCK_HEIGHT
+        + new_block_height(shell_metrics)
 }
 
 /// Active caret row in editor-content coordinates, before viewport scrolling.
@@ -777,10 +860,11 @@ pub(crate) fn active_caret_content_rect(model: &dyn UiModel, state: &ShellState)
     let editor = model.active_editor()?;
     let active = document.current_block_index;
     model.block(document_index, active)?;
+    let metrics = EditorMetrics::new(model.options());
     let preceding = block_line_counts(model, document_index, document, Some(editor), state)
         .into_iter()
         .take(active)
-        .map(block_height)
+        .map(|lines| block_height(lines, metrics))
         .sum::<f32>();
     let line = editor
         .selection
@@ -789,9 +873,9 @@ pub(crate) fn active_caret_content_rect(model: &dyn UiModel, state: &ShellState)
         .min(editor.text.line_count().saturating_sub(1));
     Some(Rect::new(
         0.0,
-        preceding + BLOCK_TOP_PAD + line as f32 * LINE_HEIGHT + 2.0,
+        preceding + BLOCK_TOP_PAD + line as f32 * metrics.line_height + 2.0,
         1.5,
-        (LINE_HEIGHT - 4.0).max(1.0),
+        (metrics.line_height - 4.0).max(1.0),
     ))
 }
 

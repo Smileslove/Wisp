@@ -129,6 +129,8 @@ pub(crate) struct LineVisualKey {
     pub(crate) language: Language,
     pub(crate) theme: ThemeMode,
     pub(crate) indent: IndentStyle,
+    pub(crate) font_size: u32,
+    pub(crate) font_revision: u64,
     pub(crate) scale: u32,
 }
 

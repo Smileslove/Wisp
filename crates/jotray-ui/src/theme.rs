@@ -25,6 +25,8 @@ pub(crate) struct Palette {
     pub editor_bg: Color,
     /// Active document tab fill.
     pub tab_fill: Color,
+    /// Neutral raised surface used by settings navigation and grouped rows.
+    pub group_bg: Color,
     /// Divider between adjacent unselected document tabs.
     pub tab_divider: Color,
     /// Subtle separators.
@@ -45,6 +47,16 @@ pub(crate) struct Palette {
     pub selected: Color,
     /// Inactive selected row.
     pub selected_unfocused: Color,
+    /// Neutral selection used by settings when keyboard focus is elsewhere.
+    pub selected_inactive: Color,
+    /// Off-state settings switch track.
+    pub switch_off: Color,
+    /// Settings switch knob.
+    pub switch_knob: Color,
+    /// Strong modal scrim used behind the large settings panel.
+    pub scrim_strong: Color,
+    /// Soft card shadow used by modal panels.
+    pub shadow: Color,
     /// Block and subtle UI separators.
     pub separator: Color,
     /// Ordinary line numbers.

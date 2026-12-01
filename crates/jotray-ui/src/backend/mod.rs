@@ -7,11 +7,64 @@
 //! Concrete Winc renderer adapter used by Jotray's retained shell.
 
 use std::f32::consts::{FRAC_PI_2, PI};
+use std::sync::OnceLock;
 use std::time::Instant;
 
 use winc_render::{FontSpec, FontWeights, Frame, Renderer};
 
-use crate::{Rect, ThemeMode, Window};
+use crate::{Rect, ThemeMode, TypographyOptions, Window};
+
+/// One installed font family exposed to the Jotray settings UI.
+///
+/// This deliberately mirrors only the stable information the UI needs and
+/// keeps the vendored renderer's font-file details behind the adapter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FontFamily {
+    /// Installed family name accepted by [`UiRenderer::sync_typography`].
+    pub name: &'static str,
+    /// Whether the regular face reports fixed-width Latin glyphs.
+    pub monospace: bool,
+}
+
+static FONT_CATALOG: OnceLock<Vec<FontFamily>> = OnceLock::new();
+
+/// Load and cache the installed font catalog.
+///
+/// The first call may scan system fonts and is therefore intended for a
+/// background thread. Later calls return the cached slice immediately.
+pub fn load_font_catalog() -> &'static [FontFamily] {
+    FONT_CATALOG
+        .get_or_init(|| {
+            let installed: &'static [winc_render::FontFamily] = winc_render::installed_fonts();
+            installed
+                .iter()
+                .map(|family| FontFamily {
+                    name: family.name.as_str(),
+                    monospace: family.monospace,
+                })
+                .collect()
+        })
+        .as_slice()
+}
+
+/// Return the loaded font catalog without initiating or waiting for a scan.
+pub fn font_catalog() -> Option<&'static [FontFamily]> {
+    FONT_CATALOG.get().map(Vec::as_slice)
+}
+
+fn custom_fonts_ready(
+    catalog: Option<&[FontFamily]>,
+    editor_family: &str,
+    ui_family: &str,
+) -> bool {
+    (editor_family.is_empty() && ui_family.is_empty()) || catalog.is_some()
+}
+
+fn requested_font(catalog: &[FontFamily], family: &str) -> Option<FontSpec> {
+    let installed = catalog.iter().find(|installed| installed.name == family)?;
+    let font = FontSpec::Name(installed.name.to_owned());
+    font.check().is_ok().then_some(font)
+}
 
 /// UI-owned color value. Winc conversion stays in this module.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -152,6 +205,9 @@ pub struct ImageView<'a> {
 /// Jotray-owned concrete renderer facade.
 pub struct UiRenderer {
     inner: Renderer,
+    editor_font_family: String,
+    ui_font_family: String,
+    font_revision: u64,
 }
 
 impl UiRenderer {
@@ -171,7 +227,12 @@ impl UiRenderer {
                 terminal: normal,
             },
         )
-        .map(|inner| Self { inner })
+        .map(|inner| Self {
+            inner,
+            editor_font_family: String::new(),
+            ui_font_family: String::new(),
+            font_revision: 0,
+        })
     }
 
     /// Create an in-memory renderer for tests, previews, and benchmarks.
@@ -190,7 +251,12 @@ impl UiRenderer {
             None,
             Some(&ui_font),
         )
-        .map(|inner| Self { inner })
+        .map(|inner| Self {
+            inner,
+            editor_font_family: String::new(),
+            ui_font_family: String::new(),
+            font_revision: 0,
+        })
     }
 
     /// Return the current logical target size.
@@ -206,6 +272,59 @@ impl UiRenderer {
     /// Update the renderer background for a theme change.
     pub fn set_theme(&mut self, theme: ThemeMode) {
         self.inner.set_background(theme.background().native());
+    }
+
+    /// Synchronize editor and shell font families with application settings.
+    ///
+    /// Interface size is layout state and does not reload fonts. Empty family
+    /// names preserve the existing WinC choices. A non-empty family is delayed
+    /// while the background font catalog is unavailable, returning `Ok(false)`
+    /// without changing or recording the request; callers should redraw after
+    /// catalog loading completes. Once loaded, names absent from the catalog
+    /// safely fall back to the defaults without initiating another font scan.
+    /// The return value is true only when a family change rebuilt the fonts.
+    pub fn sync_typography(&mut self, options: TypographyOptions<'_>) -> Result<bool, String> {
+        let editor_family = options.editor_font_family.trim();
+        let ui_family = options.ui_font_family.trim();
+        if self.editor_font_family == editor_family && self.ui_font_family == ui_family {
+            return Ok(false);
+        }
+
+        let catalog = font_catalog();
+        if !custom_fonts_ready(catalog, editor_family, ui_family) {
+            return Ok(false);
+        }
+        let catalog = catalog.unwrap_or_default();
+        let mono = requested_font(catalog, editor_family)
+            .into_iter()
+            .collect::<Vec<_>>();
+        let shell = shell_font();
+        let mut ui = requested_font(catalog, ui_family)
+            .into_iter()
+            .collect::<Vec<_>>();
+        ui.push(shell);
+        let normal = winc_render::FONT_WEIGHT_NORMAL;
+        self.inner.set_fonts(
+            &mono,
+            &ui,
+            &[],
+            FontWeights {
+                ui: normal,
+                editor: normal,
+                terminal: normal,
+            },
+        )?;
+        self.editor_font_family.clear();
+        self.editor_font_family.push_str(editor_family);
+        self.ui_font_family.clear();
+        self.ui_font_family.push_str(ui_family);
+        self.font_revision = self.font_revision.wrapping_add(1);
+        Ok(true)
+    }
+
+    /// Monotonic revision of the successfully loaded editor/UI font set.
+    pub(crate) fn font_revision(&self) -> u64 {
+        self.font_revision
     }
 
     /// Tell the native target whether its window is foreground.
@@ -238,8 +357,12 @@ impl UiRenderer {
     }
 
     pub(crate) fn draw(&mut self, paint: impl FnOnce(&mut Painter<'_, '_>)) -> bool {
+        let font_revision = self.font_revision;
         self.inner.draw(|frame| {
-            let mut painter = Painter { frame };
+            let mut painter = Painter {
+                frame,
+                font_revision,
+            };
             paint(&mut painter);
         })
     }
@@ -249,9 +372,14 @@ impl UiRenderer {
 /// never on `winc_render::Frame`.
 pub(crate) struct Painter<'frame, 'canvas> {
     frame: &'frame mut Frame<'canvas>,
+    font_revision: u64,
 }
 
 impl Painter<'_, '_> {
+    pub fn font_revision(&self) -> u64 {
+        self.font_revision
+    }
+
     pub fn scale(&self) -> f32 {
         self.frame.scale()
     }
@@ -263,6 +391,14 @@ impl Painter<'_, '_> {
     pub fn rounded(&mut self, rect: Rect, color: Color, radius: f32) {
         self.frame
             .rounded(native_rect(rect), color.native(), radius);
+    }
+
+    /// Draw a soft rounded-rectangle shadow behind an opaque UI card.
+    pub fn shadow(&mut self, rect: Rect, radius: f32, blur: f32, offset: f32, color: Color) {
+        let rect = native_rect(rect);
+        let covered = self.frame.covered(rect, radius);
+        self.frame
+            .shadow(rect, radius, blur, offset, color.native(), Some(covered));
     }
 
     pub fn rect_clipped(&mut self, rect: Rect, color: Color, radius: f32, clip: Rect) {
@@ -348,8 +484,12 @@ impl Painter<'_, '_> {
     }
 
     pub fn within<R>(&mut self, clip: Rect, paint: impl FnOnce(&mut Painter<'_, '_>) -> R) -> R {
+        let font_revision = self.font_revision;
         self.frame.within(native_rect(clip), |frame| {
-            let mut painter = Painter { frame };
+            let mut painter = Painter {
+                frame,
+                font_revision,
+            };
             paint(&mut painter)
         })
     }
@@ -428,5 +568,78 @@ mod tests {
             .argb
             .iter()
             .all(|&pixel| pixel == 0xffe9_ebef));
+    }
+
+    #[test]
+    fn typography_reload_ignores_size_and_revises_painters_on_family_change() {
+        let mut renderer = UiRenderer::offscreen(80.0, 40.0, 1.0, ThemeMode::Dark)
+            .expect("offscreen renderer must initialize");
+        assert_eq!(renderer.font_revision(), 0);
+        assert!(!renderer
+            .sync_typography(TypographyOptions {
+                ui_font_size: 24,
+                ..TypographyOptions::default()
+            })
+            .expect("size-only typography changes must not reload fonts"));
+
+        let catalog = load_font_catalog();
+        let family = catalog
+            .iter()
+            .find(|family| family.monospace)
+            .or_else(|| catalog.first())
+            .expect("the platform font catalog must not be empty")
+            .name;
+        assert!(renderer
+            .sync_typography(TypographyOptions {
+                editor_font_family: family,
+                ..TypographyOptions::default()
+            })
+            .expect("an available family must reload"));
+        assert_eq!(renderer.font_revision(), 1);
+
+        let mut painter_revision = None;
+        assert!(renderer.draw(|painter| painter_revision = Some(painter.font_revision())));
+        assert_eq!(painter_revision, Some(1));
+        assert!(!renderer
+            .sync_typography(TypographyOptions {
+                editor_font_family: family,
+                ui_font_size: 10,
+                ..TypographyOptions::default()
+            })
+            .expect("repeating families must be a no-op"));
+    }
+
+    #[test]
+    fn missing_configured_families_fall_back_to_drawable_defaults() {
+        let _ = load_font_catalog();
+        let mut renderer = UiRenderer::offscreen(120.0, 40.0, 1.0, ThemeMode::Dark)
+            .expect("offscreen renderer must initialize");
+        let missing = "Jotray Definitely Missing Family 3f96d6b8";
+        assert!(renderer
+            .sync_typography(TypographyOptions {
+                editor_font_family: missing,
+                ui_font_family: missing,
+                ui_font_size: 14,
+            })
+            .expect("stale family names must use renderer fallbacks"));
+        let mut widths = None;
+        assert!(renderer.draw(|painter| {
+            widths = Some((
+                painter.measure(FontKind::Mono, 14.0, "fallback"),
+                painter.measure(FontKind::Ui, 14.0, "fallback"),
+            ));
+        }));
+        let (editor, ui) = widths.expect("paint callback must run");
+        assert!(editor.is_finite() && editor > 0.0);
+        assert!(ui.is_finite() && ui > 0.0);
+    }
+
+    #[test]
+    fn custom_families_wait_for_a_catalog_without_resolving_unknown_names() {
+        assert!(custom_fonts_ready(None, "", ""));
+        assert!(!custom_fonts_ready(None, "Persisted Editor", ""));
+        assert!(!custom_fonts_ready(None, "", "Persisted UI"));
+        assert!(custom_fonts_ready(Some(&[]), "Persisted Editor", ""));
+        assert!(requested_font(&[], "Persisted Editor").is_none());
     }
 }

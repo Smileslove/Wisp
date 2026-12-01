@@ -23,6 +23,10 @@ fn preview_cli_uses_actual_offscreen_path_without_touching_data_dir() -> Result<
         OsString::from("420"),
         OsString::from("--scene"),
         OsString::from("settings-menu"),
+        OsString::from("--ui-size"),
+        OsString::from("24"),
+        OsString::from("--editor-font"),
+        OsString::from("Jotray nonexistent font QA"),
     ];
 
     jotray::run_with_args(arguments)?;
@@ -36,6 +40,16 @@ fn preview_cli_uses_actual_offscreen_path_without_touching_data_dir() -> Result<
 
 #[test]
 fn parser_rejects_preview_only_flags_without_preview() {
-    let options = ["jotray", "--scale", "1"].map(OsString::from);
+    for flag in [
+        "--scale",
+        "--ui-size",
+        "--editor-size",
+        "--ui-font",
+        "--editor-font",
+    ] {
+        let options = ["jotray", flag, "14"].map(OsString::from);
+        assert!(CliOptions::parse_from(options).is_err());
+    }
+    let options = ["jotray", "--preview", "out.png", "--ui-size", "25"].map(OsString::from);
     assert!(CliOptions::parse_from(options).is_err());
 }

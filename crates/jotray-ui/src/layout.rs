@@ -50,12 +50,81 @@ pub const UI_FONT: f32 = 14.0;
 pub const UI_FONT_SMALL: f32 = UI_FONT - 1.0;
 /// Winc's 13px-to-20px line-height ratio.
 pub const LINE_HEIGHT_RATIO: f32 = 20.0 / 13.0;
-/// Code line height, rounded to a whole logical pixel.
+/// Code line height using Winc's original proportional metric.
 pub const LINE_HEIGHT: f32 = CODE_FONT * LINE_HEIGHT_RATIO;
 /// Vertical breathing room before a block's first editor line.
 pub const BLOCK_TOP_PAD: f32 = 8.0;
 /// Vertical breathing room after a block's last line.
 pub const BLOCK_BOTTOM_PAD: f32 = 8.0;
+
+/// Minimum configurable interface font size.
+pub const MIN_UI_FONT_SIZE: u32 = 10;
+/// Maximum configurable interface font size.
+pub const MAX_UI_FONT_SIZE: u32 = 24;
+
+/// Font and control geometry derived from the configured interface size.
+///
+/// A size of 14 reproduces the original WinC-derived geometry exactly. Larger
+/// controls grow by the font-size delta, keeping the shell compact while
+/// leaving enough vertical room for the selected face.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShellMetrics {
+    /// Clamped interface font size in logical pixels.
+    pub ui_font_size: f32,
+    /// Secondary interface font size in logical pixels.
+    pub ui_font_small: f32,
+    /// Ratio between the configured size and the default 14-pixel size.
+    pub scale_factor: f32,
+    /// Top bar height.
+    pub top_bar_height: f32,
+    /// Bottom status bar height.
+    pub status_height: f32,
+    /// Standard sidebar row height.
+    pub row_height: f32,
+    /// Capsule tab height.
+    pub tab_height: f32,
+    /// Gap between document tabs.
+    pub tab_gap: f32,
+    /// Main square toolbar-button size.
+    pub button_size: f32,
+    /// Compact square toolbar-button size.
+    pub small_button_size: f32,
+    /// Popup-menu row height.
+    pub menu_row_height: f32,
+}
+
+impl ShellMetrics {
+    /// Derive shell metrics from an interface size, clamped to 10–24 pixels.
+    pub fn new(ui_font_size: u32) -> Self {
+        let ui_font_size = ui_font_size.clamp(MIN_UI_FONT_SIZE, MAX_UI_FONT_SIZE) as f32;
+        let delta = ui_font_size - UI_FONT;
+        let grow = |base: f32| (base + delta).max(ui_font_size + 4.0);
+        Self {
+            ui_font_size,
+            ui_font_small: (ui_font_size - 1.0).max(9.0),
+            scale_factor: ui_font_size / UI_FONT,
+            top_bar_height: grow(TOP_BAR),
+            status_height: grow(STATUS_HEIGHT),
+            row_height: grow(ROW_HEIGHT),
+            tab_height: grow(TAB_HEIGHT),
+            tab_gap: TAB_GAP * (ui_font_size / UI_FONT),
+            button_size: grow(BUTTON),
+            small_button_size: grow(BUTTON_SMALL),
+            menu_row_height: grow(26.0),
+        }
+    }
+
+    /// Scale a default-14-pixel spacing or dimension proportionally.
+    pub fn scale(self, value: f32) -> f32 {
+        value * self.scale_factor
+    }
+}
+
+impl Default for ShellMetrics {
+    fn default() -> Self {
+        Self::new(UI_FONT as u32)
+    }
+}
 
 /// Default right edge of macOS traffic lights in logical pixels.
 #[cfg(target_os = "macos")]
@@ -70,6 +139,8 @@ pub const TRAFFIC_LIGHTS_GAP: f32 = 16.0;
 /// Winc-style two-island shell geometry.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Layout {
+    /// Font and control metrics used to construct this layout.
+    pub metrics: ShellMetrics,
     /// Logical window width.
     pub width: f32,
     /// Logical window height.
@@ -99,20 +170,50 @@ pub struct Layout {
 }
 
 impl Layout {
+    /// Clamp a requested sidebar width using the same font-aware limits as painting.
+    pub fn clamped_sidebar_width(width: f32, sidebar_width: f32, ui_font_size: u32) -> f32 {
+        let metrics = ShellMetrics::new(ui_font_size);
+        let width = width.max(0.0);
+        let width_growth = (metrics.ui_font_size - UI_FONT).max(0.0) * 4.0;
+        let min_sidebar_width = MIN_SIDEBAR_WIDTH + width_growth;
+        let max_sidebar = (width - 320.0 - width_growth).max(min_sidebar_width);
+        let hard_max_sidebar = (width - ISLAND_MARGIN).max(0.0);
+        sidebar_width
+            .max(min_sidebar_width)
+            .min(max_sidebar)
+            .min(hard_max_sidebar)
+            .round()
+    }
+
     /// Compute shell geometry in logical pixels.
     pub fn new(width: f32, height: f32, sidebar_visible: bool, sidebar_width: f32) -> Self {
+        Self::with_ui_font_size(
+            width,
+            height,
+            sidebar_visible,
+            sidebar_width,
+            UI_FONT as u32,
+        )
+    }
+
+    /// Compute shell geometry using the requested interface font size.
+    pub fn with_ui_font_size(
+        width: f32,
+        height: f32,
+        sidebar_visible: bool,
+        sidebar_width: f32,
+        ui_font_size: u32,
+    ) -> Self {
+        let metrics = ShellMetrics::new(ui_font_size);
         let width = width.max(0.0);
         let height = height.max(0.0);
         let window = Rect::new(0.0, 0.0, width, height);
-        let status_y = (height - STATUS_HEIGHT).max(0.0);
+        let status_y = (height - metrics.status_height).max(0.0);
         let status = Rect::new(0.0, status_y, width, height - status_y);
         let body_height = status_y;
+        let top_bar_end = ISLAND_MARGIN + metrics.top_bar_height;
 
-        let max_sidebar = (width - 320.0).max(MIN_SIDEBAR_WIDTH);
-        let sidebar_width = sidebar_width
-            .max(MIN_SIDEBAR_WIDTH)
-            .min(max_sidebar)
-            .round();
+        let sidebar_width = Self::clamped_sidebar_width(width, sidebar_width, ui_font_size);
         let visible_width = if sidebar_visible { sidebar_width } else { 0.0 };
 
         let sidebar = if sidebar_visible {
@@ -128,9 +229,9 @@ impl Layout {
         let tree = if sidebar_visible {
             Rect::new(
                 sidebar.x,
-                TOP_BAR_END,
+                top_bar_end,
                 sidebar.w,
-                (body_height - TOP_BAR_END).max(0.0),
+                (body_height - top_bar_end).max(0.0),
             )
         } else {
             Rect::default()
@@ -138,32 +239,36 @@ impl Layout {
 
         let main_x = (visible_width + ISLAND_GAP / 2.0).max(ISLAND_MARGIN);
         let main_width = (width - ISLAND_MARGIN - main_x).max(0.0);
-        let top_bar = Rect::new(main_x, ISLAND_MARGIN, main_width, TOP_BAR);
+        let top_bar = Rect::new(main_x, ISLAND_MARGIN, main_width, metrics.top_bar_height);
         let editor = Rect::new(
             main_x,
-            TOP_BAR_END,
+            top_bar_end,
             main_width,
-            (body_height - TOP_BAR_END).max(0.0),
+            (body_height - top_bar_end).max(0.0),
         );
         let editor_viewport = editor.inset(0.0, 0.0);
 
         let button_x = if TRAFFIC_LIGHTS_END > 0.0 {
-            TRAFFIC_LIGHTS_END + TRAFFIC_LIGHTS_GAP - (BUTTON - 16.0) / 2.0
+            TRAFFIC_LIGHTS_END + TRAFFIC_LIGHTS_GAP - (metrics.button_size - 16.0) / 2.0
         } else {
             ISLAND_MARGIN + 8.0
         };
-        let button_y = ISLAND_MARGIN + (TOP_BAR - BUTTON) / 2.0;
-        let sidebar_button = Rect::new(button_x, button_y, BUTTON, BUTTON);
+        let button_y = ISLAND_MARGIN + (metrics.top_bar_height - metrics.button_size) / 2.0;
+        let sidebar_button =
+            Rect::new(button_x, button_y, metrics.button_size, metrics.button_size);
 
-        let tabs_x = (main_x + 7.0).max(sidebar_button.right() + TAB_GAP);
+        let tabs_x = (main_x + metrics.scale(7.0))
+            .max(sidebar_button.right() + metrics.tab_gap)
+            .min(top_bar.right());
         let tabs = Rect::new(
             tabs_x,
             ISLAND_MARGIN,
-            (top_bar.right() - 8.0 - tabs_x).max(0.0),
-            TOP_BAR,
+            (top_bar.right() - metrics.scale(8.0) - tabs_x).max(0.0),
+            metrics.top_bar_height,
         );
 
         Self {
+            metrics,
             width,
             height,
             window,
@@ -192,12 +297,12 @@ impl Layout {
 
     /// Top-bar rectangle for a capsule tab.
     pub fn tab_rect(&self, index: usize, width: f32) -> Rect {
-        let y = self.top_bar.y + (TOP_BAR - TAB_HEIGHT) / 2.0;
+        let y = self.top_bar.y + (self.metrics.top_bar_height - self.metrics.tab_height) / 2.0;
         Rect::new(
-            self.tabs.x + index as f32 * (width + TAB_GAP),
+            self.tabs.x + index as f32 * (width + self.metrics.tab_gap),
             y,
             width,
-            TAB_HEIGHT,
+            self.metrics.tab_height,
         )
     }
 }
@@ -243,6 +348,30 @@ mod tests {
     fn sidebar_width_obeys_winc_minimum() {
         let layout = Layout::new(900.0, 600.0, true, 80.0);
         assert_eq!(layout.sidebar_width, MIN_SIDEBAR_WIDTH);
+    }
+
+    #[test]
+    fn default_metrics_preserve_winc_geometry() {
+        assert_eq!(ShellMetrics::new(14), ShellMetrics::default());
+        assert_eq!(ShellMetrics::new(14).top_bar_height, TOP_BAR);
+        assert_eq!(ShellMetrics::new(14).status_height, STATUS_HEIGHT);
+        assert_eq!(ShellMetrics::new(14).row_height, ROW_HEIGHT);
+        assert_eq!(ShellMetrics::new(14).tab_height, TAB_HEIGHT);
+    }
+
+    #[test]
+    fn maximum_font_grows_controls_and_keeps_narrow_rectangles_valid() {
+        let layout = Layout::with_ui_font_size(180.0, 240.0, true, 300.0, 99);
+        assert_eq!(layout.metrics.ui_font_size, MAX_UI_FONT_SIZE as f32);
+        assert!(layout.top_bar.h > TOP_BAR);
+        assert!(layout.status.h > STATUS_HEIGHT);
+        assert!(layout.editor.w >= 0.0 && layout.editor.h >= 0.0);
+        assert!(layout.tabs.w >= 0.0 && layout.tabs.h >= 0.0);
+        assert!(layout.sidebar.right() <= layout.window.right());
+        assert!(layout.top_bar.x <= layout.window.right());
+        assert!(layout.tabs.x <= layout.top_bar.right());
+        assert!(layout.sidebar_button.x >= TRAFFIC_LIGHTS_END);
+        assert!(layout.sidebar_button.bottom() <= layout.top_bar.bottom());
     }
 
     #[test]

@@ -5,14 +5,13 @@
 //! Menus component painting.
 
 use crate::backend::{FontKind, Painter, Stroke};
-use crate::layout::{Layout, RADIUS_ROW, RADIUS_TAB, UI_FONT_SMALL};
+use crate::layout::{Layout, ShellMetrics, RADIUS_ROW, RADIUS_TAB};
 use crate::state::OpenMenu;
 use crate::theme::Palette;
 use crate::{HitRegion, HitTarget, IndentStyle, LineEnding, Rect, ShellState, UiModel};
 
 use super::common::{active_block, centered_baseline, draw_elided, draw_outline, hovered};
 
-const POPUP_ROW: f32 = 26.0;
 const POPUP_PAD: f32 = 5.0;
 
 const LANGUAGES: &[(&str, &str)] = &[
@@ -57,54 +56,46 @@ pub(super) fn draw_overlays(
     palette: &Palette,
     hits: &mut Vec<HitRegion>,
 ) {
+    let metrics = layout.metrics;
+    let popup_pad = metrics.scale(POPUP_PAD);
+    let popup_row_height = metrics.menu_row_height;
     let Some(menu) = state.open_menu else {
         return;
     };
     match menu {
-        OpenMenu::Settings => {
-            let Some(anchor) = action_rect(hits, HitTarget::ToggleSettingsMenu) else {
-                return;
-            };
-            let choices = [
-                ("显示侧栏", state.sidebar_visible, HitTarget::ToggleSidebar),
-                ("深色模式", state.theme.is_dark(), HitTarget::ToggleTheme),
-            ];
-            let card = popup_above(
-                anchor,
-                132.0,
-                POPUP_PAD * 2.0 + POPUP_ROW * choices.len() as f32,
-                layout.window,
-            );
-            draw_popup(frame, card, palette, layout.window);
-            for (index, (label, selected, action)) in choices.into_iter().enumerate() {
-                let row = popup_row(card, index);
-                draw_menu_row(frame, row, label, selected, true, state, palette, card);
-                hits.push((row, action));
-            }
-        }
         OpenMenu::Language => {
             let Some(anchor) = action_rect(hits, HitTarget::ToggleLanguageMenu) else {
                 return;
             };
-            let columns = 2usize;
-            let rows = LANGUAGES.len().div_ceil(columns);
-            let width = 236.0f32.min(layout.width - 12.0);
-            let height = POPUP_PAD * 2.0 + rows as f32 * POPUP_ROW;
-            let card = popup_above(anchor, width, height, layout.window);
+            let natural_rows = LANGUAGES.len().div_ceil(2);
+            let available_height = (anchor.y - layout.window.y - metrics.scale(12.0))
+                .max(popup_row_height + popup_pad * 2.0);
+            let rows_that_fit = ((available_height - popup_pad * 2.0) / popup_row_height)
+                .floor()
+                .max(1.0) as usize;
+            let rows = natural_rows.min(rows_that_fit);
+            let columns = LANGUAGES.len().div_ceil(rows);
+            let width = metrics
+                .scale(118.0 * columns as f32)
+                .min((layout.width - metrics.scale(12.0)).max(0.0));
+            let height = popup_pad * 2.0 + rows as f32 * popup_row_height;
+            let card = popup_above(anchor, width, height, layout.window, metrics);
             draw_popup(frame, card, palette, layout.window);
             let active = active_block(model).map(|(_, _, block)| block.language);
-            let column_width = (card.w - POPUP_PAD * 2.0) / columns as f32;
+            let column_width = (card.w - popup_pad * 2.0) / columns as f32;
             for (index, &(label, hint)) in LANGUAGES.iter().enumerate() {
                 let column = index / rows;
                 let row_index = index % rows;
                 let row = Rect::new(
-                    card.x + POPUP_PAD + column as f32 * column_width,
-                    card.y + POPUP_PAD + row_index as f32 * POPUP_ROW,
+                    card.x + popup_pad + column as f32 * column_width,
+                    card.y + popup_pad + row_index as f32 * popup_row_height,
                     column_width,
-                    POPUP_ROW,
+                    popup_row_height,
                 );
                 let selected = active.is_some_and(|active| language_hint_matches(active, hint));
-                draw_menu_row(frame, row, label, selected, true, state, palette, card);
+                draw_menu_row(
+                    frame, row, label, selected, true, state, palette, card, metrics,
+                );
                 hits.push((row, HitTarget::SetLanguage(hint)));
             }
         }
@@ -114,9 +105,10 @@ pub(super) fn draw_overlays(
             };
             let card = popup_above(
                 anchor,
-                132.0,
-                POPUP_PAD * 2.0 + POPUP_ROW * 2.0,
+                metrics.scale(132.0),
+                popup_pad * 2.0 + popup_row_height * 2.0,
                 layout.window,
+                metrics,
             );
             draw_popup(frame, card, palette, layout.window);
             let current = model.options().line_ending;
@@ -127,7 +119,7 @@ pub(super) fn draw_overlays(
             .into_iter()
             .enumerate()
             {
-                let row = popup_row(card, index);
+                let row = popup_row(card, index, metrics);
                 draw_menu_row(
                     frame,
                     row,
@@ -137,6 +129,7 @@ pub(super) fn draw_overlays(
                     state,
                     palette,
                     card,
+                    metrics,
                 );
                 hits.push((row, HitTarget::SetLineEnding(value)));
             }
@@ -153,14 +146,15 @@ pub(super) fn draw_overlays(
             ];
             let card = popup_above(
                 anchor,
-                148.0,
-                POPUP_PAD * 2.0 + POPUP_ROW * choices.len() as f32,
+                metrics.scale(148.0),
+                popup_pad * 2.0 + popup_row_height * choices.len() as f32,
                 layout.window,
+                metrics,
             );
             draw_popup(frame, card, palette, layout.window);
             let current = model.options().indent;
             for (index, (label, value)) in choices.into_iter().enumerate() {
-                let row = popup_row(card, index);
+                let row = popup_row(card, index, metrics);
                 draw_menu_row(
                     frame,
                     row,
@@ -170,6 +164,7 @@ pub(super) fn draw_overlays(
                     state,
                     palette,
                     card,
+                    metrics,
                 );
                 hits.push((row, HitTarget::SetIndent(value)));
             }
@@ -184,24 +179,26 @@ fn action_rect(hits: &[HitRegion], action: HitTarget) -> Option<Rect> {
         .map(|(rect, _)| *rect)
 }
 
-fn popup_above(anchor: Rect, width: f32, height: f32, window: Rect) -> Rect {
+fn popup_above(anchor: Rect, width: f32, height: f32, window: Rect, metrics: ShellMetrics) -> Rect {
+    let margin = metrics.scale(6.0);
     let x = (anchor.right() - width)
-        .min(window.right() - 6.0 - width)
-        .max(window.x + 6.0);
+        .min(window.right() - margin - width)
+        .max(window.x + margin);
     Rect::new(
         x,
-        (anchor.y - height - 3.0).max(window.y + 6.0),
+        (anchor.y - height - metrics.scale(3.0)).max(window.y + margin),
         width,
         height,
     )
 }
 
-fn popup_row(card: Rect, index: usize) -> Rect {
+fn popup_row(card: Rect, index: usize, metrics: ShellMetrics) -> Rect {
+    let pad = metrics.scale(POPUP_PAD);
     Rect::new(
-        card.x + POPUP_PAD,
-        card.y + POPUP_PAD + index as f32 * POPUP_ROW,
-        card.w - POPUP_PAD * 2.0,
-        POPUP_ROW,
+        card.x + pad,
+        card.y + pad + index as f32 * metrics.menu_row_height,
+        card.w - pad * 2.0,
+        metrics.menu_row_height,
     )
 }
 
@@ -219,27 +216,28 @@ fn draw_menu_row(
     state: &ShellState,
     palette: &Palette,
     clip: Rect,
+    metrics: ShellMetrics,
 ) {
     if selected {
         frame.rect_clipped(row, palette.selected_unfocused, RADIUS_ROW, clip);
     } else if enabled && hovered(state, row) {
         frame.rect_clipped(row, palette.hover, RADIUS_ROW, clip);
     }
-    let text_x = row.x + if selected { 28.0 } else { 9.0 };
+    let text_x = row.x + metrics.scale(if selected { 28.0 } else { 9.0 });
     if selected {
         frame.stroke(
             &[
                 Stroke::Line(
-                    row.x + 9.0,
+                    row.x + metrics.scale(9.0),
                     row.y + row.h / 2.0,
-                    row.x + 12.0,
-                    row.y + row.h / 2.0 + 3.0,
+                    row.x + metrics.scale(12.0),
+                    row.y + row.h / 2.0 + metrics.scale(3.0),
                 ),
                 Stroke::Line(
-                    row.x + 12.0,
-                    row.y + row.h / 2.0 + 3.0,
-                    row.x + 18.0,
-                    row.y + row.h / 2.0 - 4.0,
+                    row.x + metrics.scale(12.0),
+                    row.y + row.h / 2.0 + metrics.scale(3.0),
+                    row.x + metrics.scale(18.0),
+                    row.y + row.h / 2.0 - metrics.scale(4.0),
                 ),
             ],
             1.4,
@@ -250,11 +248,11 @@ fn draw_menu_row(
     draw_elided(
         frame,
         FontKind::Ui,
-        UI_FONT_SMALL,
+        metrics.ui_font_small,
         text_x,
-        centered_baseline(frame, FontKind::Ui, UI_FONT_SMALL, row),
+        centered_baseline(frame, FontKind::Ui, metrics.ui_font_small, row),
         label,
-        (row.right() - text_x - 7.0).max(0.0),
+        (row.right() - text_x - metrics.scale(7.0)).max(0.0),
         if enabled {
             palette.text
         } else {

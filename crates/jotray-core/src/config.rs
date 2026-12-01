@@ -11,8 +11,28 @@ pub struct Config {
     /// UI theme: "dark" or "light"
     pub theme: String,
 
-    /// Font size in pixels (12-20 recommended)
+    /// Editor font size in logical pixels (clamped to 10-32 when loaded or set)
     pub font_size: u32,
+
+    /// Editor font family; empty keeps the platform monospace default.
+    #[serde(default)]
+    pub editor_font_family: String,
+
+    /// Interface font family; empty keeps Jotray's WinC-style monospace default.
+    #[serde(default)]
+    pub ui_font_family: String,
+
+    /// Interface font size in logical pixels, independent of editor text.
+    #[serde(default = "default_ui_font_size")]
+    pub ui_font_size: u32,
+
+    /// Whether the editor displays line numbers
+    #[serde(default = "default_true")]
+    pub show_line_numbers: bool,
+
+    /// Whether the sidebar is visible
+    #[serde(default = "default_true")]
+    pub sidebar_visible: bool,
 
     /// Default window width in pixels
     pub window_width: u32,
@@ -48,7 +68,12 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             theme: "dark".to_string(),
-            font_size: 13,
+            font_size: 14,
+            editor_font_family: String::new(),
+            ui_font_family: String::new(),
+            ui_font_size: default_ui_font_size(),
+            show_line_numbers: true,
+            sidebar_visible: true,
             window_width: 900,
             window_height: 700,
             hotkey_toggle: if cfg!(target_os = "macos") {
@@ -75,7 +100,9 @@ impl Config {
     /// Load config from a TOML file
     pub fn load_from_file(path: impl AsRef<Path>) -> Result<Self> {
         let content = std::fs::read_to_string(path)?;
-        let config = toml::from_str(&content)?;
+        let mut config: Self = toml::from_str(&content)?;
+        config.set_font_size(config.font_size);
+        config.set_ui_font_size(config.ui_font_size);
         Ok(config)
     }
 
@@ -93,6 +120,11 @@ impl Config {
     /// Set the font size
     pub fn set_font_size(&mut self, size: u32) {
         self.font_size = size.clamp(10, 32);
+    }
+
+    /// Set interface text size without changing the editor's size.
+    pub fn set_ui_font_size(&mut self, size: u32) {
+        self.ui_font_size = size.clamp(10, 24);
     }
 
     /// Set window dimensions
@@ -119,6 +151,14 @@ fn default_indent_spaces() -> u8 {
     4
 }
 
+fn default_ui_font_size() -> u32 {
+    14
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,7 +167,9 @@ mod tests {
     fn test_default_config() {
         let config = Config::default();
         assert_eq!(config.theme, "dark");
-        assert_eq!(config.font_size, 13);
+        assert_eq!(config.font_size, 14);
+        assert!(config.show_line_numbers);
+        assert!(config.sidebar_visible);
         assert_eq!(config.auto_save_ms, 300);
         assert_eq!(config.indent_spaces, 4);
     }
@@ -150,11 +192,13 @@ mod tests {
         let loaded: Config = toml::from_str(&toml_str).unwrap();
         assert_eq!(config.theme, loaded.theme);
         assert_eq!(config.font_size, loaded.font_size);
+        assert_eq!(config.show_line_numbers, loaded.show_line_numbers);
+        assert_eq!(config.sidebar_visible, loaded.sidebar_visible);
         assert_eq!(config.indent_spaces, loaded.indent_spaces);
     }
 
     #[test]
-    fn test_legacy_config_defaults_indent_spaces() {
+    fn test_legacy_config_defaults_new_fields_and_round_trips() -> Result<()> {
         let legacy = r#"
 theme = "light"
 font_size = 15
@@ -165,8 +209,45 @@ auto_save_ms = 500
 remember_window_position = false
 "#;
 
-        let loaded: Config = toml::from_str(legacy).unwrap();
+        let loaded: Config = toml::from_str(legacy)?;
 
         assert_eq!(loaded.indent_spaces, 4);
+        assert!(loaded.editor_font_family.is_empty());
+        assert!(loaded.ui_font_family.is_empty());
+        assert_eq!(loaded.ui_font_size, 14);
+        assert!(loaded.show_line_numbers);
+        assert!(loaded.sidebar_visible);
+
+        let serialized = toml::to_string(&loaded)?;
+        let round_trip: Config = toml::from_str(&serialized)?;
+        assert_eq!(round_trip.font_size, 15);
+        assert!(round_trip.show_line_numbers);
+        assert!(round_trip.sidebar_visible);
+        Ok(())
+    }
+
+    #[test]
+    fn test_loading_clamps_invalid_font_size() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("config.toml");
+
+        Config {
+            font_size: 0,
+            ui_font_size: 0,
+            ..Config::default()
+        }
+        .save_to_file(&path)?;
+        let loaded = Config::load_from_file(&path)?;
+        assert_eq!((loaded.font_size, loaded.ui_font_size), (10, 10));
+
+        Config {
+            font_size: u32::MAX,
+            ui_font_size: u32::MAX,
+            ..Config::default()
+        }
+        .save_to_file(&path)?;
+        let loaded = Config::load_from_file(&path)?;
+        assert_eq!((loaded.font_size, loaded.ui_font_size), (32, 24));
+        Ok(())
     }
 }
