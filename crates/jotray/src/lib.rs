@@ -1,6 +1,7 @@
 //! Jotray desktop integration: persistence, native lifecycle, and offscreen QA.
 
 pub mod cli;
+mod format_worker;
 pub mod model;
 pub mod preview;
 mod runtime;

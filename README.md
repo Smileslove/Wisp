@@ -81,6 +81,11 @@ Tab 插入和显示宽度。状态栏最左侧的设置按钮打开 WinC 风格�
 面板支持 Tab / Shift+Tab 切换焦点、Enter / 空格操作控件、Esc 关闭；
 面板内的 ⌘F / Ctrl+F 聚焦设置搜索。快捷键目前用于查看，尚不支持自定义或全局呼出。
 
+编辑器使用 `Shift+Alt+F`（macOS 为 `⇧⌥F`）格式化当前块。当前 P0 只启用 WinC 的
+严格 JSON 格式化：Auto 识别为 JSON 或手动选择 JSON 时均可使用，缩进和换行遵循当前设置。
+格式化在单独线程执行并作为一次编辑事务写入，因此可一次撤销；若正文、语言或格式设置已改变，
+旧结果会被丢弃，不会覆盖更新的输入。其他语言通过独立 provider 后续接入。
+
 输入后自动在单个后台线程保存，只写改动的块正文；未修改的块文件保持不变。
 保存期间继续编辑不会被旧保存结果标记为已保存。退出会等待最新内容保存，
 失败时保留窗口和未保存状态，便于重试或复制。每个文件采用原子替换；工作区的
@@ -94,6 +99,7 @@ crates/jotray-ui/       WinC 风格布局、主题、控件绘制与命中
 crates/jotray-core/     笔记、块、工作区和本地存储
 crates/jotray-editor/   Ropey 文本编辑与撤销/重做
 crates/jotray-syntax/   WinC 语法规则的宿主适配、语言身份与有界 Auto 检测
+crates/jotray-format/   格式化 provider 契约与 WinC JSON 窄适配
 vendor/winc/            原样引入的 winc-core、winc-syntax、winc-render、winc-emoji
 ```
 
@@ -104,7 +110,8 @@ vendor/winc/            原样引入的 winc-core、winc-syntax、winc-render、
 UI 通过 `UiModel` / `TextLines` 只读契约获取显示信息，由应用 `ui_bridge` 适配真实数据。
 `jotray-ui` 不依赖笔记存储或 Editor；应用模型也不引用 UI 类型。侧栏、标签、编辑区、
 状态栏和菜单各有组件，缓存集中维护。渲染调用收在 UI backend，语法调用只收在
-`jotray-syntax`，应用、编辑器和 UI 组件不直接依赖上游语法类型。
+`jotray-syntax`，格式化调用只收在 `jotray-format`；应用、编辑器和 UI 组件不直接依赖
+上游 WinC 类型。
 
 扩展显示数据和交互时，从 [只读 UI 契约](crates/jotray-ui/src/view.rs) 和
 [语义动作](crates/jotray-ui/src/actions.rs) 开始，由

@@ -1,0 +1,18 @@
+[package]
+name = "jotray-format"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Code-formatting providers and WinC formatting adapters for Jotray"
+
+[dependencies]
+jotray-syntax.path = "../jotray-syntax"
+ropey.workspace = true
+winc-core.workspace = true
+
+[lib]
+name = "jotray_format"
+path = "src/lib.rs"

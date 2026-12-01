@@ -5,6 +5,7 @@ exclude = ["vendor/winc"]
 members = [
     "crates/jotray-core",
     "crates/jotray-syntax",
+    "crates/jotray-format",
     "crates/jotray-editor",
     "crates/jotray-ui",
     "crates/jotray",
@@ -33,6 +34,7 @@ ropey = "1.6"
 winit = "0.30"
 winc-render = { path = "vendor/winc/crates/winc-render" }
 winc-syntax = { path = "vendor/winc/crates/winc-syntax" }
+winc-core = { path = "vendor/winc/crates/winc-core" }
 
 # Utilities
 tracing = "0.1"

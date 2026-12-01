@@ -21,9 +21,14 @@ class BoundaryTests(unittest.TestCase):
         packages = [
             {"id": "ui", "name": "jotray-ui", "dependencies": [{"name": "winc-render"}]},
             {"id": "syntax", "name": "jotray-syntax", "dependencies": [{"name": "winc-syntax"}]},
+            {"id": "format", "name": "jotray-format", "dependencies": [{"name": "winc-core"}]},
         ]
-        metadata = {"workspace_members": ["ui", "syntax"], "packages": packages}
+        metadata = {"workspace_members": ["ui", "syntax", "format"], "packages": packages}
         self.assertEqual(boundaries.check_dependencies(metadata), [])
+
+        packages[2]["dependencies"].append({"name": "jotray-ui"})
+        self.assertEqual(len(boundaries.check_dependencies(metadata)), 1)
+        packages[2]["dependencies"].pop()
 
         packages[1]["dependencies"].append({"name": "winc-core"})
         self.assertEqual(len(boundaries.check_dependencies(metadata)), 1)
@@ -37,21 +42,27 @@ class BoundaryTests(unittest.TestCase):
                 "crates/jotray/src/model.rs": "use jotray_ui::ShellView;\n",
                 "crates/jotray/examples/render.rs": "use winc_render::Renderer;\n",
                 "crates/jotray/src/syntax.rs": "use winc_syntax::Token;\n",
+                "crates/jotray/src/format.rs": "use winc_core::Change;\n",
                 "crates/jotray-syntax/src/adapter.rs": "use winc_syntax::Token;\n",
+                "crates/jotray-format/src/adapter.rs": "use winc_core::Change;\n",
             }
             for name, source in examples.items():
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(source)
-            self.assertEqual(len(boundaries.check_sources(root)), 4)
+            self.assertEqual(len(boundaries.check_sources(root)), 5)
             (root / "crates/jotray-ui/src/backend/renderer.rs").write_text("pub use winc_render::Renderer;\n")
-            self.assertEqual(len(boundaries.check_sources(root)), 5)
+            self.assertEqual(len(boundaries.check_sources(root)), 6)
             (root / "crates/jotray-ui/src/backend/renderer.rs").write_text("pub(crate) use winc_render::Color;\n")
-            self.assertEqual(len(boundaries.check_sources(root)), 5)
+            self.assertEqual(len(boundaries.check_sources(root)), 6)
             (root / "crates/jotray-syntax/src/adapter.rs").write_text(
                 "pub use winc_syntax::Token;\n"
             )
-            self.assertEqual(len(boundaries.check_sources(root)), 6)
+            self.assertEqual(len(boundaries.check_sources(root)), 7)
+            (root / "crates/jotray-format/src/adapter.rs").write_text(
+                "pub use winc_core::Change;\n"
+            )
+            self.assertEqual(len(boundaries.check_sources(root)), 8)
 
     def test_host_syntax_allows_content_and_detector_methods_but_ignores_vendor(self):
         with tempfile.TemporaryDirectory() as directory:

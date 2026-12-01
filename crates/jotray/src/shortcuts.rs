@@ -19,21 +19,30 @@ pub(crate) enum Command {
     Copy,
     Cut,
     Paste,
+    FormatBlock,
 }
 
 struct Binding {
     command: Command,
     key: KeyCode,
+    primary: bool,
     shift: bool,
+    alt: bool,
 }
 
 // One declaration generates both dispatch bindings and the visible reference.
 // These are application shortcuts, not OS-wide hotkeys.
 macro_rules! bindings {
-    ($(($command:ident, $key:ident, $shift:literal, $category:literal,
+    ($(($command:ident, $key:ident, $primary:literal, $shift:literal, $alt:literal, $category:literal,
         $label:literal, $mac:literal, $other:literal)),* $(,)?) => {
         const BINDINGS: &[Binding] = &[
-            $(Binding { command: Command::$command, key: KeyCode::$key, shift: $shift }),*
+            $(Binding {
+                command: Command::$command,
+                key: KeyCode::$key,
+                primary: $primary,
+                shift: $shift,
+                alt: $alt,
+            }),*
         ];
         pub(crate) const SHORTCUTS: &[ShortcutView<'static>] = &[
             $(ShortcutView {
@@ -46,21 +55,22 @@ macro_rules! bindings {
 }
 
 bindings! {
-    (Settings, Comma, false, "界面", "打开设置", "⌘,", "Ctrl+,"),
-    (Sidebar, KeyB, false, "界面", "显示 / 隐藏侧栏", "⌘B", "Ctrl+B"),
-    (Search, KeyF, false, "界面", "搜索全部笔记", "⌘F", "Ctrl+F"),
-    (NewNote, KeyN, false, "笔记", "新建笔记", "⌘N", "Ctrl+N"),
-    (NewBlock, KeyN, true, "笔记", "新建块", "⌘⇧N", "Ctrl+Shift+N"),
-    (CloseTab, KeyW, false, "笔记", "关闭当前标签", "⌘W", "Ctrl+W"),
-    (ReopenTab, KeyT, true, "笔记", "重新打开关闭的标签", "⌘⇧T", "Ctrl+Shift+T"),
-    (Save, KeyS, false, "笔记", "立即保存", "⌘S", "Ctrl+S"),
-    (Undo, KeyZ, false, "编辑", "撤销", "⌘Z", "Ctrl+Z"),
-    (Redo, KeyZ, true, "编辑", "重做", "⌘⇧Z", "Ctrl+Shift+Z"),
-    (Redo, KeyY, false, "编辑", "重做（备用）", "⌘Y", "Ctrl+Y"),
-    (SelectAll, KeyA, false, "编辑", "全选", "⌘A", "Ctrl+A"),
-    (Copy, KeyC, false, "编辑", "复制", "⌘C", "Ctrl+C"),
-    (Cut, KeyX, false, "编辑", "剪切", "⌘X", "Ctrl+X"),
-    (Paste, KeyV, false, "编辑", "粘贴", "⌘V", "Ctrl+V"),
+    (Settings, Comma, true, false, false, "界面", "打开设置", "⌘,", "Ctrl+,"),
+    (Sidebar, KeyB, true, false, false, "界面", "显示 / 隐藏侧栏", "⌘B", "Ctrl+B"),
+    (Search, KeyF, true, false, false, "界面", "搜索全部笔记", "⌘F", "Ctrl+F"),
+    (NewNote, KeyN, true, false, false, "笔记", "新建笔记", "⌘N", "Ctrl+N"),
+    (NewBlock, KeyN, true, true, false, "笔记", "新建块", "⌘⇧N", "Ctrl+Shift+N"),
+    (CloseTab, KeyW, true, false, false, "笔记", "关闭当前标签", "⌘W", "Ctrl+W"),
+    (ReopenTab, KeyT, true, true, false, "笔记", "重新打开关闭的标签", "⌘⇧T", "Ctrl+Shift+T"),
+    (Save, KeyS, true, false, false, "笔记", "立即保存", "⌘S", "Ctrl+S"),
+    (Undo, KeyZ, true, false, false, "编辑", "撤销", "⌘Z", "Ctrl+Z"),
+    (Redo, KeyZ, true, true, false, "编辑", "重做", "⌘⇧Z", "Ctrl+Shift+Z"),
+    (Redo, KeyY, true, false, false, "编辑", "重做（备用）", "⌘Y", "Ctrl+Y"),
+    (SelectAll, KeyA, true, false, false, "编辑", "全选", "⌘A", "Ctrl+A"),
+    (Copy, KeyC, true, false, false, "编辑", "复制", "⌘C", "Ctrl+C"),
+    (Cut, KeyX, true, false, false, "编辑", "剪切", "⌘X", "Ctrl+X"),
+    (Paste, KeyV, true, false, false, "编辑", "粘贴", "⌘V", "Ctrl+V"),
+    (FormatBlock, KeyF, false, true, true, "编辑", "格式化当前块", "⇧⌥F", "Shift+Alt+F"),
 }
 
 pub(crate) fn primary_pressed(modifiers: ModifiersState) -> bool {
@@ -77,12 +87,18 @@ pub(crate) fn resolve(key: KeyCode, modifiers: ModifiersState) -> Option<Command
     } else {
         modifiers.super_key()
     };
-    if !primary_pressed(modifiers) || modifiers.alt_key() || extra_primary {
+    if extra_primary {
         return None;
     }
+    let primary = primary_pressed(modifiers);
     BINDINGS
         .iter()
-        .find(|binding| binding.key == key && binding.shift == modifiers.shift_key())
+        .find(|binding| {
+            binding.key == key
+                && binding.primary == primary
+                && binding.shift == modifiers.shift_key()
+                && binding.alt == modifiers.alt_key()
+        })
         .map(|binding| binding.command)
 }
 
@@ -105,6 +121,17 @@ mod tests {
         assert_eq!(resolve(KeyCode::Comma, primary), Some(Command::Settings));
         assert_eq!(resolve(KeyCode::Comma, ModifiersState::empty()), None);
         assert_eq!(resolve(KeyCode::KeyN, primary | ModifiersState::ALT), None);
+        assert_eq!(
+            resolve(KeyCode::KeyF, ModifiersState::SHIFT | ModifiersState::ALT),
+            Some(Command::FormatBlock)
+        );
+        assert_eq!(
+            resolve(
+                KeyCode::KeyF,
+                primary | ModifiersState::SHIFT | ModifiersState::ALT
+            ),
+            None
+        );
         assert_eq!(
             resolve(KeyCode::KeyW, primary | ModifiersState::SHIFT),
             None

@@ -7,7 +7,7 @@
 use crate::save::{PendingSave, SaveCompletion, SaveToken};
 use anyhow::{Context, Result};
 use jotray_core::{Block, Config, Document, Error as CoreError, LanguageMode, Storage, Workspace};
-use jotray_editor::{Editor, Selection};
+use jotray_editor::{EditBatch, Editor, Selection};
 use jotray_syntax::{detect_content, Detection, Language, DETECTION_MAX_BYTES};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -438,6 +438,31 @@ impl AppModel {
             self.mark_content_changed()?;
         }
         Ok(changed)
+    }
+
+    /// Apply a formatter transaction only while its captured block snapshot is current.
+    ///
+    /// The formatter works on an immutable background snapshot. Block identity, model
+    /// revision, and exact source text are checked again on the event-loop thread before
+    /// the editor records the batch as one undoable operation.
+    pub(crate) fn apply_format_batch(
+        &mut self,
+        block_id: &str,
+        expected_revision: u64,
+        expected_source: &str,
+        batch: EditBatch,
+    ) -> Result<bool> {
+        if self.active_block_id()? != block_id
+            || self.block_revision(block_id) != expected_revision
+            || self.editor()?.get_content() != expected_source
+        {
+            return Ok(false);
+        }
+        self.editor_mut()?
+            .apply_batch(batch)
+            .context("formatter returned an invalid edit transaction")?;
+        self.mark_content_changed()?;
+        Ok(true)
     }
 
     /// Move the active editor cursor to a line and character column.

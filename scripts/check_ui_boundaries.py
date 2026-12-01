@@ -21,6 +21,7 @@ def check_dependencies(metadata: dict) -> list[str]:
     allowed_winc = {
         "jotray-ui": {"winc-render"},
         "jotray-syntax": {"winc-syntax"},
+        "jotray-format": {"winc-core"},
     }
     for package in metadata["packages"]:
         if package["id"] not in members:
@@ -35,7 +36,7 @@ def check_dependencies(metadata: dict) -> list[str]:
             )
         if name == "jotray-ui" and dependencies & {"jotray", "jotray-core", "jotray-editor"}:
             errors.append("jotray-ui: rendering must depend on view contracts, not application/core/editor crates")
-        if name in {"jotray-core", "jotray-editor", "jotray-syntax"} and dependencies & {"jotray", "jotray-ui"}:
+        if name in {"jotray-core", "jotray-editor", "jotray-syntax", "jotray-format"} and dependencies & {"jotray", "jotray-ui"}:
             errors.append(f"{name}: domain code must not depend on application or UI crates")
     return errors
 
@@ -121,13 +122,18 @@ def check_sources(root: Path) -> list[str]:
         backend = relative.startswith("crates/jotray-ui/src/backend/")
         ui = relative.startswith("crates/jotray-ui/")
         syntax_adapter = relative.startswith("crates/jotray-syntax/")
+        format_adapter = relative.startswith("crates/jotray-format/")
         model = relative == "crates/jotray/src/model.rs" or relative.startswith("crates/jotray/src/model/")
         for line_number, line in enumerate(code.splitlines(), 1):
             if re.search(r"\bwinc_(?:render|emoji)\b", line) and not backend:
                 errors.append(f"{relative}:{line_number}: WinC types/calls belong only in the UI backend")
-            if re.search(r"\bwinc_(?:syntax|core)\b", line) and not syntax_adapter:
+            if re.search(r"\bwinc_syntax\b", line) and not syntax_adapter:
                 errors.append(
                     f"{relative}:{line_number}: WinC syntax types/calls belong only in jotray-syntax"
+                )
+            if re.search(r"\bwinc_core\b", line) and not format_adapter:
+                errors.append(
+                    f"{relative}:{line_number}: WinC core types/calls belong only in jotray-format"
                 )
             if ui and re.search(r"\bjotray_(?:core|editor)\b", line):
                 errors.append(f"{relative}:{line_number}: UI must use its own read-only view contracts")
@@ -139,6 +145,10 @@ def check_sources(root: Path) -> list[str]:
             r"\bpub(?:\s*\([^)]*\))?\s+(?:use|type)\b[^;]*\bwinc_(?:syntax|core)\b", code
         ):
             errors.append(f"{relative}: upstream WinC syntax types must stay behind the adapter boundary")
+        if format_adapter and re.search(
+            r"\bpub(?:\s*\([^)]*\))?\s+(?:use|type)\b[^;]*\bwinc_core\b", code
+        ):
+            errors.append(f"{relative}: upstream WinC core types must stay behind the format adapter boundary")
         if syntax_adapter:
             for offset in forbidden_winc_detection_references(code):
                 errors.append(
@@ -163,7 +173,10 @@ def main() -> int:
     if errors:
         print("UI architecture boundary violations:\n" + "\n".join(f"- {error}" for error in errors))
         return 1
-    print("UI boundaries verified: read-only contracts and narrow WinC UI/syntax adapters.")
+    print(
+        "Architecture boundaries verified: read-only UI contracts and narrow "
+        "WinC UI/syntax/format adapters."
+    )
     return 0
 
 

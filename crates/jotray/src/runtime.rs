@@ -3,16 +3,26 @@
 //! Dependencies: `jotray-ui` provides layout, drawing, hit testing, and the native window;
 //! this module owns keyboard semantics, clipboard access, persistence, and event routing.
 
-use crate::model::PersistentSession;
+use crate::format_worker::{FormatJob, FormatToken, FormatWorker};
+use crate::model::{LineEnding as ModelLineEnding, PersistentSession};
 use crate::save::SaveWorker;
 use crate::shortcuts::{self, Command};
 use crate::ui_bridge::{model_indent, model_line_ending, AppView};
 use anyhow::{bail, Context, Result};
 use arboard::Clipboard;
+use jotray_core::LanguageMode;
+use jotray_editor::{CharSelection as EditorCharSelection, EditBatch, TextEdit};
+use jotray_format::{
+    map_selection, CancellationToken, CharSelection as FormatSelection, FormatError, FormatOutcome,
+    FormatRequest, FormatScope, FormatStyle, IndentStyle as FormatIndentStyle, LanguageOrigin,
+    LineEnding as FormatLineEnding,
+};
+use jotray_syntax::Language;
 #[cfg(test)]
 use jotray_ui::layout::MIN_SIDEBAR_WIDTH;
 use jotray_ui::{Layout, ShellState, ThemeMode, UiAction, UiRenderer, Window};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize};
@@ -37,11 +47,19 @@ pub fn run_desktop(data_dir: Option<PathBuf>) -> Result<()> {
     let proxy = event_loop.create_proxy();
     let save_proxy = proxy.clone();
     let worker = SaveWorker::new(move || {
-        let _ = save_proxy.send_event(AppEvent::SaveReady);
+        let _ = save_proxy.send_event(AppEvent::SaveComplete);
     })?;
-    let mut app = JotrayApp::new(session, worker);
+    let format_proxy = proxy.clone();
+    let format_worker = FormatWorker::new(move || {
+        let _ = format_proxy.send_event(AppEvent::FormatComplete);
+    })?;
+    let mut app = JotrayApp::new(session, worker, format_worker);
     app.event_proxy = Some(proxy);
     let event_result = event_loop.run_app(&mut app);
+
+    // Formatting never applies after the event loop has stopped. Cancel and join its
+    // worker before taking the final persistence snapshot.
+    let format_error = app.format_worker.finish().err();
 
     // Always drain the old writer before a final synchronous snapshot can be written.
     // Even a worker panic or loop error must not skip a best-effort save of newer edits.
@@ -67,17 +85,25 @@ pub fn run_desktop(data_dir: Option<PathBuf>) -> Result<()> {
     if let Some(error) = worker_error {
         return Err(error).context("background writer stopped unexpectedly");
     }
+    if let Some(error) = format_error {
+        return Err(error).context("background formatter stopped unexpectedly");
+    }
     event_result.context("native event loop failed")
 }
 
 enum AppEvent {
-    SaveReady,
-    FontCatalogReady,
+    SaveComplete,
+    FormatComplete,
+    FontsLoaded,
 }
 
 struct JotrayApp {
     session: PersistentSession,
     worker: SaveWorker,
+    format_worker: FormatWorker,
+    next_format_request: u64,
+    active_format_request: Option<u64>,
+    format_status: Option<String>,
     closing: bool,
     save_requested: bool,
     shell: ShellState,
@@ -100,7 +126,7 @@ struct JotrayApp {
 }
 
 impl JotrayApp {
-    fn new(session: PersistentSession, worker: SaveWorker) -> Self {
+    fn new(session: PersistentSession, worker: SaveWorker, format_worker: FormatWorker) -> Self {
         let theme = theme_from_config(&session.config.theme);
         let mut shell = ShellState::new(theme);
         shell.sidebar_visible = session.config.sidebar_visible;
@@ -112,6 +138,10 @@ impl JotrayApp {
         Self {
             session,
             worker,
+            format_worker,
+            next_format_request: 0,
+            active_format_request: None,
+            format_status: None,
             closing: false,
             save_requested: false,
             shell,
@@ -159,7 +189,7 @@ impl JotrayApp {
             .name("jotray-font-catalog".to_owned())
             .spawn(move || {
                 jotray_ui::load_font_catalog();
-                let _ = proxy.send_event(AppEvent::FontCatalogReady);
+                let _ = proxy.send_event(AppEvent::FontsLoaded);
             })
             .context("failed to start the system font catalog reader")?;
         self.font_catalog_started = true;
@@ -224,6 +254,160 @@ impl JotrayApp {
         Ok(())
     }
 
+    fn format_style(&self) -> FormatStyle {
+        let indent = match self.session.config.indent_spaces {
+            0 => FormatIndentStyle::Tabs,
+            width => FormatIndentStyle::Spaces(width),
+        };
+        let line_ending = match self.session.model.line_ending() {
+            ModelLineEnding::Lf => FormatLineEnding::Lf,
+            ModelLineEnding::CrLf => FormatLineEnding::CrLf,
+        };
+        FormatStyle {
+            indent,
+            line_ending,
+        }
+    }
+
+    fn start_format(&mut self) -> Result<()> {
+        self.cancel_ime_composition();
+
+        // Resolve the active automatic language before capturing the immutable job.
+        // Detection is bounded and prioritizes the active block.
+        self.session.model.refresh_language_detections(1);
+        let (block_id, block_revision, language_revision, language, origin, raw_hint) = {
+            let model = &self.session.model;
+            let block = model
+                .workspace()
+                .current_document()
+                .and_then(|document| document.current_block())
+                .context("workspace has no active block to format")?;
+            let language = Language::from_hint(model.effective_language(block));
+            let origin = match block.language_mode {
+                LanguageMode::Auto => LanguageOrigin::Automatic,
+                LanguageMode::Manual => LanguageOrigin::Manual,
+            };
+            let raw_hint = (block.language_mode == LanguageMode::Manual)
+                .then(|| Arc::<str>::from(block.language.as_str()));
+            (
+                block.id.clone(),
+                model.block_revision(&block.id),
+                model.language_detection_revision(),
+                language,
+                origin,
+                raw_hint,
+            )
+        };
+        let source = Arc::<str>::from(self.session.model.editor()?.get_content());
+        let selection = self.session.model.editor()?.selection_offsets();
+        let style = self.format_style();
+
+        self.next_format_request = self.next_format_request.wrapping_add(1).max(1);
+        let request_id = self.next_format_request;
+        self.format_worker.submit(FormatJob {
+            token: FormatToken {
+                request_id,
+                block_id,
+                block_revision,
+                language_revision,
+                style,
+            },
+            request: FormatRequest {
+                language,
+                language_origin: origin,
+                raw_language_hint: raw_hint,
+                text: source,
+                selection: FormatSelection::new(selection.anchor, selection.head),
+                scope: FormatScope::WholeBlock,
+                style,
+            },
+            cancel: CancellationToken::default(),
+        })?;
+        self.active_format_request = Some(request_id);
+        self.format_status = Some("正在格式化…".to_owned());
+        self.request_redraw();
+        Ok(())
+    }
+
+    fn finish_format(&mut self) -> Result<()> {
+        let completions = self.format_worker.try_complete()?;
+        let mut redraw = false;
+        for completion in completions {
+            if self.active_format_request != Some(completion.token.request_id) {
+                continue;
+            }
+            self.active_format_request = None;
+            self.format_status = None;
+            redraw = true;
+
+            let snapshot_is_current = self
+                .session
+                .model
+                .workspace()
+                .current_document()
+                .and_then(|document| document.current_block())
+                .is_some_and(|block| block.id == completion.token.block_id)
+                && self
+                    .session
+                    .model
+                    .block_revision(&completion.token.block_id)
+                    == completion.token.block_revision
+                && self.session.model.language_detection_revision()
+                    == completion.token.language_revision
+                && self.format_style() == completion.token.style
+                && self.session.model.editor()?.get_content() == completion.source.as_ref();
+            if !snapshot_is_current {
+                continue;
+            }
+
+            match completion.result {
+                Err(FormatError::Cancelled) => {}
+                Err(error) => self.action_error = Some(error.to_string()),
+                Ok(FormatOutcome::Unchanged { .. }) => {}
+                Ok(FormatOutcome::Changed {
+                    edits, selection, ..
+                }) => {
+                    // Cursor movement does not invalidate a formatting snapshot. Map the
+                    // current live selection through the verified replacements; otherwise
+                    // preserve the provider's explicit post-format selection semantics.
+                    let live = self.session.model.editor()?.selection_offsets();
+                    let mapped = if live.anchor == completion.selection.anchor
+                        && live.head == completion.selection.head
+                    {
+                        selection
+                    } else {
+                        map_selection(&edits, FormatSelection::new(live.anchor, live.head))?
+                    };
+                    let edits = edits
+                        .into_iter()
+                        .map(|edit| TextEdit::new(edit.range, edit.removed, edit.replacement))
+                        .collect();
+                    let batch = EditBatch::new(
+                        edits,
+                        EditorCharSelection::new(live.anchor, live.head),
+                        EditorCharSelection::new(mapped.anchor, mapped.head),
+                    );
+                    if self.session.model.apply_format_batch(
+                        &completion.token.block_id,
+                        completion.token.block_revision,
+                        completion.source.as_ref(),
+                        batch,
+                    )? {
+                        self.language_detection_due = self
+                            .session
+                            .model
+                            .has_pending_language_detection()
+                            .then_some(Instant::now() + LANGUAGE_DETECT_DELAY);
+                    }
+                }
+            }
+        }
+        if redraw {
+            self.request_redraw();
+        }
+        Ok(())
+    }
+
     fn redraw(&mut self) -> Result<()> {
         let renderer = self
             .renderer
@@ -236,6 +420,10 @@ impl JotrayApp {
             format!("Save error — {error}")
         } else if let Some(error) = &self.action_error {
             format!("Action error — {error}")
+        } else if self.format_worker.is_busy() {
+            self.format_status
+                .clone()
+                .unwrap_or_else(|| "正在格式化…".to_owned())
         } else {
             String::new()
         };
@@ -632,6 +820,7 @@ impl JotrayApp {
                     Command::Copy => self.copy_selection()?,
                     Command::Cut => self.cut_selection()?,
                     Command::Paste => self.paste()?,
+                    Command::FormatBlock => self.start_format()?,
                     _ => {}
                 }
             }
@@ -906,15 +1095,25 @@ impl JotrayApp {
 
 impl ApplicationHandler<AppEvent> for JotrayApp {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: AppEvent) {
-        if matches!(event, AppEvent::FontCatalogReady) {
-            self.request_redraw();
-            return;
-        }
-        if let Err(error) = self.finish_save(event_loop) {
-            tracing::error!(%error, "Background save failed; notes remain dirty");
-            self.closing = false;
-            self.save_error = Some(concise_error(&error));
-            self.request_redraw();
+        match event {
+            AppEvent::FontsLoaded => self.request_redraw(),
+            AppEvent::FormatComplete => {
+                if let Err(error) = self.finish_format() {
+                    tracing::error!(%error, "Background formatting failed");
+                    self.active_format_request = None;
+                    self.format_status = None;
+                    self.action_error = Some(concise_error(&error));
+                    self.request_redraw();
+                }
+            }
+            AppEvent::SaveComplete => {
+                if let Err(error) = self.finish_save(event_loop) {
+                    tracing::error!(%error, "Background save failed; notes remain dirty");
+                    self.closing = false;
+                    self.save_error = Some(concise_error(&error));
+                    self.request_redraw();
+                }
+            }
         }
     }
 
@@ -979,6 +1178,9 @@ impl ApplicationHandler<AppEvent> for JotrayApp {
         let result = match event {
             WindowEvent::CloseRequested => {
                 self.closing = true;
+                self.format_worker.cancel();
+                self.active_format_request = None;
+                self.format_status = None;
                 match self.save_now() {
                     Ok(()) => {
                         if !self.worker.is_busy() && !self.session.needs_save() {
@@ -1250,11 +1452,12 @@ fn concise_error(error: &anyhow::Error) -> String {
 mod tests {
     use super::*;
     use jotray_ui::{SettingsChoice, SettingsPage, UiModel};
+    use std::time::{Duration, Instant};
     use winit::keyboard::KeyCode;
 
     fn offscreen_app(directory: &std::path::Path) -> Result<JotrayApp> {
         let session = PersistentSession::load(Some(directory))?;
-        let mut app = JotrayApp::new(session, SaveWorker::new(|| {})?);
+        let mut app = JotrayApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
         app.renderer = Some(
             UiRenderer::offscreen(1100.0, 740.0, 1.0, app.shell.theme)
                 .map_err(anyhow::Error::msg)?,
@@ -1282,6 +1485,99 @@ mod tests {
             .iter()
             .filter(|(_, target)| *target == action)
             .count())
+    }
+
+    fn wait_for_format(app: &mut JotrayApp) -> Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while app.active_format_request.is_some() {
+            app.finish_format()?;
+            if Instant::now() >= deadline {
+                bail!("format worker did not complete");
+            }
+            std::thread::yield_now();
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn format_shortcut_applies_json_as_one_undoable_transaction() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut app = offscreen_app(directory.path())?;
+        let compact = "{\"mode\":\"quick-note\",\"local\":true}";
+        app.session.model.set_language("json")?;
+        app.session.model.insert(compact)?;
+
+        app.run_command(Command::FormatBlock)?;
+        assert!(app.format_status.is_some());
+        wait_for_format(&mut app)?;
+
+        let formatted = app.session.model.editor()?.get_content();
+        assert_eq!(
+            formatted,
+            "{\n    \"mode\": \"quick-note\",\n    \"local\": true\n}"
+        );
+        assert!(app.format_status.is_none());
+        assert!(app.session.model.undo()?);
+        assert_eq!(app.session.model.editor()?.get_content(), compact);
+        assert!(app.session.model.redo()?);
+        assert_eq!(app.session.model.editor()?.get_content(), formatted);
+        Ok(())
+    }
+
+    #[test]
+    fn automatic_json_can_format_but_stale_result_never_overwrites_new_input() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut app = offscreen_app(directory.path())?;
+        let compact = "{\"mode\":\"quick-note\"}";
+        app.session.model.insert(compact)?;
+
+        app.start_format()?;
+        // The worker owns the old snapshot; this edit advances the block revision
+        // before the event-loop thread accepts any completion.
+        app.session.model.insert("x")?;
+        wait_for_format(&mut app)?;
+
+        assert_eq!(
+            app.session.model.editor()?.get_content(),
+            format!("{compact}x")
+        );
+        assert!(app.action_error.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn format_result_is_stale_after_indentation_setting_changes() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut app = offscreen_app(directory.path())?;
+        let compact = "{\"mode\":\"quick-note\"}";
+        app.session.model.set_language("json")?;
+        app.session.model.insert(compact)?;
+
+        app.start_format()?;
+        app.session.config.indent_spaces = 2;
+        wait_for_format(&mut app)?;
+
+        assert_eq!(app.session.model.editor()?.get_content(), compact);
+        assert!(app.action_error.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn unsupported_manual_language_reports_a_recoverable_action_error() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut app = offscreen_app(directory.path())?;
+        app.session.model.set_language("rust")?;
+        app.session.model.insert("fn main(){}")?;
+
+        app.start_format()?;
+        wait_for_format(&mut app)?;
+
+        assert!(app
+            .action_error
+            .as_deref()
+            .is_some_and(|error| error.contains("暂不支持格式化 rust")));
+        assert_eq!(app.session.model.editor()?.get_content(), "fn main(){}");
+        Ok(())
     }
 
     #[test]
@@ -1780,7 +2076,7 @@ mod tests {
     fn hiding_search_returns_input_to_a_visible_editor() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let session = PersistentSession::load(Some(directory.path()))?;
-        let mut app = JotrayApp::new(session, SaveWorker::new(|| {})?);
+        let mut app = JotrayApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
         app.apply_ui_action(UiAction::ShowSearch)?;
         app.shell.set_preedit("输入中".to_owned(), Some((0, 3)));
         assert!(app.shell.search_focused);

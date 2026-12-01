@@ -16,6 +16,9 @@ Licensed under the Apache License, Version 2.0.
   `winc-syntax` API. It supplies stable language identities, bounded Auto
   detection, and theme-independent semantic tokens; it is not a copied fork of
   the upstream lexer.
+- `crates/jotray-format/` contains Jotray's dual-licensed provider boundary and
+  a thin adapter that calls the unmodified Apache-2.0 `winc-core` strict JSON
+  formatter. WinC transaction types remain private to that adapter.
 - The themes, dimensions, icon drawing functions, shell layout, and settings panel in
   `crates/jotray-ui/` adapt the corresponding Winc application code for a
   block-based notepad. Source and modification notices appear in those files.
