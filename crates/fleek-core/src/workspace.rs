@@ -72,7 +72,10 @@ impl Workspace {
     /// Remove a document by index
     pub fn remove_document(&mut self, index: usize) -> Result<Document> {
         if index >= self.documents.len() {
-            return Err(Error::Other(format!("Document index {} out of bounds", index)));
+            return Err(Error::Other(format!(
+                "Document index {} out of bounds",
+                index
+            )));
         }
 
         let doc = self.documents.remove(index);
@@ -99,7 +102,10 @@ impl Workspace {
     /// Set the active document by index
     pub fn set_current_document(&mut self, index: usize) -> Result<()> {
         if index >= self.documents.len() {
-            return Err(Error::Other(format!("Document index {} out of bounds", index)));
+            return Err(Error::Other(format!(
+                "Document index {} out of bounds",
+                index
+            )));
         }
         self.current_document_index = index;
         self.modified_at = Utc::now();

@@ -1,22 +1,34 @@
-//! # Fleek UI
+//! Winc-derived desktop UI for Fleek's document/block quick-note model.
 //!
-//! GUI layer for Fleek - handles window management, rendering, and user interaction.
-//!
-//! ## Architecture
-//!
-//! - `window.rs` - Window creation and event handling (Winit)
-//! - `renderer.rs` - Text rendering with Swash
-//! - `input.rs` - Keyboard input and hotkey handling
-//! - `layout.rs` - UI layout components
-//! - `theme.rs` - Theme application and styling
+//! Native lifecycle and domain mutation stay in the `fleek` executable. This
+//! crate owns logical layout, Winc rendering, pointer hit testing, theme state,
+//! and a small native-window wrapper.
 
-pub mod input;
+#![warn(missing_docs)]
+
+pub mod actions;
+mod backend;
+mod cache;
+mod components;
+pub mod geometry;
+mod icons;
 pub mod layout;
-pub mod renderer;
-pub mod theme;
+mod renderer;
+mod state;
+#[cfg(test)]
+mod test_support;
+mod theme;
+pub mod view;
 pub mod window;
 
+pub use actions::{HitTarget, UiAction};
+pub use backend::{ImageView, UiRenderer};
+pub use geometry::{HitRegion, Rect};
 pub use layout::Layout;
-pub use renderer::Renderer;
-pub use theme::Theme;
+pub use state::{Preedit, ShellState, SidebarView};
+pub use theme::ThemeMode;
+pub use view::{
+    BlockView, DocumentView, EditorOptions, EditorView, IndentStyle, LineEnding, SearchResultView,
+    SelectionView, TextLines, TextPosition, UiModel,
+};
 pub use window::Window;

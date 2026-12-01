@@ -1,0 +1,28 @@
+# Third-party source notices
+
+## Winc
+
+Fleek includes code from [Winc](https://github.com/DEEIX-AI/Winc),
+revision `d92e169e1ad59ee0512ce444d9adfd29a1ac541d`.
+
+Copyright 2026 Chenyme and DEEIX AI.
+Licensed under the Apache License, Version 2.0.
+
+- `vendor/winc/crates/winc-render/` and `vendor/winc/crates/winc-emoji/` retain
+  the original source files and crate manifests without modification.
+- `vendor/winc/Cargo.toml` is a reduced workspace manifest written for Fleek.
+- The themes, dimensions, icon drawing functions, and shell layout in
+  `crates/fleek-ui/` adapt the corresponding Winc application code for a
+  block-based notepad. Source and modification notices appear in those files.
+
+The original [LICENSE](vendor/winc/LICENSE) and [NOTICE](vendor/winc/NOTICE)
+are included. Preserve both when distributing the included Winc code.
+The upstream NOTICE describes Windows terminal components that this reduced
+source import does not include.
+
+Winc's product logo, terminal, Git client, remote editing backend, updater,
+and release infrastructure are not included in this import.
+
+The source snapshot is identified in
+[UPSTREAM.json](vendor/winc/UPSTREAM.json). The integration layout and development
+commands are described in [README.md](README.md).

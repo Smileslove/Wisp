@@ -72,9 +72,10 @@ impl Document {
     /// Remove a block by index
     pub fn remove_block(&mut self, index: usize) -> Result<Block> {
         if index >= self.blocks.len() {
-            return Err(crate::error::Error::Other(
-                format!("Block index {} out of bounds", index),
-            ));
+            return Err(crate::error::Error::Other(format!(
+                "Block index {} out of bounds",
+                index
+            )));
         }
 
         let block = self.blocks.remove(index);
@@ -101,9 +102,10 @@ impl Document {
     /// Set the active block by index
     pub fn set_current_block(&mut self, index: usize) -> Result<()> {
         if index >= self.blocks.len() {
-            return Err(crate::error::Error::Other(
-                format!("Block index {} out of bounds", index),
-            ));
+            return Err(crate::error::Error::Other(format!(
+                "Block index {} out of bounds",
+                index
+            )));
         }
         self.current_block_index = index;
         Ok(())

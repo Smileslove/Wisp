@@ -1,0 +1,39 @@
+use anyhow::Result;
+use fleek::cli::CliOptions;
+use std::ffi::OsString;
+use tempfile::TempDir;
+
+#[test]
+fn preview_cli_uses_actual_offscreen_path_without_touching_data_dir() -> Result<()> {
+    let directory = TempDir::new()?;
+    let output = directory.path().join("shell.png");
+    let untouched_store = directory.path().join("notes-store");
+    let arguments = vec![
+        OsString::from("fleek"),
+        OsString::from("--data-dir"),
+        untouched_store.as_os_str().to_owned(),
+        OsString::from("--preview"),
+        output.as_os_str().to_owned(),
+        OsString::from("--light"),
+        OsString::from("--scale"),
+        OsString::from("1"),
+        OsString::from("--width"),
+        OsString::from("640"),
+        OsString::from("--height"),
+        OsString::from("420"),
+    ];
+
+    fleek::run_with_args(arguments)?;
+    assert!(!untouched_store.exists());
+    let png = std::fs::read(output)?;
+    assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+    assert_eq!(u32::from_be_bytes(png[16..20].try_into()?), 640);
+    assert_eq!(u32::from_be_bytes(png[20..24].try_into()?), 420);
+    Ok(())
+}
+
+#[test]
+fn parser_rejects_preview_only_flags_without_preview() {
+    let options = ["fleek", "--scale", "1"].map(OsString::from);
+    assert!(CliOptions::parse_from(options).is_err());
+}

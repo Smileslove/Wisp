@@ -85,9 +85,17 @@ impl Editor {
         if offset >= self.content.len_chars() {
             return None;
         }
+        let width = if self.content.char(offset) == '\r'
+            && offset + 1 < self.content.len_chars()
+            && self.content.char(offset + 1) == '\n'
+        {
+            2
+        } else {
+            1
+        };
         self.delete_range(
             self.char_offset_to_pos(offset),
-            self.char_offset_to_pos(offset + 1),
+            self.char_offset_to_pos(offset + width),
         )
     }
 
@@ -102,8 +110,16 @@ impl Editor {
         if offset == 0 {
             return None;
         }
+        let width = if offset >= 2
+            && self.content.char(offset - 1) == '\n'
+            && self.content.char(offset - 2) == '\r'
+        {
+            2
+        } else {
+            1
+        };
         self.delete_range(
-            self.char_offset_to_pos(offset - 1),
+            self.char_offset_to_pos(offset - width),
             self.char_offset_to_pos(offset),
         )
     }
@@ -163,14 +179,31 @@ impl Editor {
     /// Move one Unicode scalar value to the left.
     pub fn move_left(&mut self) {
         let offset = self.pos_to_char_offset(self.selection.start);
-        self.selection = Selection::cursor(self.char_offset_to_pos(offset.saturating_sub(1)));
+        let width = if offset >= 2
+            && self.content.char(offset - 1) == '\n'
+            && self.content.char(offset - 2) == '\r'
+        {
+            2
+        } else {
+            1
+        };
+        self.selection = Selection::cursor(self.char_offset_to_pos(offset.saturating_sub(width)));
     }
 
     /// Move one Unicode scalar value to the right.
     pub fn move_right(&mut self) {
         let offset = self.pos_to_char_offset(self.selection.start);
-        self.selection =
-            Selection::cursor(self.char_offset_to_pos((offset + 1).min(self.content.len_chars())));
+        let width = if offset + 1 < self.content.len_chars()
+            && self.content.char(offset) == '\r'
+            && self.content.char(offset + 1) == '\n'
+        {
+            2
+        } else {
+            1
+        };
+        self.selection = Selection::cursor(
+            self.char_offset_to_pos((offset + width).min(self.content.len_chars())),
+        );
     }
 
     /// Move the cursor one line up, keeping its column where possible.
@@ -222,7 +255,7 @@ impl Editor {
     fn pos_to_char_offset(&self, (line, column): (usize, usize)) -> usize {
         let line = line.min(self.content.len_lines() - 1);
         let line_start = self.content.line_to_char(line);
-        let line_len = self.content.line(line).len_chars();
+        let line_len = self.visible_line_len(line);
         (line_start + column.min(line_len)).min(self.content.len_chars())
     }
 
@@ -237,6 +270,9 @@ impl Editor {
         let mut len = line.len_chars();
         if len > 0 && line.char(len - 1) == '\n' {
             len -= 1;
+            if len > 0 && line.char(len - 1) == '\r' {
+                len -= 1;
+            }
         }
         len
     }

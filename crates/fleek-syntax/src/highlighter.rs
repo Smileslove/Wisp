@@ -337,8 +337,7 @@ mod tests {
 
     #[test]
     fn test_highlighter_creation() {
-        let highlighter =
-            Highlighter::new(Language::JavaScript, Theme::dark());
+        let highlighter = Highlighter::new(Language::JavaScript, Theme::dark());
         assert_eq!(highlighter.language(), Language::JavaScript);
     }
 

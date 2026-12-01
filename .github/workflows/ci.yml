@@ -1,0 +1,52 @@
+name: Desktop checks
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    name: Rust / ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - name: Keep source line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      # https://github.com/actions/setup-python#basic-usage
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+      - name: Install Linux fonts
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-dejavu-core fonts-noto-cjk
+      - name: Verify pinned WinC source
+        run: python scripts/winc_vendor.py verify
+      - name: Verify UI architecture boundaries
+        run: python scripts/check_ui_boundaries.py
+      - name: Test upgrade and architecture tooling
+        run: python -m unittest discover -s scripts/tests -v
+      - name: Format
+        run: cargo +stable fmt --all --check
+      - name: Test application
+        run: cargo +stable test --workspace --all-targets
+      - name: Test imported renderer
+        run: cargo +stable test --manifest-path vendor/winc/Cargo.toml
+      - name: Clippy
+        run: cargo +stable clippy --workspace --all-targets -- -D warnings
+      - name: Render dark shell
+        run: cargo +stable run -p fleek -- --preview target/fleek-dark.png
+      - name: Render light shell
+        run: cargo +stable run -p fleek -- --preview target/fleek-light.png --light

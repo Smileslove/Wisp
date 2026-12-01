@@ -1,0 +1,965 @@
+//! Application state and persistence orchestration.
+//!
+//! Dependencies: `fleek-core::{Block, Document, Workspace, Storage, Config}` and
+//! `fleek-editor::Editor`. Core owns the on-disk format; this module keeps one editor
+//! (including undo history and selection) per block and synchronizes it before storage.
+
+use crate::save::{PendingSave, SaveCompletion, SaveToken};
+use anyhow::{Context, Result};
+use fleek_core::{Block, Config, Document, Error as CoreError, Storage, Workspace};
+use fleek_editor::{Editor, Selection};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// The default first-run window size in logical pixels.
+pub const DEFAULT_WINDOW_SIZE: (u32, u32) = (1100, 740);
+
+/// Newline convention owned by the application model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum LineEnding {
+    /// Unix line feeds.
+    #[default]
+    Lf,
+    /// Windows carriage-return/line-feed pairs.
+    CrLf,
+}
+
+/// Application-wide indentation preference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IndentStyle {
+    /// Insert a literal tab.
+    Tabs,
+    /// Insert this many spaces.
+    Spaces(u8),
+}
+
+/// One cached, literal workspace search match.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchResult {
+    /// Workspace document index containing the match.
+    pub document_index: usize,
+    /// Block index within the document.
+    pub block_index: usize,
+    /// Zero-based line index.
+    pub line: usize,
+    /// Zero-based Unicode-scalar column.
+    pub column: usize,
+    /// Bounded, single-line preview around the match.
+    pub preview: String,
+}
+
+/// In-memory note and editor state.
+///
+/// Editors are keyed by stable block IDs so switching notes or blocks preserves each
+/// block's cursor, selection, undo stack, and redo stack for the process lifetime.
+pub struct AppModel {
+    workspace: Workspace,
+    editors: HashMap<String, Editor>,
+    revision: u64,
+    saved_revision: u64,
+    block_revisions: HashMap<String, u64>,
+    dirty_blocks: HashMap<String, u64>,
+    dirty_documents: HashMap<String, u64>,
+    dirty_document_ids: HashSet<String>,
+    active_unsynced: bool,
+    open_document_ids: Vec<String>,
+    document_indices: HashMap<String, usize>,
+    closed_document_ids: Vec<String>,
+    line_endings: HashMap<String, LineEnding>,
+    content_revision: u64,
+    search_revision: u64,
+    search_query: String,
+    search_results: Vec<SearchResult>,
+}
+
+impl AppModel {
+    /// Create application state around a workspace, adding only the minimum empty note
+    /// or block needed to make it editable.
+    pub fn from_workspace(mut workspace: Workspace) -> Result<Self> {
+        let normalized = normalize_workspace(&mut workspace);
+        let block = workspace
+            .current_document()
+            .and_then(Document::current_block)
+            .context("workspace has no active block after normalization")?;
+        let block_id = block.id.clone();
+        let editor = Editor::from_block(block);
+        let mut editors = HashMap::new();
+        editors.insert(block_id, editor);
+        let open_document_ids = workspace
+            .documents
+            .iter()
+            .map(|document| document.id.clone())
+            .collect();
+        let document_indices = workspace
+            .documents
+            .iter()
+            .enumerate()
+            .map(|(index, document)| (document.id.clone(), index))
+            .collect();
+        let line_endings = workspace
+            .documents
+            .iter()
+            .flat_map(|document| &document.blocks)
+            .map(|block| {
+                (
+                    block.id.clone(),
+                    detect_line_ending(&block.content).unwrap_or(LineEnding::Lf),
+                )
+            })
+            .collect();
+        let mut model = Self {
+            workspace,
+            editors,
+            revision: 0,
+            saved_revision: 0,
+            block_revisions: HashMap::new(),
+            dirty_blocks: HashMap::new(),
+            dirty_documents: HashMap::new(),
+            dirty_document_ids: HashSet::new(),
+            active_unsynced: false,
+            open_document_ids,
+            document_indices,
+            closed_document_ids: Vec::new(),
+            line_endings,
+            content_revision: 0,
+            search_revision: u64::MAX,
+            search_query: String::new(),
+            search_results: Vec::new(),
+        };
+        if normalized {
+            model.mark_all_dirty();
+        }
+        Ok(model)
+    }
+
+    /// Create the empty, useful first-run state: one untitled note with one text block.
+    pub fn empty() -> Result<Self> {
+        let mut workspace = Workspace::new("Notes");
+        let mut document = Document::new("Untitled");
+        document.add_block(Block::new("text"));
+        workspace.add_document(document);
+        let mut model = Self::from_workspace(workspace)?;
+        model.mark_all_dirty();
+        Ok(model)
+    }
+
+    /// Borrow the last-synchronized workspace without permitting index-map invalidation.
+    pub fn workspace(&self) -> &Workspace {
+        &self.workspace
+    }
+
+    /// Return the active editor.
+    pub fn editor(&self) -> Result<&Editor> {
+        let id = self.active_block_id()?;
+        self.editors
+            .get(id)
+            .context("active block is missing its editor state")
+    }
+
+    /// Return the active editor mutably.
+    pub fn editor_mut(&mut self) -> Result<&mut Editor> {
+        let id = self.active_block_id()?.to_owned();
+        self.editors
+            .get_mut(&id)
+            .context("active block is missing its editor state")
+    }
+
+    /// Whether content, ordering, or the current selection target needs persistence.
+    pub fn is_dirty(&self) -> bool {
+        self.revision != self.saved_revision
+    }
+
+    /// Synchronize the active editor's text into the active core block.
+    pub fn sync_active_block(&mut self) -> Result<bool> {
+        if !self.active_unsynced {
+            return Ok(false);
+        }
+        let content = self.editor()?.get_content();
+        let block = self
+            .workspace
+            .current_document_mut()
+            .and_then(Document::current_block_mut)
+            .context("workspace has no active block to synchronize")?;
+        self.active_unsynced = false;
+        if block.content == content {
+            return Ok(false);
+        }
+        block.set_content(content);
+        Ok(true)
+    }
+
+    /// Add and select a new empty note.
+    pub fn new_document(&mut self) -> Result<usize> {
+        self.sync_active_block()?;
+        let number = self.workspace.document_count() + 1;
+        let name = if number == 1 {
+            "Untitled".to_owned()
+        } else {
+            format!("Untitled {number}")
+        };
+        let mut document = Document::new(name);
+        document.add_block(Block::new("text"));
+        let document_id = document.id.clone();
+        let index = self.workspace.add_document(document);
+        self.document_indices.insert(document_id, index);
+        self.workspace
+            .set_current_document(index)
+            .context("failed to select the new note")?;
+        self.ensure_current_editor()?;
+        self.ensure_open_current();
+        self.mark_content_changed()?;
+        Ok(index)
+    }
+
+    /// Add and select a block in the active note.
+    pub fn new_block(&mut self) -> Result<usize> {
+        self.sync_active_block()?;
+        let document = self
+            .workspace
+            .current_document_mut()
+            .context("workspace has no active note")?;
+        let language = document
+            .current_block()
+            .map(|block| block.language.clone())
+            .unwrap_or_else(|| "text".to_owned());
+        let index = document.add_block(Block::new(language));
+        document
+            .set_current_block(index)
+            .context("failed to select the new block")?;
+        self.ensure_current_editor()?;
+        self.ensure_open_current();
+        self.mark_content_changed()?;
+        Ok(index)
+    }
+
+    /// Select a note and restore its active block's editor state.
+    pub fn select_document(&mut self, index: usize) -> Result<bool> {
+        if index == self.workspace.current_document_index {
+            self.ensure_open_current();
+            return Ok(false);
+        }
+        self.sync_active_block()?;
+        self.workspace
+            .set_current_document(index)
+            .with_context(|| format!("failed to select note {index}"))?;
+        let document = self
+            .workspace
+            .current_document_mut()
+            .context("selected note is unavailable")?;
+        if document.blocks.is_empty() {
+            document.add_block(Block::new("text"));
+        }
+        if document.current_block_index >= document.blocks.len() {
+            document.current_block_index = document.blocks.len().saturating_sub(1);
+        }
+        self.ensure_current_editor()?;
+        self.ensure_open_current();
+        self.mark_metadata_changed();
+        Ok(true)
+    }
+
+    /// Select a block and restore its editor state.
+    pub fn select_block(&mut self, index: usize) -> Result<bool> {
+        let current = self
+            .workspace
+            .current_document()
+            .context("workspace has no active note")?
+            .current_block_index;
+        if index == current {
+            self.ensure_open_current();
+            return Ok(false);
+        }
+        self.sync_active_block()?;
+        self.workspace
+            .current_document_mut()
+            .context("workspace has no active note")?
+            .set_current_block(index)
+            .with_context(|| format!("failed to select block {index}"))?;
+        self.ensure_current_editor()?;
+        self.ensure_open_current();
+        self.mark_metadata_changed();
+        Ok(true)
+    }
+
+    /// Insert text into the active block.
+    pub fn insert(&mut self, text: impl Into<String>) -> Result<bool> {
+        let text = text.into();
+        if text.is_empty() {
+            return Ok(false);
+        }
+        self.editor_mut()?.insert(text);
+        self.mark_content_changed()?;
+        Ok(true)
+    }
+
+    /// Delete the character or selection before the cursor.
+    pub fn backspace(&mut self) -> Result<bool> {
+        let changed = self.editor_mut()?.backspace().is_some();
+        if changed {
+            self.mark_content_changed()?;
+        }
+        Ok(changed)
+    }
+
+    /// Delete the character or selection after the cursor.
+    pub fn delete(&mut self) -> Result<bool> {
+        let changed = self.editor_mut()?.delete().is_some();
+        if changed {
+            self.mark_content_changed()?;
+        }
+        Ok(changed)
+    }
+
+    /// Undo in the active block only.
+    pub fn undo(&mut self) -> Result<bool> {
+        let changed = self.editor_mut()?.undo();
+        if changed {
+            self.mark_content_changed()?;
+        }
+        Ok(changed)
+    }
+
+    /// Redo in the active block only.
+    pub fn redo(&mut self) -> Result<bool> {
+        let changed = self.editor_mut()?.redo();
+        if changed {
+            self.mark_content_changed()?;
+        }
+        Ok(changed)
+    }
+
+    /// Move the active editor cursor to a line and character column.
+    pub fn move_cursor_to(&mut self, line: usize, column: usize) -> Result<()> {
+        self.editor_mut()?.move_cursor_to((line, column));
+        Ok(())
+    }
+
+    /// Select the complete active block.
+    pub fn select_all(&mut self) -> Result<()> {
+        let editor = self.editor_mut()?;
+        editor.move_to_end();
+        let end = editor.selection.start;
+        editor.selection = Selection::new((0, 0), end);
+        Ok(())
+    }
+
+    /// Return selected text, or `None` for a caret-only selection.
+    pub fn selected_text(&self) -> Result<Option<String>> {
+        let editor = self.editor()?;
+        if editor.selection.is_cursor() {
+            return Ok(None);
+        }
+        let (start, end) = editor.selection.range();
+        let start = position_to_offset(editor, start);
+        let end = position_to_offset(editor, end);
+        Ok((start < end).then(|| editor.content.slice(start..end).to_string()))
+    }
+
+    /// Remove and return the selected text.
+    pub fn cut_selection(&mut self) -> Result<Option<String>> {
+        let selected = self.selected_text()?;
+        if selected.is_some() {
+            let changed = self.editor_mut()?.delete().is_some();
+            if changed {
+                self.mark_content_changed()?;
+            }
+        }
+        Ok(selected)
+    }
+
+    /// Whether a note is currently open in the editor pane.
+    pub fn has_open_documents(&self) -> bool {
+        !self.open_document_ids.is_empty()
+    }
+
+    /// Open tab IDs in display order; closing a tab never removes a document.
+    pub fn open_document_ids(&self) -> &[String] {
+        &self.open_document_ids
+    }
+
+    /// Close a tab while retaining its content, selection, and undo history.
+    pub fn close_document(&mut self, index: usize) -> Result<bool> {
+        let id = self
+            .workspace
+            .documents
+            .get(index)
+            .context("note to close does not exist")?
+            .id
+            .clone();
+        let Some(position) = self.open_document_ids.iter().position(|open| open == &id) else {
+            return Ok(false);
+        };
+        self.sync_active_block()?;
+        self.open_document_ids.remove(position);
+        self.closed_document_ids.retain(|closed| closed != &id);
+        self.closed_document_ids.push(id);
+        if index == self.workspace.current_document_index {
+            if let Some(next) = self
+                .open_document_ids
+                .get(position.min(self.open_document_ids.len().saturating_sub(1)))
+            {
+                let next_index = self
+                    .document_indices
+                    .get(next)
+                    .copied()
+                    .context("open tab has no document")?;
+                self.select_document(next_index)?;
+            }
+        }
+        Ok(true)
+    }
+
+    /// Reopen the most recently closed note without losing editor history.
+    pub fn reopen_closed_document(&mut self) -> Result<bool> {
+        while let Some(id) = self.closed_document_ids.pop() {
+            if let Some(index) = self.document_indices.get(&id).copied() {
+                self.select_document(index)?;
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Restore all existing documents to the tab strip.
+    pub fn show_all_documents(&mut self) {
+        for document in &self.workspace.documents {
+            if !self.open_document_ids.contains(&document.id) {
+                self.open_document_ids.push(document.id.clone());
+            }
+        }
+        self.closed_document_ids.clear();
+    }
+
+    /// Move an open tab to another tab's position using stable document identities.
+    pub fn reorder_document(&mut self, from: usize, to: usize) -> Result<()> {
+        let from_id = &self
+            .workspace
+            .documents
+            .get(from)
+            .context("drag source note is missing")?
+            .id;
+        let to_id = &self
+            .workspace
+            .documents
+            .get(to)
+            .context("drag target note is missing")?
+            .id;
+        let from = self
+            .open_document_ids
+            .iter()
+            .position(|id| id == from_id)
+            .context("drag source is closed")?;
+        let to = self
+            .open_document_ids
+            .iter()
+            .position(|id| id == to_id)
+            .context("drag target is closed")?;
+        let id = self.open_document_ids.remove(from);
+        self.open_document_ids.insert(to, id);
+        Ok(())
+    }
+
+    /// Change syntax metadata without changing or rewriting the block text.
+    pub fn set_language(&mut self, language: &str) -> Result<()> {
+        let changed_block = {
+            let block = self
+                .workspace
+                .current_document_mut()
+                .and_then(Document::current_block_mut)
+                .context("no active block")?;
+            if block.language == language {
+                None
+            } else {
+                block.set_language(language);
+                Some(block.id.clone())
+            }
+        };
+        if let Some(block_id) = changed_block {
+            self.mark_metadata_changed();
+            self.block_revisions.insert(block_id, self.revision);
+        }
+        Ok(())
+    }
+
+    /// Current block's preferred newline; text conversion and subsequent Enter share it.
+    pub fn line_ending(&self) -> LineEnding {
+        self.active_block_id()
+            .ok()
+            .and_then(|id| self.line_endings.get(id))
+            .copied()
+            .unwrap_or(LineEnding::Lf)
+    }
+
+    /// Convert all line endings as one undoable edit, preserving logical selection.
+    pub fn set_line_ending(&mut self, ending: LineEnding) -> Result<bool> {
+        let old = self.editor()?.get_content();
+        let lf = old.replace("\r\n", "\n");
+        let converted = match ending {
+            LineEnding::Lf => lf,
+            LineEnding::CrLf => lf.replace('\n', "\r\n"),
+        };
+        let changed = converted != old;
+        if changed {
+            let selection = self.editor()?.selection;
+            self.select_all()?;
+            self.editor_mut()?.insert(converted);
+            let editor = self.editor_mut()?;
+            editor.move_cursor_to(selection.start);
+            let start = editor.selection.start;
+            editor.move_cursor_to(selection.end);
+            editor.selection = Selection::new(start, editor.selection.start);
+            self.mark_content_changed()?;
+        }
+        let id = self.active_block_id()?.to_owned();
+        self.line_endings.insert(id, ending);
+        Ok(changed)
+    }
+
+    /// Insert the configured newline sequence.
+    pub fn insert_newline(&mut self) -> Result<bool> {
+        self.insert(match self.line_ending() {
+            LineEnding::Lf => "\n",
+            LineEnding::CrLf => "\r\n",
+        })
+    }
+
+    /// Recompute literal, case-sensitive workspace results only after a query or text edit.
+    /// The first 100 matching lines are retained, with bounded preview strings.
+    pub fn refresh_search(&mut self, query: &str) -> Result<()> {
+        if self.search_query == query && self.search_revision == self.content_revision {
+            return Ok(());
+        }
+        let mut results = Vec::new();
+        if !query.is_empty() {
+            let active_id = self.active_block_id()?;
+            'documents: for (document_index, document) in
+                self.workspace.documents.iter().enumerate()
+            {
+                for (block_index, block) in document.blocks.iter().enumerate() {
+                    if block.id == active_id {
+                        for (line, text) in self.editor()?.content.lines().enumerate() {
+                            search_line(
+                                &mut results,
+                                query,
+                                document_index,
+                                block_index,
+                                line,
+                                &text.to_string(),
+                            );
+                            if results.len() == 100 {
+                                break 'documents;
+                            }
+                        }
+                    } else {
+                        for (line, text) in block.content.split('\n').enumerate() {
+                            search_line(
+                                &mut results,
+                                query,
+                                document_index,
+                                block_index,
+                                line,
+                                text,
+                            );
+                            if results.len() == 100 {
+                                break 'documents;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.search_query = query.to_owned();
+        self.search_revision = self.content_revision;
+        self.search_results = results;
+        Ok(())
+    }
+
+    /// Select a cached workspace search result by character-based position.
+    pub fn select_search_result(&mut self, index: usize) -> Result<()> {
+        let result = self
+            .search_results
+            .get(index)
+            .context("search result is no longer available")?;
+        let (document, block, line, column) = (
+            result.document_index,
+            result.block_index,
+            result.line,
+            result.column,
+        );
+        self.select_document(document)?;
+        self.select_block(block)?;
+        self.move_cursor_to(line, column)
+    }
+
+    /// Resolve an open tab to its stable workspace document index in constant time.
+    pub(crate) fn open_document_index(&self, tab: usize) -> Option<usize> {
+        let id = self.open_document_ids.get(tab)?;
+        self.document_indices.get(id).copied()
+    }
+
+    /// Whether the selected document currently has an open tab.
+    pub(crate) fn active_document_is_open(&self) -> bool {
+        self.workspace.current_document().is_some_and(|document| {
+            self.open_document_ids
+                .iter()
+                .any(|open| open == &document.id)
+        })
+    }
+
+    /// Presentation revision for a stable block identity.
+    pub(crate) fn block_revision(&self, block_id: &str) -> u64 {
+        self.block_revisions.get(block_id).copied().unwrap_or(0)
+    }
+
+    /// Whether a document has unacknowledged metadata or body changes.
+    pub(crate) fn document_is_dirty(&self, document_id: &str) -> bool {
+        self.dirty_document_ids.contains(document_id)
+    }
+
+    /// Cached search results for the current query/content revision.
+    pub(crate) fn search_results(&self) -> &[SearchResult] {
+        &self.search_results
+    }
+
+    fn ensure_open_current(&mut self) {
+        if let Some(document) = self.workspace.current_document() {
+            if !self.open_document_ids.contains(&document.id) {
+                self.open_document_ids.push(document.id.clone());
+            }
+            self.closed_document_ids.retain(|id| id != &document.id);
+        }
+    }
+
+    fn mark_metadata_changed(&mut self) {
+        self.revision += 1;
+        if let Some(document) = self.workspace.current_document() {
+            self.dirty_documents
+                .insert(document.id.clone(), self.revision);
+            self.dirty_document_ids.insert(document.id.clone());
+        }
+    }
+
+    fn mark_content_changed(&mut self) -> Result<()> {
+        self.mark_metadata_changed();
+        self.content_revision += 1;
+        let id = self.active_block_id()?.to_owned();
+        self.block_revisions.insert(id.clone(), self.revision);
+        self.dirty_blocks.insert(id, self.revision);
+        self.active_unsynced = true;
+        self.refresh_line_ending()
+    }
+
+    fn mark_all_dirty(&mut self) {
+        self.revision += 1;
+        self.content_revision += 1;
+        for document in &self.workspace.documents {
+            self.dirty_documents
+                .insert(document.id.clone(), self.revision);
+            self.dirty_document_ids.insert(document.id.clone());
+            for block in &document.blocks {
+                self.dirty_blocks.insert(block.id.clone(), self.revision);
+                self.block_revisions.insert(block.id.clone(), self.revision);
+            }
+        }
+    }
+
+    fn refresh_line_ending(&mut self) -> Result<()> {
+        // Rope indexes its lines. Inspect the first line's suffix instead of scanning
+        // the whole block on each keystroke; preserve the preference if no LF remains.
+        let editor = self.editor()?;
+        let line = editor.content.line(0);
+        let length = line.len_chars();
+        let ending = (length > 0 && line.char(length - 1) == '\n').then(|| {
+            if length > 1 && line.char(length - 2) == '\r' {
+                LineEnding::CrLf
+            } else {
+                LineEnding::Lf
+            }
+        });
+        if let Some(ending) = ending {
+            let id = self.active_block_id()?.to_owned();
+            self.line_endings.insert(id, ending);
+        }
+        Ok(())
+    }
+
+    fn acknowledge_save(&mut self, token: &SaveToken) {
+        self.saved_revision = self.saved_revision.max(token.model_revision);
+        self.dirty_blocks
+            .retain(|id, revision| token.block_revisions.get(id) != Some(revision));
+        self.dirty_documents
+            .retain(|id, revision| token.document_revisions.get(id) != Some(revision));
+        self.dirty_document_ids
+            .retain(|id| self.dirty_documents.contains_key(id));
+    }
+
+    fn active_block_id(&self) -> Result<&str> {
+        self.workspace
+            .current_document()
+            .and_then(Document::current_block)
+            .map(|block| block.id.as_str())
+            .context("workspace has no active block")
+    }
+
+    fn ensure_current_editor(&mut self) -> Result<()> {
+        let block = self
+            .workspace
+            .current_document()
+            .and_then(Document::current_block)
+            .context("workspace has no active block")?;
+        let id = block.id.clone();
+        self.editors
+            .entry(id)
+            .or_insert_with(|| Editor::from_block(block));
+        Ok(())
+    }
+}
+
+fn detect_line_ending(text: &str) -> Option<LineEnding> {
+    text.find('\n').map(|index| {
+        if index > 0 && text.as_bytes()[index - 1] == b'\r' {
+            LineEnding::CrLf
+        } else {
+            LineEnding::Lf
+        }
+    })
+}
+
+fn search_line(
+    results: &mut Vec<SearchResult>,
+    query: &str,
+    document_index: usize,
+    block_index: usize,
+    line: usize,
+    text: &str,
+) {
+    if let Some(byte_index) = text.find(query) {
+        let column = text[..byte_index].chars().count();
+        let start = column.saturating_sub(24);
+        let preview: String = text
+            .chars()
+            .skip(start)
+            .take(100)
+            .filter(|ch| *ch != '\r' && *ch != '\n')
+            .collect();
+        results.push(SearchResult {
+            document_index,
+            block_index,
+            line,
+            column,
+            preview,
+        });
+    }
+}
+
+fn normalize_workspace(workspace: &mut Workspace) -> bool {
+    let mut changed = false;
+    if workspace.documents.is_empty() {
+        workspace.add_document(Document::new("Untitled"));
+        changed = true;
+    }
+    if workspace.current_document_index >= workspace.documents.len() {
+        workspace.current_document_index = workspace.documents.len().saturating_sub(1);
+        changed = true;
+    }
+    for document in &mut workspace.documents {
+        if document.blocks.is_empty() {
+            document.add_block(Block::new("text"));
+            changed = true;
+        }
+        if document.current_block_index >= document.blocks.len() {
+            document.current_block_index = document.blocks.len().saturating_sub(1);
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn position_to_offset(editor: &Editor, (line, column): (usize, usize)) -> usize {
+    let line = line.min(editor.content.len_lines().saturating_sub(1));
+    let line_start = editor.content.line_to_char(line);
+    let line_len = editor.content.line(line).len_chars();
+    (line_start + column.min(line_len)).min(editor.content.len_chars())
+}
+
+/// Persistent configuration, storage, and application model.
+pub struct PersistentSession {
+    storage: Storage,
+    config_path: PathBuf,
+    /// User configuration loaded from the selected data directory.
+    pub config: Config,
+    /// In-memory workspace and per-block editor states.
+    pub model: AppModel,
+    config_revision: u64,
+    saved_config_revision: u64,
+}
+
+impl PersistentSession {
+    /// Load from an explicit directory, or Fleek's default directory when `None`.
+    ///
+    /// A missing config is a first run. Any other config or workspace error is returned;
+    /// the caller must not replace unreadable user data with a fresh workspace.
+    pub fn load(data_dir: Option<&Path>) -> Result<Self> {
+        let storage = match data_dir {
+            Some(path) => Storage::new(path).context("failed to initialize the data directory")?,
+            None => {
+                Storage::default().context("failed to initialize the default data directory")?
+            }
+        };
+        let config_path = storage.base_path().join("config.toml");
+        let (mut config, config_missing) = match Config::load_from_file(&config_path) {
+            Ok(config) => (config, false),
+            Err(CoreError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+                let mut config = Config::default();
+                config.set_window_size(DEFAULT_WINDOW_SIZE.0, DEFAULT_WINDOW_SIZE.1);
+                (config, true)
+            }
+            Err(error) => {
+                return Err(error).with_context(|| {
+                    format!("failed to load configuration at {}", config_path.display())
+                });
+            }
+        };
+
+        let (model, new_workspace) = match config.last_workspace_id.as_deref() {
+            Some(id) => {
+                let workspace = storage.load_workspace(id).with_context(|| {
+                    format!(
+                        "failed to load configured workspace {id}; existing data was not changed"
+                    )
+                })?;
+                (AppModel::from_workspace(workspace)?, false)
+            }
+            None => (AppModel::empty()?, true),
+        };
+
+        // Do not persist here. Merely diagnosing bad data must be non-destructive.
+        let invalid_indent = ![0, 2, 4, 8].contains(&config.indent_spaces);
+        if invalid_indent {
+            config.indent_spaces = 4;
+        }
+        if config.window_width == 0 || config.window_height == 0 {
+            config.set_window_size(DEFAULT_WINDOW_SIZE.0, DEFAULT_WINDOW_SIZE.1);
+        }
+        Ok(Self {
+            storage,
+            config_path,
+            config,
+            model,
+            config_revision: u64::from(config_missing || new_workspace || invalid_indent),
+            saved_config_revision: 0,
+        })
+    }
+
+    /// The selected data directory.
+    pub fn base_path(&self) -> &Path {
+        self.storage.base_path()
+    }
+
+    /// Whether a successful save is still required.
+    pub fn needs_save(&self) -> bool {
+        self.config_revision != self.saved_config_revision || self.model.is_dirty()
+    }
+
+    /// Capture only changed block bodies and small metadata for a background save.
+    /// The returned token is acknowledged only after every requested file succeeds.
+    pub fn prepare_save(&mut self) -> Result<Option<PendingSave>> {
+        self.model.sync_active_block()?;
+        if !self.needs_save() {
+            return Ok(None);
+        }
+        if self.config.last_workspace_id.as_deref() != Some(&self.model.workspace.id) {
+            self.config
+                .set_last_workspace(self.model.workspace.id.clone());
+            self.config_revision += 1;
+        }
+        let workspace = if self.model.is_dirty() {
+            let ids = self.model.dirty_blocks.keys().cloned().collect();
+            Some(
+                self.storage
+                    .prepare_save(&self.model.workspace, &ids)
+                    .context("failed to prepare workspace save")?,
+            )
+        } else {
+            None
+        };
+        let config = (self.config_revision != self.saved_config_revision)
+            .then(|| (self.config.clone(), self.config_path.clone()));
+        Ok(Some(PendingSave {
+            storage: self.storage.clone(),
+            workspace,
+            config,
+            token: SaveToken {
+                model_revision: self.model.revision,
+                config_revision: self.config_revision,
+                block_revisions: self.model.dirty_blocks.clone(),
+                document_revisions: self.model.dirty_documents.clone(),
+            },
+        }))
+    }
+
+    /// Accept completion without clearing edits made after the snapshot was captured.
+    pub fn complete_save(&mut self, completion: &SaveCompletion) -> Result<()> {
+        match &completion.result {
+            Ok(_) => {
+                self.model.acknowledge_save(&completion.token);
+                self.saved_config_revision = self
+                    .saved_config_revision
+                    .max(completion.token.config_revision);
+                Ok(())
+            }
+            Err(error) => anyhow::bail!("{error}"),
+        }
+    }
+
+    /// Synchronously save when no background writer is active (CLI/tests/final shutdown).
+    pub fn save(&mut self) -> Result<bool> {
+        let Some(pending) = self.prepare_save()? else {
+            return Ok(false);
+        };
+        let completion = pending.write();
+        self.complete_save(&completion)?;
+        Ok(true)
+    }
+
+    /// Persist the application-wide insertion/display indentation preference.
+    pub fn set_indent(&mut self, indent: IndentStyle) {
+        let spaces = match indent {
+            IndentStyle::Tabs => 0,
+            IndentStyle::Spaces(width) => {
+                if [2, 4, 8].contains(&width) {
+                    width
+                } else {
+                    4
+                }
+            }
+        };
+        if self.config.indent_spaces != spaces {
+            self.config.indent_spaces = spaces;
+            self.config_revision += 1;
+        }
+    }
+
+    /// Store the active theme name for the next launch.
+    pub fn set_theme(&mut self, theme: &str) {
+        if self.config.theme != theme {
+            self.config.set_theme(theme);
+            self.config_revision += 1;
+        }
+    }
+
+    /// Store a logical window size for the next launch.
+    pub fn set_window_size(&mut self, width: u32, height: u32) {
+        let next = (width.max(400), height.max(300));
+        if (self.config.window_width, self.config.window_height) != next {
+            self.config.set_window_size(next.0, next.1);
+            self.config_revision += 1;
+        }
+    }
+
+    /// Configured autosave interval with a nonzero lower bound.
+    pub fn auto_save_interval(&self) -> Duration {
+        Duration::from_millis(u64::from(self.config.auto_save_ms.max(1)))
+    }
+}

@@ -22,5 +22,5 @@ pub use block::Block;
 pub use config::Config;
 pub use document::Document;
 pub use error::{Error, Result};
-pub use storage::Storage;
+pub use storage::{SaveStats, Storage, WorkspaceSave};
 pub use workspace::Workspace;

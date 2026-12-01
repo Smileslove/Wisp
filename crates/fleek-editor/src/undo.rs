@@ -48,9 +48,8 @@ impl UndoStack {
 
     /// Redo the last undone operation
     pub fn redo(&mut self) -> Option<EditOperation> {
-        self.redo_stack.pop().map(|op| {
+        self.redo_stack.pop().inspect(|op| {
             self.undo_stack.push(op.clone());
-            op
         })
     }
 

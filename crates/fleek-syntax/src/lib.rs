@@ -14,6 +14,6 @@ pub mod highlighter;
 pub mod languages;
 pub mod theme;
 
-pub use highlighter::{Highlight, Highlighter, HighlightLine};
+pub use highlighter::{Highlight, HighlightLine, Highlighter};
 pub use languages::Language;
 pub use theme::{Theme, ThemeColors};

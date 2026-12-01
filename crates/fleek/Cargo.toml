@@ -14,7 +14,6 @@ path = "src/main.rs"
 
 [dependencies]
 fleek-core.path = "../fleek-core"
-fleek-syntax.path = "../fleek-syntax"
 fleek-editor.path = "../fleek-editor"
 fleek-ui.path = "../fleek-ui"
 winit.workspace = true
@@ -22,3 +21,8 @@ winit.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 anyhow = "1.0"
+arboard = { version = "3", default-features = false }
+png = "0.18"
+
+[dev-dependencies]
+tempfile.workspace = true

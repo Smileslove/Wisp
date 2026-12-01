@@ -1,40 +1,137 @@
-//! Theme application and styling for UI
+// SPDX-License-Identifier: Apache-2.0
+//
+// Adapted from Winc at commit d92e169e1ad59ee0512ce444d9adfd29a1ac541d:
+// crates/winc-app/src/theme.rs. Modifications: retained only the color roles
+// needed by Fleek's quick-note shell and renamed the modes Dark/Light.
 
-pub use fleek_syntax::theme::Theme;
+//! Winc Night/Day theme roles used by the Fleek shell.
 
-pub struct ThemeManager {
-    current_theme: Theme,
+mod winc;
+
+use crate::backend::Color;
+
+pub(crate) use winc::{WINC_DAY, WINC_NIGHT};
+
+/// A compact subset of Winc's UI palette.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Palette {
+    /// Whether this palette is dark.
+    pub dark: bool,
+    /// Window frame, gaps, and status-bar background.
+    pub frame_bg: Color,
+    /// Sidebar island background.
+    pub sidebar_bg: Color,
+    /// Editor island background.
+    pub editor_bg: Color,
+    /// Active document tab fill.
+    pub tab_fill: Color,
+    /// Subtle separators.
+    pub border: Color,
+    /// Primary UI and editor text.
+    pub text: Color,
+    /// Secondary UI text.
+    pub text_muted: Color,
+    /// Placeholder and line-number text.
+    pub text_dim: Color,
+    /// Fine-line accent.
+    pub accent: Color,
+    /// Solid accent fill.
+    pub accent_fill: Color,
+    /// Hover overlay.
+    pub hover: Color,
+    /// Selected tree row.
+    pub selected: Color,
+    /// Inactive selected row.
+    pub selected_unfocused: Color,
+    /// Sidebar/footer separator.
+    pub separator: Color,
+    /// Ordinary line numbers.
+    pub gutter_text: Color,
+    /// Active line number.
+    pub gutter_text_current: Color,
+    /// Active editor line overlay.
+    pub current_line: Color,
+    /// Editor selection.
+    pub selection: Color,
+    /// Selection while editor focus is elsewhere.
+    pub selection_inactive: Color,
+    /// Editor caret.
+    pub caret: Color,
+    /// Error status.
+    pub error: Color,
+    /// Warning/status-message color.
+    pub warning: Color,
+    /// Syntax colors in the order text, keyword, builtin/type, string, number,
+    /// comment, function, decorator, property.
+    pub syntax: [Color; 9],
 }
 
-impl ThemeManager {
-    pub fn new(theme_name: &str) -> Self {
-        let current_theme = Theme::from_name(theme_name);
-        Self { current_theme }
+/// User-selectable Winc theme family.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ThemeMode {
+    /// Winc Night.
+    #[default]
+    Dark,
+    /// Winc Day.
+    Light,
+}
+
+impl ThemeMode {
+    /// Dark-mode constructor.
+    pub const fn dark() -> Self {
+        Self::Dark
     }
 
-    /// Set theme by name
-    pub fn set_theme(&mut self, name: &str) {
-        self.current_theme = Theme::from_name(name);
+    /// Light-mode constructor.
+    pub const fn light() -> Self {
+        Self::Light
     }
 
-    /// Get current theme
-    pub fn theme(&self) -> &Theme {
-        &self.current_theme
+    /// Return whether this is Winc Night.
+    pub const fn is_dark(self) -> bool {
+        matches!(self, Self::Dark)
     }
 
-    /// Toggle between dark and light
-    pub fn toggle_theme(&mut self) {
-        self.current_theme = if self.current_theme.name == "dark" {
-            Theme::light()
-        } else {
-            Theme::dark()
+    /// Switch between Winc Night and Winc Day.
+    pub fn toggle(&mut self) {
+        *self = match *self {
+            Self::Dark => Self::Light,
+            Self::Light => Self::Dark,
         };
     }
+
+    /// Palette for this mode.
+    pub(crate) const fn palette(self) -> &'static Palette {
+        match self {
+            Self::Dark => &WINC_NIGHT,
+            Self::Light => &WINC_DAY,
+        }
+    }
+
+    /// Renderer background for this mode.
+    pub(crate) const fn background(self) -> Color {
+        self.palette().frame_bg
+    }
+
+    /// Short user-facing theme name.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Dark => "Winc Night",
+            Self::Light => "Winc Day",
+        }
+    }
 }
 
-impl Default for ThemeManager {
-    fn default() -> Self {
-        Self::new("dark")
+pub(crate) const WHITE: Color = Color::hex(0xFFFFFF);
+pub(crate) const BLACK: Color = Color::hex(0x000000);
+
+/// Blend `foreground` onto the opaque `background` by `amount`.
+pub(crate) const fn mix(foreground: Color, background: Color, amount: f32) -> Color {
+    Color {
+        r: background.r + (foreground.r - background.r) * amount,
+        g: background.g + (foreground.g - background.g) * amount,
+        b: background.b + (foreground.b - background.b) * amount,
+        a: 1.0,
     }
 }
 
@@ -43,17 +140,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_theme_manager_creation() {
-        let mgr = ThemeManager::new("dark");
-        assert_eq!(mgr.current_theme.name, "dark");
+    fn default_is_winc_night() {
+        let mode = ThemeMode::default();
+        assert_eq!(mode, ThemeMode::Dark);
+        assert_eq!(mode.background(), Color::hex(0x15171C));
     }
 
     #[test]
-    fn test_theme_toggle() {
-        let mut mgr = ThemeManager::new("dark");
-        mgr.toggle_theme();
-        assert_eq!(mgr.current_theme.name, "light");
-        mgr.toggle_theme();
-        assert_eq!(mgr.current_theme.name, "dark");
+    fn toggle_selects_winc_day() {
+        let mut mode = ThemeMode::dark();
+        mode.toggle();
+        assert_eq!(mode, ThemeMode::Light);
+        assert_eq!(mode.background(), Color::hex(0xE9EBEF));
     }
 }
