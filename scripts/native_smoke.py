@@ -21,7 +21,7 @@ def main():
     args = parser.parse_args()
     results = []
     for _ in range(args.runs):
-        with tempfile.TemporaryDirectory(prefix="fleek-native-probe-") as directory:
+        with tempfile.TemporaryDirectory(prefix="jotray-native-probe-") as directory:
             root = Path(directory)
             log_path = root / "startup.log"
             with log_path.open("w") as log:
@@ -33,7 +33,7 @@ def main():
                 )
                 try:
                     deadline = start + 20
-                    while "Native Fleek window and WinC renderer are ready" not in log_path.read_text():
+                    while "Native Jotray window and WinC renderer are ready" not in log_path.read_text():
                         if process.poll() is not None or time.perf_counter() > deadline:
                             raise RuntimeError(log_path.read_text() or "native launch timed out")
                         time.sleep(0.01)

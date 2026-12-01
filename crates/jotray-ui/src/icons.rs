@@ -1,0 +1,199 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Adapted from Winc at commit d92e169e1ad59ee0512ce444d9adfd29a1ac541d:
+// crates/winc-app/src/icons.rs, src/icons/files.rs, and src/icons/settings.rs.
+// Modifications: retained the small icon subset used by Jotray, removed Winc
+// business-domain icons, and split compound strokes into cacheable groups.
+
+//! Winc line icons used by the notes shell.
+
+use std::f32::consts::{FRAC_PI_2, PI};
+
+use crate::backend::{rounded_outline, Color, Painter, Stroke};
+use crate::Rect;
+
+const STROKE: f32 = 1.25;
+const CHEVRON_STROKE: f32 = 1.2;
+const SIDEBAR_WIDTH: f32 = 16.0;
+
+/// Horizontal slot reserved for Winc's file icons.
+pub const FILE_WIDTH: f32 = 12.0;
+
+/// Direction of a chevron icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    /// Points downward.
+    Down,
+}
+
+/// Draw Winc's compact chevron.
+pub fn chevron(
+    frame: &mut Painter<'_, '_>,
+    (cx, cy): (f32, f32),
+    size: f32,
+    direction: Direction,
+    color: Color,
+    clip: Rect,
+) {
+    let angle = match direction {
+        Direction::Down => FRAC_PI_2,
+    };
+    let (a, b) = (size / 2.0, size / 4.0);
+    let (sin, cos) = angle.sin_cos();
+    let turn = |(x, y): (f32, f32)| (cx + x * cos - y * sin, cy + x * sin + y * cos);
+    let [p0, p1, p2] = [(-b, -a), (b, 0.0), (-b, a)].map(turn);
+    frame.stroke(
+        &[
+            Stroke::Line(p0.0, p0.1, p1.0, p1.1),
+            Stroke::Line(p1.0, p1.1, p2.0, p2.1),
+        ],
+        CHEVRON_STROKE,
+        color,
+        clip,
+    );
+}
+
+/// Draw Winc's plus icon.
+pub fn plus(
+    frame: &mut Painter<'_, '_>,
+    (cx, cy): (f32, f32),
+    size: f32,
+    color: Color,
+    clip: Rect,
+) {
+    let h = size / 2.0;
+    frame.stroke(
+        &[
+            Stroke::Line(cx - h, cy, cx + h, cy),
+            Stroke::Line(cx, cy - h, cx, cy + h),
+        ],
+        STROKE,
+        color,
+        clip,
+    );
+}
+
+/// Draw Winc's compact close icon.
+pub fn close(
+    frame: &mut Painter<'_, '_>,
+    (cx, cy): (f32, f32),
+    size: f32,
+    color: Color,
+    clip: Rect,
+) {
+    let h = size / 2.0;
+    frame.stroke(
+        &[
+            Stroke::Line(cx - h, cy - h, cx + h, cy + h),
+            Stroke::Line(cx + h, cy - h, cx - h, cy + h),
+        ],
+        STROKE,
+        color,
+        clip,
+    );
+}
+
+/// Draw Winc's search magnifier.
+pub fn search(frame: &mut Painter<'_, '_>, (cx, cy): (f32, f32), color: Color, clip: Rect) {
+    let r = 4.5;
+    frame.stroke(
+        &[
+            Stroke::Circle(cx - 1.5, cy - 1.5, r),
+            Stroke::Line(cx + 1.8, cy + 1.8, cx + 6.0, cy + 6.0),
+        ],
+        STROKE,
+        color,
+        clip,
+    );
+}
+
+/// Draw Winc's open/closed sidebar icon.
+pub fn sidebar(
+    frame: &mut Painter<'_, '_>,
+    (cx, cy): (f32, f32),
+    open: bool,
+    color: Color,
+    clip: Rect,
+) {
+    let (x, y) = (
+        (cx - SIDEBAR_WIDTH / 2.0).round() + 0.75,
+        (cy - 7.0).round() + 1.0,
+    );
+    let (w, h) = (SIDEBAR_WIDTH - 1.5, 12.0);
+    frame.stroke(&rounded_outline(x, y, w, h, 3.0), STROKE, color, clip);
+    let bar_x = x + 5.0 - if open { 0.0 } else { 1.0 };
+    let (top, bottom) = if open {
+        (y, y + h)
+    } else {
+        (y + 3.5, y + h - 3.5)
+    };
+    frame.stroke(
+        &[Stroke::Line(bar_x, top, bar_x, bottom)],
+        STROKE,
+        color,
+        clip,
+    );
+}
+
+/// Draw Winc's two-page files icon.
+pub fn files(frame: &mut Painter<'_, '_>, (cx, cy): (f32, f32), color: Color, clip: Rect) {
+    let (x, y) = (cx - 6.25, cy - 6.75);
+    let r = 2.0;
+    let (fx, fy, fw, fh) = (x + 4.0, y + 3.5, 8.5, 10.0);
+    frame.stroke(&rounded_outline(fx, fy, fw, fh, r), STROKE, color, clip);
+    frame.stroke(
+        &[
+            Stroke::Line(fx + 2.75, fy + 3.75, fx + fw - 2.75, fy + 3.75),
+            Stroke::Line(fx + 2.75, fy + 6.5, fx + fw - 4.0, fy + 6.5),
+            Stroke::Arc(x + r, y + r, r, -PI, -FRAC_PI_2),
+            Stroke::Line(x + r, y, fx + fw - 3.5, y),
+            Stroke::Line(x, y + r, x, fy + fh - 3.5),
+        ],
+        STROKE,
+        color,
+        clip,
+    );
+}
+
+/// Draw Winc's folded-page text-file icon for a note document.
+pub fn note(frame: &mut Painter<'_, '_>, (cx, cy): (f32, f32), color: Color, clip: Rect) {
+    let (w, h, r) = (9.5, 12.0, 3.0);
+    let (x, y) = (cx - w / 2.0, cy - h / 2.0);
+    let (right, bottom, fold) = (x + w, y + h, w * 0.3);
+    frame.stroke(
+        &[
+            Stroke::Arc(x + r, y + r, r, -PI, -FRAC_PI_2),
+            Stroke::Line(x + r, y, right - fold, y),
+            Stroke::Line(right - fold, y, right, y + fold),
+            Stroke::Line(right, y + fold, right, bottom - r),
+            Stroke::Arc(right - r, bottom - r, r, 0.0, FRAC_PI_2),
+            Stroke::Line(right - r, bottom, x + r, bottom),
+            Stroke::Arc(x + r, bottom - r, r, FRAC_PI_2, PI),
+            Stroke::Line(x, bottom - r, x, y + r),
+            Stroke::Line(right - fold, y, right - fold, y + fold - r),
+            Stroke::Arc(right - fold + r, y + fold - r, r, FRAC_PI_2, PI),
+            Stroke::Line(right - fold + r, y + fold, right, y + fold),
+        ],
+        STROKE,
+        color,
+        clip,
+    );
+    frame.stroke(
+        &[
+            Stroke::Line(cx - 2.5, cy - 1.5, cx + 2.5, cy - 1.5),
+            Stroke::Line(cx - 2.5, cy + 1.0, cx + 2.5, cy + 1.0),
+            Stroke::Line(cx - 2.5, cy + 3.5, cx + 0.75, cy + 3.5),
+        ],
+        STROKE,
+        color,
+        clip,
+    );
+}
+
+/// Draw Winc's half-light/half-dark appearance icon.
+pub fn appearance(frame: &mut Painter<'_, '_>, (cx, cy): (f32, f32), color: Color, clip: Rect) {
+    const RING: f32 = 5.5;
+    frame.stroke(&[Stroke::Circle(cx, cy, RING)], STROKE, color, clip);
+    let half = Rect::new(cx, cy - RING, RING, RING * 2.0).intersect(clip);
+    frame.stroke(&[Stroke::Circle(cx, cy, RING / 2.0)], RING, color, half);
+}

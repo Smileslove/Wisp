@@ -1,0 +1,28 @@
+[package]
+name = "jotray"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Jotray - A lightweight, keyboard-first floating notepad for developers"
+
+[[bin]]
+name = "jotray"
+path = "src/main.rs"
+
+[dependencies]
+jotray-core.path = "../jotray-core"
+jotray-editor.path = "../jotray-editor"
+jotray-ui.path = "../jotray-ui"
+winit.workspace = true
+
+tracing.workspace = true
+tracing-subscriber.workspace = true
+anyhow = "1.0"
+arboard = { version = "3", default-features = false }
+png = "0.18"
+
+[dev-dependencies]
+tempfile.workspace = true

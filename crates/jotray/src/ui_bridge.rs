@@ -1,0 +1,309 @@
+//! Read-only projection from Jotray's application model into the UI contract.
+//!
+//! The bridge borrows core metadata and the active Rope. Painting requests only
+//! visible lines through [`TextLines`], so a frame never clones the workspace or
+//! materializes the complete active block as a `String`.
+
+use crate::model::{AppModel, IndentStyle as ModelIndentStyle, LineEnding as ModelLineEnding};
+use anyhow::Result;
+use jotray_editor::Editor;
+use jotray_ui::{
+    BlockView, DocumentView, EditorOptions, EditorView, IndentStyle, LineEnding, SearchResultView,
+    SelectionView, TextLines, TextPosition, UiModel,
+};
+use std::borrow::Cow;
+
+/// Visible-line adapter over the active editor's Rope.
+pub struct EditorText<'a> {
+    editor: &'a Editor,
+}
+
+impl<'a> EditorText<'a> {
+    fn new(editor: &'a Editor) -> Self {
+        Self { editor }
+    }
+}
+
+impl TextLines for EditorText<'_> {
+    fn line_count(&self) -> usize {
+        self.editor.content.len_lines().max(1)
+    }
+
+    fn line(&self, index: usize) -> Option<Cow<'_, str>> {
+        let line = self.editor.content.get_line(index)?;
+        match line.as_str() {
+            Some(text) => Some(Cow::Borrowed(without_line_ending(text))),
+            None => {
+                let mut text = line.to_string();
+                remove_owned_line_ending(&mut text);
+                Some(Cow::Owned(text))
+            }
+        }
+    }
+}
+
+/// One frame's borrowing projection of [`AppModel`].
+pub struct AppView<'a> {
+    model: &'a AppModel,
+    indent: ModelIndentStyle,
+    editor_text: EditorText<'a>,
+}
+
+impl<'a> AppView<'a> {
+    /// Construct a view without cloning workspace or editor text.
+    pub fn new(model: &'a AppModel, indent_spaces: u8) -> Result<Self> {
+        let editor = model.editor()?;
+        let indent = if indent_spaces == 0 {
+            ModelIndentStyle::Tabs
+        } else {
+            ModelIndentStyle::Spaces(indent_spaces)
+        };
+        Ok(Self {
+            model,
+            indent,
+            editor_text: EditorText::new(editor),
+        })
+    }
+}
+
+impl UiModel for AppView<'_> {
+    fn workspace_name(&self) -> &str {
+        &self.model.workspace().name
+    }
+
+    fn document_count(&self) -> usize {
+        self.model.workspace().documents.len()
+    }
+
+    fn document(&self, index: usize) -> Option<DocumentView<'_>> {
+        let document = self.model.workspace().documents.get(index)?;
+        Some(DocumentView {
+            id: &document.id,
+            name: &document.name,
+            block_count: document.blocks.len(),
+            current_block_index: document.current_block_index,
+            dirty: self.model.document_is_dirty(&document.id),
+        })
+    }
+
+    fn block(&self, document_index: usize, block_index: usize) -> Option<BlockView<'_>> {
+        let block = self
+            .model
+            .workspace()
+            .documents
+            .get(document_index)?
+            .blocks
+            .get(block_index)?;
+        Some(BlockView {
+            id: &block.id,
+            language: &block.language,
+            stored_text: &block.content,
+            revision: self.model.block_revision(&block.id),
+        })
+    }
+
+    fn active_document_index(&self) -> Option<usize> {
+        (!self.model.workspace().documents.is_empty())
+            .then_some(self.model.workspace().current_document_index)
+    }
+
+    fn open_tab_count(&self) -> usize {
+        self.model.open_document_ids().len()
+    }
+
+    fn open_tab_document(&self, tab: usize) -> Option<usize> {
+        self.model.open_document_index(tab)
+    }
+
+    fn active_editor(&self) -> Option<EditorView<'_>> {
+        if !self.model.active_document_is_open() {
+            return None;
+        }
+        let editor = self.model.editor().ok()?;
+        let block = self.model.workspace().current_document()?.current_block()?;
+        Some(EditorView {
+            text: &self.editor_text,
+            selection: SelectionView::new(
+                text_position(editor.selection.start),
+                text_position(editor.selection.end),
+            ),
+            revision: self.model.block_revision(&block.id),
+        })
+    }
+
+    fn options(&self) -> EditorOptions {
+        EditorOptions {
+            line_ending: ui_line_ending(self.model.line_ending()),
+            indent: ui_indent(self.indent),
+        }
+    }
+
+    fn search_result_count(&self) -> usize {
+        self.model.search_results().len()
+    }
+
+    fn search_result(&self, index: usize) -> Option<SearchResultView<'_>> {
+        let result = self.model.search_results().get(index)?;
+        Some(SearchResultView {
+            document_index: result.document_index,
+            block_index: result.block_index,
+            line: result.line,
+            column: result.column,
+            preview: &result.preview,
+        })
+    }
+}
+
+pub(crate) const fn model_line_ending(ending: LineEnding) -> ModelLineEnding {
+    match ending {
+        LineEnding::Lf => ModelLineEnding::Lf,
+        LineEnding::CrLf => ModelLineEnding::CrLf,
+    }
+}
+
+pub(crate) const fn model_indent(indent: IndentStyle) -> ModelIndentStyle {
+    match indent {
+        IndentStyle::Tabs => ModelIndentStyle::Tabs,
+        IndentStyle::Spaces(width) => ModelIndentStyle::Spaces(width),
+    }
+}
+
+const fn ui_line_ending(ending: ModelLineEnding) -> LineEnding {
+    match ending {
+        ModelLineEnding::Lf => LineEnding::Lf,
+        ModelLineEnding::CrLf => LineEnding::CrLf,
+    }
+}
+
+const fn ui_indent(indent: ModelIndentStyle) -> IndentStyle {
+    match indent {
+        ModelIndentStyle::Tabs => IndentStyle::Tabs,
+        ModelIndentStyle::Spaces(width) => IndentStyle::Spaces(width),
+    }
+}
+
+fn text_position((line, column): (usize, usize)) -> TextPosition {
+    TextPosition::new(line, column)
+}
+
+fn without_line_ending(text: &str) -> &str {
+    let Some(text) = text.strip_suffix('\n') else {
+        return text;
+    };
+    text.strip_suffix('\r').unwrap_or(text)
+}
+
+fn remove_owned_line_ending(text: &mut String) {
+    if text.ends_with('\n') {
+        text.pop();
+        if text.ends_with('\r') {
+            text.pop();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyhow::Context;
+    use jotray_core::Block;
+
+    #[test]
+    fn editor_text_preserves_logical_lines_without_terminators() -> Result<()> {
+        let mut block = Block::new("text");
+        block.set_content("a\r\nb\n界🙂\n");
+        let editor = Editor::from_block(&block);
+        let text = EditorText::new(&editor);
+
+        assert_eq!(text.line_count(), 4);
+        assert_eq!(text.line(0).context("missing first line")?, "a");
+        assert_eq!(text.line(1).context("missing second line")?, "b");
+        assert_eq!(text.line(2).context("missing Unicode line")?, "界🙂");
+        assert_eq!(text.line(3).context("missing trailing empty line")?, "");
+        assert!(text.line(4).is_none());
+
+        let empty = Editor::new();
+        let empty = EditorText::new(&empty);
+        assert_eq!(empty.line_count(), 1);
+        assert_eq!(empty.line(0).context("empty Rope lost its line")?, "");
+
+        let mut bare_cr = Block::new("text");
+        bare_cr.set_content("keep this carriage return\r");
+        let bare_cr = Editor::from_block(&bare_cr);
+        assert_eq!(
+            EditorText::new(&bare_cr)
+                .line(0)
+                .context("bare-CR line is missing")?,
+            "keep this carriage return\r"
+        );
+
+        let long_line = "界".repeat(2_048);
+        let mut fragmented = Block::new("text");
+        fragmented.set_content(format!("{long_line}\r\nlast\r"));
+        let fragmented = Editor::from_block(&fragmented);
+        let fragmented = EditorText::new(&fragmented);
+        assert_eq!(fragmented.line_count(), 3);
+        let fragmented_first = fragmented.line(0).context("fragmented line is missing")?;
+        assert!(matches!(&fragmented_first, Cow::Owned(_)));
+        assert_eq!(fragmented_first, long_line);
+        assert_eq!(
+            fragmented.line(1).context("fragmented tail is missing")?,
+            "last\r"
+        );
+        assert_eq!(
+            fragmented
+                .line(2)
+                .context("Rope trailing empty line is missing")?,
+            ""
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn same_length_edit_changes_revision_without_materializing_full_text() -> Result<()> {
+        let mut model = AppModel::empty()?;
+        model.insert("前🙂needle")?;
+        let before = AppView::new(&model, 4)?;
+        let before_revision = before
+            .active_editor()
+            .context("open note lost its editor")?
+            .revision;
+
+        model.select_all()?;
+        model.insert("前🙂planet")?;
+        let after = AppView::new(&model, 4)?;
+        let editor = after
+            .active_editor()
+            .context("edited note lost its editor")?;
+        assert!(editor.revision > before_revision);
+        assert_eq!(
+            editor.text.line(0).context("edited line is missing")?,
+            "前🙂planet"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn closed_tabs_keep_selection_but_hide_editor_and_map_ids_in_constant_time() -> Result<()> {
+        let mut model = AppModel::empty()?;
+        model.new_document()?;
+        model.new_document()?;
+        model.reorder_document(2, 0)?;
+
+        let view = AppView::new(&model, 0)?;
+        assert_eq!(view.open_tab_count(), 3);
+        assert_eq!(view.open_tab_document(0), Some(2));
+        assert_eq!(view.open_tab_document(1), Some(0));
+        assert_eq!(view.open_tab_document(2), Some(1));
+        assert_eq!(view.options().indent, IndentStyle::Tabs);
+
+        model.close_document(2)?;
+        model.close_document(0)?;
+        model.close_document(1)?;
+        let closed = AppView::new(&model, 4)?;
+        assert_eq!(closed.active_document_index(), Some(1));
+        assert_eq!(closed.open_tab_count(), 0);
+        assert!(closed.active_editor().is_none());
+        Ok(())
+    }
+}

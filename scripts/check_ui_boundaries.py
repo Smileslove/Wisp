@@ -23,11 +23,11 @@ def check_dependencies(metadata: dict) -> list[str]:
             continue
         name = package["name"]
         dependencies = {dependency["name"] for dependency in package["dependencies"]}
-        if name != "fleek-ui" and any(dependency.startswith("winc-") for dependency in dependencies):
-            errors.append(f"{name}: only fleek-ui may depend directly on a WinC crate")
-        if name == "fleek-ui" and dependencies & {"fleek", "fleek-core", "fleek-editor"}:
-            errors.append("fleek-ui: rendering must depend on view contracts, not application/core/editor crates")
-        if name in {"fleek-core", "fleek-editor", "fleek-syntax"} and dependencies & {"fleek", "fleek-ui"}:
+        if name != "jotray-ui" and any(dependency.startswith("winc-") for dependency in dependencies):
+            errors.append(f"{name}: only jotray-ui may depend directly on a WinC crate")
+        if name == "jotray-ui" and dependencies & {"jotray", "jotray-core", "jotray-editor"}:
+            errors.append("jotray-ui: rendering must depend on view contracts, not application/core/editor crates")
+        if name in {"jotray-core", "jotray-editor", "jotray-syntax"} and dependencies & {"jotray", "jotray-ui"}:
             errors.append(f"{name}: domain code must not depend on application or UI crates")
     return errors
 
@@ -46,15 +46,15 @@ def check_sources(root: Path) -> list[str]:
         if "target" in path.relative_to(root).parts:
             continue
         code = source_code(path.read_text())
-        backend = relative.startswith("crates/fleek-ui/src/backend/")
-        ui = relative.startswith("crates/fleek-ui/")
-        model = relative == "crates/fleek/src/model.rs" or relative.startswith("crates/fleek/src/model/")
+        backend = relative.startswith("crates/jotray-ui/src/backend/")
+        ui = relative.startswith("crates/jotray-ui/")
+        model = relative == "crates/jotray/src/model.rs" or relative.startswith("crates/jotray/src/model/")
         for line_number, line in enumerate(code.splitlines(), 1):
             if re.search(r"\bwinc_(?:render|emoji)\b", line) and not backend:
                 errors.append(f"{relative}:{line_number}: WinC types/calls belong only in the UI backend")
-            if ui and re.search(r"\bfleek_(?:core|editor)\b", line):
+            if ui and re.search(r"\bjotray_(?:core|editor)\b", line):
                 errors.append(f"{relative}:{line_number}: UI must use its own read-only view contracts")
-            if model and re.search(r"\bfleek_ui\b", line):
+            if model and re.search(r"\bjotray_ui\b", line):
                 errors.append(f"{relative}:{line_number}: AppModel must not import UI projection types")
         if ui and re.search(r"\bpub(?:\s*\([^)]*\))?\s+(?:use|type)\b[^;]*\bwinc_(?:render|emoji)\b", code):
             errors.append(f"{relative}: upstream WinC types must not be re-exported across the backend boundary")

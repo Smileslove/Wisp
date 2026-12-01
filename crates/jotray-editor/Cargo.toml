@@ -1,0 +1,18 @@
+[package]
+name = "jotray-editor"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Editing engine for Jotray - handles text operations, undo/redo, and selection"
+
+[dependencies]
+jotray-core.path = "../jotray-core"
+
+ropey.workspace = true
+
+[lib]
+name = "jotray_editor"
+path = "src/lib.rs"

@@ -1,4 +1,4 @@
-# Fleek
+# Jotray
 
 一个本地优先的速记桌面应用。功能方向参考 Heynote，当前阶段先复用
 WinC 的原生 Rust 渲染框架与页面结构，优先稳定 UI 接口、组件边界和上游升级路径。
@@ -8,24 +8,37 @@ WinC 的原生 Rust 渲染框架与页面结构，优先稳定 UI 接口、组�
 需要 Rust 工具链。工作区声明最低 Rust 1.89，本次本机验证使用 1.100.1。
 
 ```sh
-cargo run -p fleek
+cargo run -p jotray
 ```
 
-默认数据目录为 `~/.fleek`，延续已有配置和笔记格式。开发时可指定独立目录：
+笔记和配置由应用自动保存在系统的应用数据目录，用户无需选择文件夹：
+
+| 系统 | 默认目录 |
+|---|---|
+| macOS | `~/Library/Application Support/Jotray/` |
+| Windows | `%LOCALAPPDATA%\Jotray\` |
+| Linux | `$XDG_DATA_HOME/jotray/`，未设置时为 `~/.local/share/jotray/` |
+
+首次使用 Jotray 目录时，如果目录不存在或完全为空，会依次检查旧的系统应用数据
+目录 `Fleek`（Linux 为 `fleek`）和 `~/.fleek/`，复制第一个非空目录中的笔记和配置。
+原目录和文件格式保持不变。Jotray 目录已有内容时优先使用，不合并或覆盖旧库；
+找到旧库后若迁移或加载失败，会报错并允许重试，不会跳过错误启动空笔记库。
+
+开发时可指定独立目录；指定后不触发默认目录迁移：
 
 ```sh
-cargo run -p fleek -- --data-dir /tmp/fleek-demo
+cargo run -p jotray -- --data-dir /tmp/jotray-demo
 ```
 
 生成使用实际渲染器绘制的示例页面，不读取或写入个人笔记：
 
 ```sh
-cargo run -p fleek -- --preview target/fleek-dark.png
-cargo run -p fleek -- --preview target/fleek-light.png --light
+cargo run -p jotray -- --preview target/jotray-dark.png
+cargo run -p jotray -- --preview target/jotray-light.png --light
 ```
 
 预览默认使用 2× 像素密度；可用 `--scale 1`、`--width 640 --height 420` 检查普通和紧凑窗口。
-也可加 `--scene search`、`workspace-menu`、`language-menu`、`line-ending-menu`、
+也可加 `--scene search`、`language-menu`、`line-ending-menu`、
 `indent-menu` 或 `closed-tabs` 检查展开的控件和空页面。
 
 ## 基本操作
@@ -37,12 +50,13 @@ cargo run -p fleek -- --preview target/fleek-light.png --light
 | 收起 / 展开侧栏 | ⌘B | Ctrl+B |
 | 撤销 / 重做 | ⌘Z / ⌘⇧Z | Ctrl+Z / Ctrl+Shift+Z |
 | 保存 | ⌘S | Ctrl+S |
-| 工作区搜索 | ⌘F | Ctrl+F |
+| 全部笔记搜索 | ⌘F | Ctrl+F |
 | 关闭当前标签 | ⌘W | Ctrl+W |
 | 重开上一个标签 | ⌘⇧T | Ctrl+Shift+T |
 
-左上角 Notes / Search 切换笔记树与工作区搜索。工作区名称菜单提供新笔记、
-重开标签和显示全部笔记。标签可关闭、拖动排序；关闭只改变显示，侧栏仍保留笔记，
+左上角的笔记 / 搜索图标切换平铺笔记列表与全部笔记搜索。应用自动管理一个本地笔记库，
+无需选择项目或打开文件夹；新建笔记使用顶部标签栏的加号或快捷键。
+标签可关闭、拖动排序；关闭只改变显示，侧栏仍保留笔记，
 重新打开后保留本次运行的撤销历史。全部关闭时会显示可恢复的空页面。
 
 底部语言、LF / CRLF 和缩进都是可操作菜单；换行转换可撤销，缩进设置同时影响
@@ -57,12 +71,12 @@ Tab 插入和显示宽度。主题按钮切换深浅配色，侧栏分隔线可�
 ## 结构
 
 ```text
-crates/fleek/          窗口事件、应用状态、保存与启动入口
-crates/fleek-ui/       WinC 风格布局、主题、控件绘制与命中
-crates/fleek-core/     笔记、块、工作区和本地存储
-crates/fleek-editor/   Ropey 文本编辑与撤销/重做
-crates/fleek-syntax/   现有语言定义与高亮
-vendor/winc/          原样引入的 winc-render、winc-emoji
+crates/jotray/          窗口事件、应用状态、保存与启动入口
+crates/jotray-ui/       WinC 风格布局、主题、控件绘制与命中
+crates/jotray-core/     笔记、块、工作区和本地存储
+crates/jotray-editor/   Ropey 文本编辑与撤销/重做
+crates/jotray-syntax/   现有语言定义与高亮
+vendor/winc/            原样引入的 winc-render、winc-emoji
 ```
 
 界面采用 WinC 的侧栏卡片、文档胶囊标签、编辑卡片和状态栏，编辑区承载连续笔记块。
@@ -70,14 +84,14 @@ vendor/winc/          原样引入的 winc-render、winc-emoji
 构建不需要 `doc/` 中的参考项目。
 
 UI 通过 `UiModel` / `TextLines` 只读契约获取显示信息，由应用 `ui_bridge` 适配真实数据。
-`fleek-ui` 不依赖笔记存储或 Editor；应用模型也不引用 UI 类型。侧栏、标签、编辑区、
+`jotray-ui` 不依赖笔记存储或 Editor；应用模型也不引用 UI 类型。侧栏、标签、编辑区、
 状态栏和菜单各有组件，缓存集中维护，所有 WinC 调用收在具体 backend 适配层。
 
-扩展显示数据和交互时，从 [只读 UI 契约](crates/fleek-ui/src/view.rs) 和
-[语义动作](crates/fleek-ui/src/actions.rs) 开始，由
-[应用桥接层](crates/fleek/src/ui_bridge.rs) 提供真实数据；绘制控件放在对应的
-[组件模块](crates/fleek-ui/src/components/)，上游 API 差异集中在
-[WinC 适配层](crates/fleek-ui/src/backend/)。
+扩展显示数据和交互时，从 [只读 UI 契约](crates/jotray-ui/src/view.rs) 和
+[语义动作](crates/jotray-ui/src/actions.rs) 开始，由
+[应用桥接层](crates/jotray/src/ui_bridge.rs) 提供真实数据；绘制控件放在对应的
+[组件模块](crates/jotray-ui/src/components/)，上游 API 差异集中在
+[WinC 适配层](crates/jotray-ui/src/backend/)。
 
 WinC 的固定提交与文件校验值保存在 [来源清单](vendor/winc/UPSTREAM.json)。
 升级工具 `scripts/winc_vendor.py` 提供 `verify`、`import`、`apply` 三个命令；
@@ -114,10 +128,10 @@ cargo test --manifest-path vendor/winc/Cargo.toml
 性能探针使用 release 构建，所有笔记都在内存或临时目录内：
 
 ```sh
-cargo run -p fleek --release --example render_bench
-cargo run -p fleek --release --example save_bench
-cargo build -p fleek --release
-python3 scripts/native_smoke.py target/release/fleek --output target/native-smoke.json
+cargo run -p jotray --release --example render_bench
+cargo run -p jotray --release --example save_bench
+cargo build -p jotray --release
+python3 scripts/native_smoke.py target/release/jotray --output target/native-smoke.json
 ```
 
 `render_bench` 使用相同的离屏渲染路径，覆盖小笔记、多行、多块与长单行；

@@ -1,0 +1,17 @@
+[package]
+name = "jotray-syntax"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Language definitions and regular-expression syntax highlighting for Jotray"
+
+[dependencies]
+serde.workspace = true
+regex.workspace = true
+
+[lib]
+name = "jotray_syntax"
+path = "src/lib.rs"

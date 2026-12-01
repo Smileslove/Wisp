@@ -1,13 +1,13 @@
 [workspace]
 resolver = "2"
-default-members = ["crates/fleek"]
+default-members = ["crates/jotray"]
 exclude = ["vendor/winc"]
 members = [
-    "crates/fleek-core",
-    "crates/fleek-syntax",
-    "crates/fleek-editor",
-    "crates/fleek-ui",
-    "crates/fleek",
+    "crates/jotray-core",
+    "crates/jotray-syntax",
+    "crates/jotray-editor",
+    "crates/jotray-ui",
+    "crates/jotray",
 ]
 
 [workspace.package]
@@ -15,7 +15,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.89"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/yourusername/fleek"
+repository = "https://github.com/yourusername/jotray"
 authors = ["Your Name <your.email@example.com>"]
 
 [workspace.dependencies]

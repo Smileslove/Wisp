@@ -1,0 +1,432 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Thin adaptation boundary for Winc render at commit
+// d92e169e1ad59ee0512ce444d9adfd29a1ac541d. No Winc type crosses the public
+// Jotray UI API; upgrading the vendored renderer should be localized here.
+
+//! Concrete Winc renderer adapter used by Jotray's retained shell.
+
+use std::f32::consts::{FRAC_PI_2, PI};
+use std::time::Instant;
+
+use winc_render::{FontSpec, FontWeights, Frame, Renderer};
+
+use crate::{Rect, ThemeMode, Window};
+
+/// UI-owned color value. Winc conversion stays in this module.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Color {
+    pub(crate) r: f32,
+    pub(crate) g: f32,
+    pub(crate) b: f32,
+    pub(crate) a: f32,
+}
+
+impl Color {
+    pub(crate) const fn hex(rgb: u32) -> Self {
+        Self {
+            r: ((rgb >> 16) & 0xff) as f32 / 255.0,
+            g: ((rgb >> 8) & 0xff) as f32 / 255.0,
+            b: (rgb & 0xff) as f32 / 255.0,
+            a: 1.0,
+        }
+    }
+
+    pub(crate) const fn alpha(self, a: f32) -> Self {
+        Self { a, ..self }
+    }
+
+    fn native(self) -> winc_render::Color {
+        winc_render::Color {
+            r: self.r,
+            g: self.g,
+            b: self.b,
+            a: self.a,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum FontKind {
+    Mono,
+    Ui,
+}
+
+impl FontKind {
+    fn native(self) -> winc_render::FontKind {
+        match self {
+            Self::Mono => winc_render::FontKind::Mono,
+            Self::Ui => winc_render::FontKind::Ui,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub(crate) struct Faux {
+    pub(crate) bold: bool,
+    pub(crate) italic: bool,
+}
+
+impl Faux {
+    fn native(self) -> winc_render::Faux {
+        winc_render::Faux {
+            bold: self.bold,
+            italic: self.italic,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Metrics {
+    pub(crate) ascent: f32,
+    pub(crate) descent: f32,
+    pub(crate) x_height: f32,
+    pub(crate) cap_height: f32,
+}
+
+/// The supplied WinC reference uses monospaced interface text. Configure the
+/// UI font slot independently so editor font changes cannot restyle the shell.
+/// Native windows and offscreen previews must use the same choice and fallback.
+fn shell_font() -> FontSpec {
+    #[cfg(target_os = "macos")]
+    {
+        // Use WinC's system-monospace path directly, avoiding a CoreText scan.
+        FontSpec::Path("/System/Library/Fonts/SFNSMono.ttf".into())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        FontSpec::Name("Consolas".into())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        FontSpec::Name("monospace".into())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Stroke {
+    Line(f32, f32, f32, f32),
+    Circle(f32, f32, f32),
+    Arc(f32, f32, f32, f32, f32),
+}
+
+impl Stroke {
+    fn native(self) -> winc_render::Stroke {
+        match self {
+            Self::Line(x0, y0, x1, y1) => winc_render::Stroke::Line(x0, y0, x1, y1),
+            Self::Circle(x, y, radius) => winc_render::Stroke::Circle(x, y, radius),
+            Self::Arc(x, y, radius, from, to) => winc_render::Stroke::Arc(x, y, radius, from, to),
+        }
+    }
+}
+
+pub(crate) fn rounded_outline(x: f32, y: f32, width: f32, height: f32, radius: f32) -> [Stroke; 8] {
+    let (right, bottom) = (x + width, y + height);
+    [
+        Stroke::Line(x + radius, y, right - radius, y),
+        Stroke::Arc(right - radius, y + radius, radius, -FRAC_PI_2, 0.0),
+        Stroke::Line(right, y + radius, right, bottom - radius),
+        Stroke::Arc(right - radius, bottom - radius, radius, 0.0, FRAC_PI_2),
+        Stroke::Line(right - radius, bottom, x + radius, bottom),
+        Stroke::Arc(x + radius, bottom - radius, radius, FRAC_PI_2, PI),
+        Stroke::Line(x, bottom - radius, x, y + radius),
+        Stroke::Arc(x + radius, y + radius, radius, -PI, -FRAC_PI_2),
+    ]
+}
+
+fn native_rect(rect: Rect) -> winc_render::Rect {
+    winc_render::Rect::new(rect.x, rect.y, rect.w, rect.h)
+}
+
+/// Borrowed pixels from the most recent offscreen frame.
+#[derive(Debug, Clone, Copy)]
+pub struct ImageView<'a> {
+    /// Physical image width in pixels.
+    pub width: u32,
+    /// Physical image height in pixels.
+    pub height: u32,
+    /// Borrowed `0xAARRGGBB` pixels in row-major order.
+    pub argb: &'a [u32],
+}
+
+/// Jotray-owned concrete renderer facade.
+pub struct UiRenderer {
+    inner: Renderer,
+}
+
+impl UiRenderer {
+    /// Create a renderer targeting a native Jotray window.
+    pub fn new(window: &Window, theme: ThemeMode) -> Result<Self, String> {
+        let normal = winc_render::FONT_WEIGHT_NORMAL;
+        let ui_font = shell_font();
+        Renderer::new(
+            window.shared(),
+            theme.background().native(),
+            &[],
+            std::slice::from_ref(&ui_font),
+            &[],
+            FontWeights {
+                ui: normal,
+                editor: normal,
+                terminal: normal,
+            },
+        )
+        .map(|inner| Self { inner })
+    }
+
+    /// Create an in-memory renderer for tests, previews, and benchmarks.
+    pub fn offscreen(
+        width: f32,
+        height: f32,
+        scale: f32,
+        theme: ThemeMode,
+    ) -> Result<Self, String> {
+        let ui_font = shell_font();
+        Renderer::offscreen(
+            width,
+            height,
+            scale,
+            theme.background().native(),
+            None,
+            Some(&ui_font),
+        )
+        .map(|inner| Self { inner })
+    }
+
+    /// Return the current logical target size.
+    pub fn logical_size(&self) -> (f32, f32) {
+        self.inner.logical_size()
+    }
+
+    /// Refresh the native target after a window size or scale change.
+    pub fn resize(&mut self) {
+        self.inner.resize();
+    }
+
+    /// Update the renderer background for a theme change.
+    pub fn set_theme(&mut self, theme: ThemeMode) {
+        self.inner.set_background(theme.background().native());
+    }
+
+    /// Tell the native target whether its window is foreground.
+    pub fn set_foreground(&mut self, foreground: bool) {
+        self.inner.set_foreground(foreground);
+    }
+
+    /// Tell the native target whether its window is fully occluded.
+    pub fn set_occluded(&mut self, occluded: bool) {
+        self.inner.set_occluded(occluded);
+    }
+
+    /// Earliest instant at which idle renderer resources may be purged.
+    pub fn purgeable_at(&self) -> Option<Instant> {
+        self.inner.purgeable_at()
+    }
+
+    /// Release renderer resources that are safe to recreate after idling.
+    pub fn make_idle_purgeable(&mut self) {
+        self.inner.make_idle_purgeable();
+    }
+
+    /// Borrow the latest offscreen image, if this renderer is offscreen.
+    pub fn image(&self) -> Option<ImageView<'_>> {
+        self.inner.image().map(|image| ImageView {
+            width: image.width,
+            height: image.height,
+            argb: &image.pixels,
+        })
+    }
+
+    pub(crate) fn draw(&mut self, paint: impl FnOnce(&mut Painter<'_, '_>)) -> bool {
+        self.inner.draw(|frame| {
+            let mut painter = Painter { frame };
+            paint(&mut painter);
+        })
+    }
+}
+
+/// Internal concrete drawing facade. Components depend on this small surface,
+/// never on `winc_render::Frame`.
+pub(crate) struct Painter<'frame, 'canvas> {
+    frame: &'frame mut Frame<'canvas>,
+}
+
+impl Painter<'_, '_> {
+    pub fn scale(&self) -> f32 {
+        self.frame.scale()
+    }
+
+    pub fn rect(&mut self, rect: Rect, color: Color) {
+        self.frame.rect(native_rect(rect), color.native());
+    }
+
+    pub fn rounded(&mut self, rect: Rect, color: Color, radius: f32) {
+        self.frame
+            .rounded(native_rect(rect), color.native(), radius);
+    }
+
+    pub fn rect_clipped(&mut self, rect: Rect, color: Color, radius: f32, clip: Rect) {
+        self.frame
+            .rect_clipped(native_rect(rect), color.native(), radius, native_rect(clip));
+    }
+
+    pub fn round_corners(&mut self, rect: Rect, radius: f32, color: Color) {
+        self.frame
+            .round_corners(native_rect(rect), radius, color.native());
+    }
+
+    pub fn stroke(&mut self, shapes: &[Stroke], width: f32, color: Color, clip: Rect) {
+        if shapes.len() <= 8 {
+            let mut native = [winc_render::Stroke::Line(0.0, 0.0, 0.0, 0.0); 8];
+            for (target, shape) in native.iter_mut().zip(shapes.iter().copied()) {
+                *target = shape.native();
+            }
+            self.frame.stroke(
+                &native[..shapes.len()],
+                width,
+                color.native(),
+                native_rect(clip),
+            );
+        } else {
+            let native = shapes
+                .iter()
+                .copied()
+                .map(Stroke::native)
+                .collect::<Vec<_>>();
+            self.frame
+                .stroke(&native, width, color.native(), native_rect(clip));
+        }
+    }
+
+    // This deliberately mirrors Winc's primitive so component call sites stay
+    // explicit about font, geometry, paint, and clip at the adapter boundary.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text(
+        &mut self,
+        kind: FontKind,
+        size: f32,
+        x: f32,
+        baseline: f32,
+        text: &str,
+        color: Color,
+        clip: Rect,
+    ) {
+        self.frame.text(
+            kind.native(),
+            size,
+            x,
+            baseline,
+            text,
+            color.native(),
+            native_rect(clip),
+        );
+    }
+
+    pub fn measure(&mut self, kind: FontKind, size: f32, text: &str) -> f32 {
+        self.frame.measure(kind.native(), size, text)
+    }
+
+    pub fn advances_faux(
+        &mut self,
+        kind: FontKind,
+        faux: Faux,
+        size: f32,
+        chars: &[char],
+    ) -> Vec<f32> {
+        self.frame
+            .advances_faux(kind.native(), faux.native(), size, chars)
+    }
+
+    pub fn metrics(&self, kind: FontKind, size: f32) -> Metrics {
+        let metrics = self.frame.metrics(kind.native(), size);
+        Metrics {
+            ascent: metrics.ascent,
+            descent: metrics.descent,
+            x_height: metrics.x_height,
+            cap_height: metrics.cap_height,
+        }
+    }
+
+    pub fn within<R>(&mut self, clip: Rect, paint: impl FnOnce(&mut Painter<'_, '_>) -> R) -> R {
+        self.frame.within(native_rect(clip), |frame| {
+            let mut painter = Painter { frame };
+            paint(&mut painter)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rounded_outline_preserves_winc_radius_semantics() {
+        let outline = rounded_outline(0.0, 0.0, 4.0, 2.0, 5.0);
+        assert_eq!(outline[0], Stroke::Line(5.0, 0.0, -1.0, 0.0));
+        assert_eq!(outline[1], Stroke::Arc(-1.0, 5.0, 5.0, -FRAC_PI_2, 0.0));
+    }
+
+    #[test]
+    fn offscreen_facade_preserves_exact_dpi_and_argb() {
+        for scale in [1.0, 2.0] {
+            let mut renderer = UiRenderer::offscreen(7.0, 5.0, scale, ThemeMode::Dark)
+                .expect("offscreen renderer must initialize");
+            assert_eq!(renderer.logical_size(), (7.0, 5.0));
+            assert!(renderer.draw(|painter| {
+                painter.rect(Rect::new(0.0, 0.0, 7.0, 5.0), Color::hex(0x123456));
+            }));
+            let image = renderer.image().expect("offscreen frame image");
+            assert_eq!(image.width, (7.0 * scale) as u32);
+            assert_eq!(image.height, (5.0 * scale) as u32);
+            assert_eq!(
+                image.argb.len(),
+                image.width as usize * image.height as usize
+            );
+            assert!(image.argb.iter().all(|&pixel| pixel == 0xff12_3456));
+        }
+    }
+
+    #[test]
+    fn painter_within_clips_and_blends_translucent_rectangles() {
+        let mut renderer = UiRenderer::offscreen(7.0, 5.0, 1.0, ThemeMode::Dark)
+            .expect("offscreen renderer must initialize");
+        assert!(renderer.draw(|painter| {
+            painter.rect(Rect::new(0.0, 0.0, 7.0, 5.0), Color::hex(0x0000ff));
+            painter.within(Rect::new(2.0, 1.0, 3.0, 2.0), |painter| {
+                painter.rect(
+                    Rect::new(0.0, 0.0, 7.0, 5.0),
+                    Color::hex(0xff0000).alpha(0.5),
+                );
+            });
+        }));
+        let image = renderer.image().expect("offscreen frame image");
+        let pixel = |x: usize, y: usize| image.argb[y * image.width as usize + x];
+        assert_eq!(pixel(0, 0), 0xff00_00ff);
+        assert_eq!(pixel(1, 1), 0xff00_00ff);
+        assert_eq!(pixel(2, 1), 0xff80_007f);
+        assert_eq!(pixel(4, 2), 0xff80_007f);
+        assert_eq!(pixel(5, 2), 0xff00_00ff);
+    }
+
+    #[test]
+    fn set_theme_changes_the_next_empty_frame_background() {
+        let mut renderer = UiRenderer::offscreen(4.0, 3.0, 1.0, ThemeMode::Dark)
+            .expect("offscreen renderer must initialize");
+        assert!(renderer.draw(|_| {}));
+        assert!(renderer
+            .image()
+            .expect("dark frame")
+            .argb
+            .iter()
+            .all(|&pixel| pixel == 0xff15_171c));
+
+        renderer.set_theme(ThemeMode::Light);
+        assert!(renderer.draw(|_| {}));
+        assert!(renderer
+            .image()
+            .expect("light frame")
+            .argb
+            .iter()
+            .all(|&pixel| pixel == 0xffe9_ebef));
+    }
+}

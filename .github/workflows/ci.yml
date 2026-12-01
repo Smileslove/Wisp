@@ -47,6 +47,6 @@ jobs:
       - name: Clippy
         run: cargo +stable clippy --workspace --all-targets -- -D warnings
       - name: Render dark shell
-        run: cargo +stable run -p fleek -- --preview target/fleek-dark.png
+        run: cargo +stable run -p jotray -- --preview target/jotray-dark.png
       - name: Render light shell
-        run: cargo +stable run -p fleek -- --preview target/fleek-light.png --light
+        run: cargo +stable run -p jotray -- --preview target/jotray-light.png --light
