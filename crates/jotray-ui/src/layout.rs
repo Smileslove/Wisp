@@ -52,14 +52,10 @@ pub const UI_FONT_SMALL: f32 = UI_FONT - 1.0;
 pub const LINE_HEIGHT_RATIO: f32 = 20.0 / 13.0;
 /// Code line height, rounded to a whole logical pixel.
 pub const LINE_HEIGHT: f32 = CODE_FONT * LINE_HEIGHT_RATIO;
-/// Height of a block's language separator.
-pub const BLOCK_HEADER: f32 = 28.0;
+/// Vertical breathing room before a block's first editor line.
+pub const BLOCK_TOP_PAD: f32 = 8.0;
 /// Vertical breathing room after a block's last line.
-pub const BLOCK_BOTTOM_PAD: f32 = 12.0;
-/// Left padding in the editor text column.
-pub const TEXT_PAD: f32 = 10.0;
-/// Width reserved for line numbers.
-pub const GUTTER_WIDTH: f32 = 48.0;
+pub const BLOCK_BOTTOM_PAD: f32 = 8.0;
 
 /// Default right edge of macOS traffic lights in logical pixels.
 #[cfg(target_os = "macos")]

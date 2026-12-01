@@ -98,7 +98,7 @@ mod tests {
         LineVisual, LineVisualCache, LineVisualKey, LINE_OFFSET_CACHE_LIMIT,
         LINE_VISUAL_CACHE_BYTES,
     };
-    use crate::layout::{hit, BLOCK_BOTTOM_PAD, BLOCK_HEADER, LINE_HEIGHT};
+    use crate::layout::{hit, BLOCK_BOTTOM_PAD, BLOCK_TOP_PAD, LINE_HEIGHT};
     use crate::test_support::{MockBlock, MockDocument, MockModel, MockSearchResult, MockText};
     use crate::{HitTarget, IndentStyle, ThemeMode};
 
@@ -157,7 +157,107 @@ mod tests {
     fn block_height_counts_every_line() {
         assert_eq!(
             block_height(3),
-            BLOCK_HEADER + LINE_HEIGHT * 3.0 + BLOCK_BOTTOM_PAD
+            BLOCK_TOP_PAD + LINE_HEIGHT * 3.0 + BLOCK_BOTTOM_PAD
+        );
+    }
+
+    #[test]
+    fn block_padding_selects_while_empty_line_positions_win() {
+        let mut model = MockModel::mixed();
+        model.documents[0].blocks[1].text.clear();
+        let state = ShellState::default();
+        let (_, output) = offscreen_output(1.0, &model, &state);
+
+        let block_rect = |index| {
+            output
+                .hits
+                .iter()
+                .find(|(_, target)| *target == HitTarget::SelectBlock(index))
+                .map(|(rect, _)| *rect)
+                .expect("visible block must expose its full hit region")
+        };
+        let first = block_rect(0);
+        let second = block_rect(1);
+        assert_eq!(first.bottom(), second.y);
+        assert_eq!(
+            hit(&output.hits, first.x + 2.0, first.y + BLOCK_TOP_PAD / 2.0),
+            Some(HitTarget::SelectBlock(0))
+        );
+        assert_eq!(
+            hit(
+                &output.hits,
+                first.x + 2.0,
+                first.bottom() - BLOCK_BOTTOM_PAD / 2.0,
+            ),
+            Some(HitTarget::SelectBlock(0))
+        );
+        assert_eq!(
+            hit(&output.hits, second.x + 2.0, first.bottom()),
+            Some(HitTarget::SelectBlock(1))
+        );
+
+        let (empty_line, empty_target) = output
+            .hits
+            .iter()
+            .find(|(_, target)| {
+                *target
+                    == HitTarget::EditorPosition {
+                        block_index: 1,
+                        line: 0,
+                        column: 0,
+                    }
+            })
+            .copied()
+            .expect("empty block must retain one positionable editor line");
+        assert_eq!(
+            hit(&output.hits, center(empty_line).0, center(empty_line).1),
+            Some(empty_target)
+        );
+    }
+
+    #[test]
+    fn editor_column_reserves_the_document_widest_line_number() {
+        let gutter_right = |layout: Layout, output: &DrawOutput, block_index: usize| {
+            output
+                .hits
+                .iter()
+                .find_map(|(rect, target)| match *target {
+                    HitTarget::EditorPosition {
+                        block_index: candidate,
+                        column: 0,
+                        ..
+                    } if candidate == block_index && rect.x == layout.editor.x => {
+                        Some(rect.right())
+                    }
+                    _ => None,
+                })
+                .expect("visible block line must expose a gutter hit")
+        };
+
+        let short = MockModel::mixed();
+        let state = ShellState::default();
+        let (short_layout, short_output) = offscreen_output(1.0, &short, &state);
+        let short_text_left = gutter_right(short_layout, &short_output, 0);
+        assert!((34.0..=36.0).contains(&(short_text_left - short_layout.editor.x)));
+
+        let mut long = MockModel::mixed();
+        long.documents[0].blocks[1].text = (0..1_001)
+            .map(|line| format!("line {line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        long.documents[0].blocks[1].revision = 2;
+        let (long_layout, long_output) = offscreen_output(1.0, &long, &state);
+        let first_block_text_left = gutter_right(long_layout, &long_output, 0);
+        let long_block_text_left = gutter_right(long_layout, &long_output, 1);
+        assert_eq!(first_block_text_left, long_block_text_left);
+        assert!(first_block_text_left > short_text_left + 12.0);
+
+        let mut scrolled = ShellState::default();
+        scrolled.scroll_y = 180.0;
+        let (scrolled_layout, scrolled_output) = offscreen_output(1.0, &long, &scrolled);
+        assert_eq!(
+            gutter_right(scrolled_layout, &scrolled_output, 1),
+            long_block_text_left
         );
     }
 

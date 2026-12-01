@@ -45,7 +45,7 @@ pub(crate) struct Palette {
     pub selected: Color,
     /// Inactive selected row.
     pub selected_unfocused: Color,
-    /// Sidebar/footer separator.
+    /// Block and subtle UI separators.
     pub separator: Color,
     /// Ordinary line numbers.
     pub gutter_text: Color,
@@ -66,6 +66,17 @@ pub(crate) struct Palette {
     /// Syntax colors in the order text, keyword, builtin/type, string, number,
     /// comment, function, decorator, property.
     pub syntax: [Color; 9],
+}
+
+impl Palette {
+    /// Alternate block fill derived without changing Winc's source palettes.
+    pub(crate) const fn block_alternate(&self) -> Color {
+        if self.dark {
+            mix(WHITE, self.editor_bg, 0.045)
+        } else {
+            mix(BLACK, self.editor_bg, 0.035)
+        }
+    }
 }
 
 /// User-selectable Winc theme family.

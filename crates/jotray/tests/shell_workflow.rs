@@ -4,8 +4,8 @@ use jotray::ui_bridge::AppView;
 use jotray_core::{Block, Document, Workspace};
 use jotray_editor::Selection;
 use jotray_ui::{
-    HitRegion, IndentStyle as UiIndentStyle, LineEnding as UiLineEnding, ShellState, SidebarView,
-    UiAction, UiModel, UiRenderer,
+    HitRegion, IndentStyle as UiIndentStyle, LineEnding as UiLineEnding, Rect, ShellState,
+    SidebarView, UiAction, UiModel, UiRenderer,
 };
 use std::path::PathBuf;
 use tempfile::TempDir;
@@ -62,6 +62,27 @@ fn hit_center(hits: &[HitRegion], target: UiAction) -> Result<(f32, f32)> {
         .map(|(rect, _)| *rect)
         .with_context(|| format!("missing rendered hit target {target:?}"))?;
     Ok((rect.x + rect.w / 2.0, rect.y + rect.h / 2.0))
+}
+
+fn hit_rect(hits: &[HitRegion], target: UiAction) -> Result<Rect> {
+    hits.iter()
+        .rev()
+        .find(|(_, candidate)| *candidate == target)
+        .map(|(rect, _)| *rect)
+        .with_context(|| format!("missing rendered hit target {target:?}"))
+}
+
+fn editor_row_rect(hits: &[HitRegion], block_index: usize, line: usize) -> Result<Rect> {
+    hits.iter()
+        .find_map(|(rect, target)| match target {
+            UiAction::EditorPosition {
+                block_index: candidate_block,
+                line: candidate_line,
+                ..
+            } if *candidate_block == block_index && *candidate_line == line => Some(*rect),
+            _ => None,
+        })
+        .with_context(|| format!("missing editor row for block {block_index}, line {line}"))
 }
 
 fn click_target(shell: &mut ShellState, hits: &[HitRegion], target: UiAction) -> Result<UiAction> {
@@ -548,6 +569,401 @@ fn offscreen_note_list_stays_stable_when_switching_and_reopening_documents() -> 
             let (x, y) = hit_center(&hits, action)?;
             assert!(layout.status.contains(x, y));
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn offscreen_blocks_route_padding_empty_rows_boundaries_and_caret_after_scroll() -> Result<()> {
+    let mut document = Document::new("Blocks");
+    for content in [
+        "stored first",
+        "",
+        "",
+        "middle",
+        "filler 4",
+        "filler 5",
+        "filler 6",
+        "filler 7",
+        "filler 8",
+        "filler 9",
+        "filler 10",
+        "filler 11",
+        "filler 12",
+        "tail",
+    ] {
+        let mut block = Block::new("text");
+        block.set_content(content);
+        document.add_block(block);
+    }
+    let tail_index = document.blocks.len() - 1;
+    let mut workspace = Workspace::new("Block geometry");
+    workspace.add_document(document);
+
+    for scale in [1.0_f32, 2.0] {
+        let mut model = AppModel::from_workspace(workspace.clone())?;
+        model.select_all()?;
+        model.insert("active\nunsynced\nlines")?;
+        assert_eq!(
+            model.workspace().documents[0].blocks[0].content,
+            "stored first",
+            "active editor setup must remain unsynchronized"
+        );
+
+        let (width, height) = (820.0, 360.0);
+        let mut shell = ShellState::default();
+        let mut renderer =
+            UiRenderer::offscreen(width, height, scale, shell.theme).map_err(anyhow::Error::msg)?;
+        let hits = render_shell(&model, &mut shell, &mut renderer, 4)?;
+        let layout = shell.layout(width, height);
+        assert!(shell.max_scroll_y() > 0.0);
+
+        let first_block = hit_rect(&hits, UiAction::SelectBlock(0))?;
+        let first_row = editor_row_rect(&hits, 0, 0)?;
+        let first_last_row = editor_row_rect(&hits, 0, 2)?;
+        assert!(first_row.y > first_block.y);
+        assert!(first_last_row.bottom() < first_block.bottom());
+        assert_eq!(
+            click_target(
+                &mut shell,
+                &hits,
+                UiAction::EditorPosition {
+                    block_index: 0,
+                    line: 0,
+                    column: 0,
+                },
+            )?,
+            UiAction::EditorPosition {
+                block_index: 0,
+                line: 0,
+                column: 0,
+            }
+        );
+        let first_x = first_block.x + first_block.w * 0.75;
+        assert_eq!(
+            shell.pointer_down(first_x, (first_block.y + first_row.y) / 2.0),
+            Some(UiAction::SelectBlock(0))
+        );
+        assert_eq!(
+            shell.pointer_down(
+                first_x,
+                (first_last_row.bottom() + first_block.bottom()) / 2.0,
+            ),
+            Some(UiAction::SelectBlock(0))
+        );
+
+        let first_empty = hit_rect(&hits, UiAction::SelectBlock(1))?;
+        let first_empty_row = editor_row_rect(&hits, 1, 0)?;
+        let second_empty = hit_rect(&hits, UiAction::SelectBlock(2))?;
+        let second_empty_row = editor_row_rect(&hits, 2, 0)?;
+        assert!(first_empty_row.h > 0.0);
+        assert!((first_empty_row.h - second_empty_row.h).abs() < 0.01);
+        assert!(first_empty.h > first_empty_row.h);
+        assert!((first_empty.h - second_empty.h).abs() < 0.01);
+        assert!((first_empty.bottom() - second_empty.y).abs() < 0.01);
+
+        let empty_x = first_empty.x + first_empty.w * 0.75;
+        let first_empty_padding = shell
+            .pointer_down(empty_x, (first_empty.y + first_empty_row.y) / 2.0)
+            .context("empty-block top padding was not clickable")?;
+        assert_eq!(first_empty_padding, UiAction::SelectBlock(1));
+        assert_eq!(
+            shell.pointer_down(
+                empty_x,
+                (first_empty_row.bottom() + first_empty.bottom()) / 2.0,
+            ),
+            Some(UiAction::SelectBlock(1))
+        );
+        let second_empty_body = click_target(
+            &mut shell,
+            &hits,
+            UiAction::EditorPosition {
+                block_index: 2,
+                line: 0,
+                column: 0,
+            },
+        )?;
+
+        let boundary_x = first_empty.x + first_empty.w * 0.75;
+        assert_eq!(
+            shell.pointer_down(boundary_x, second_empty.y - 0.25),
+            Some(UiAction::SelectBlock(1))
+        );
+        assert_eq!(
+            shell.pointer_down(boundary_x, second_empty.y),
+            Some(UiAction::SelectBlock(2))
+        );
+
+        let bottom_pad = first_block.bottom() - first_last_row.bottom();
+        assert!(bottom_pad > 0.0);
+        shell.scroll_y = first_last_row.bottom() - layout.editor_viewport.y + bottom_pad / 2.0;
+        let padding_hits = render_shell(&model, &mut shell, &mut renderer, 4)?;
+        let clipped_padding = hit_rect(&padding_hits, UiAction::SelectBlock(0))?;
+        assert!(clipped_padding.h > 0.0);
+        assert!(!padding_hits
+            .iter()
+            .any(|(_, target)| matches!(target, UiAction::EditorPosition { block_index: 0, .. })));
+        assert_eq!(
+            shell.pointer_down(
+                clipped_padding.x + clipped_padding.w * 0.75,
+                clipped_padding.y + clipped_padding.h / 2.0,
+            ),
+            Some(UiAction::SelectBlock(0))
+        );
+
+        shell.scroll_y = 0.0;
+        let UiAction::SelectBlock(block_index) = first_empty_padding else {
+            anyhow::bail!("empty padding returned {first_empty_padding:?}");
+        };
+        model.select_block(block_index)?;
+        assert_eq!(model.editor()?.get_content(), "");
+        model.insert("padding edit")?;
+
+        let UiAction::EditorPosition {
+            block_index,
+            line,
+            column,
+        } = second_empty_body
+        else {
+            anyhow::bail!("empty body returned {second_empty_body:?}");
+        };
+        model.select_block(block_index)?;
+        model.move_cursor_to(line, column)?;
+        model.insert("body edit")?;
+        assert_eq!(model.editor()?.get_content(), "body edit");
+        assert_eq!(
+            model.workspace().documents[0].blocks[0].content,
+            "active\nunsynced\nlines"
+        );
+
+        let _ = render_shell(&model, &mut shell, &mut renderer, 4)?;
+        shell.scroll_y = shell.max_scroll_y();
+        let bottom_hits = render_shell(&model, &mut shell, &mut renderer, 4)?;
+        let tail_action = click_target(
+            &mut shell,
+            &bottom_hits,
+            UiAction::EditorPosition {
+                block_index: tail_index,
+                line: 0,
+                column: 0,
+            },
+        )?;
+        let UiAction::EditorPosition {
+            block_index,
+            line,
+            column,
+        } = tail_action
+        else {
+            anyhow::bail!("tail body returned {tail_action:?}");
+        };
+        model.select_block(block_index)?;
+        model.move_cursor_to(line, column)?;
+        model.insert("x")?;
+        assert_eq!(model.editor()?.get_content(), "xtail");
+        assert_eq!(
+            model.workspace().documents[0].blocks[1].content,
+            "padding edit"
+        );
+        assert_eq!(
+            model.workspace().documents[0].blocks[2].content,
+            "body edit"
+        );
+
+        shell.scroll_y = 0.0;
+        shell.request_reveal_caret();
+        let revealed_hits = render_shell(&model, &mut shell, &mut renderer, 4)?;
+        assert!(shell.scroll_y > 0.0);
+        assert!(shell.scroll_y <= shell.max_scroll_y());
+        let caret = shell.caret_rect().context("paint did not retain a caret")?;
+        let viewport = shell.layout(width, height).editor_viewport;
+        assert!(viewport.contains(caret.x, caret.y));
+        assert!(caret.bottom() <= viewport.bottom());
+        let tail_row = editor_row_rect(&revealed_hits, tail_index, 0)?;
+        assert!(caret.y >= tail_row.y);
+        assert!(caret.bottom() <= tail_row.bottom());
+        assert!(matches!(
+            shell.pointer_down(caret.x, caret.y + caret.h / 2.0),
+            Some(UiAction::EditorPosition {
+                block_index,
+                line: 0,
+                ..
+            }) if block_index == tail_index
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn adaptive_gutter_uses_offscreen_and_unsynced_line_counts_without_horizontal_jumps() -> Result<()>
+{
+    let mut document = Document::new("Adaptive gutter");
+    let mut short = Block::new("text");
+    short.set_content("short");
+    document.add_block(short);
+    for index in 0..12 {
+        let mut filler = Block::new("text");
+        filler.set_content(format!("filler {index}"));
+        document.add_block(filler);
+    }
+    let long_index = document.blocks.len();
+    let mut long = Block::new("text");
+    long.set_content(format!("{}last", "long\n".repeat(1000)));
+    document.add_block(long);
+    let mut workspace = Workspace::new("Gutter geometry");
+    workspace.add_document(document);
+
+    let mut logical_text_x: Option<f32> = None;
+    for scale in [1.0_f32, 2.0] {
+        let (width, height) = (820.0, 360.0);
+
+        let compact_model = model_with_content("short")?;
+        let mut compact_shell = ShellState::default();
+        let mut compact_renderer = UiRenderer::offscreen(width, height, scale, compact_shell.theme)
+            .map_err(anyhow::Error::msg)?;
+        let compact_hits =
+            render_shell(&compact_model, &mut compact_shell, &mut compact_renderer, 4)?;
+        let compact_text = hit_rect(
+            &compact_hits,
+            UiAction::EditorPosition {
+                block_index: 0,
+                line: 0,
+                column: 0,
+            },
+        )?;
+
+        let mut model = AppModel::from_workspace(workspace.clone())?;
+        model.move_cursor_to(0, 0)?;
+        let mut shell = ShellState::default();
+        let mut renderer =
+            UiRenderer::offscreen(width, height, scale, shell.theme).map_err(anyhow::Error::msg)?;
+        let initial_hits = render_shell(&model, &mut shell, &mut renderer, 4)?;
+        assert!(!initial_hits.iter().any(|(_, action)| matches!(
+            action,
+            UiAction::EditorPosition { block_index, .. } if *block_index == long_index
+        )));
+        let initial_text = hit_rect(
+            &initial_hits,
+            UiAction::EditorPosition {
+                block_index: 0,
+                line: 0,
+                column: 0,
+            },
+        )?;
+        assert!(
+            initial_text.x > compact_text.x,
+            "an offscreen 1,001-line block must reserve a wider gutter"
+        );
+        let initial_caret = shell
+            .caret_rect()
+            .context("initial caret was not painted")?;
+        assert!((initial_caret.x - initial_text.x).abs() < 0.51);
+        click_target(
+            &mut shell,
+            &initial_hits,
+            UiAction::EditorPosition {
+                block_index: 0,
+                line: 0,
+                column: 0,
+            },
+        )?;
+
+        if let Some(previous_x) = logical_text_x {
+            assert!(
+                (initial_text.x - previous_x).abs() < 0.51,
+                "logical text x changed between 1x and 2x renderers"
+            );
+        } else {
+            logical_text_x = Some(initial_text.x);
+        }
+
+        assert!(model.select_block(long_index)?);
+        model.move_cursor_to(1000, 0)?;
+        shell.request_reveal_caret();
+        let scrolled_hits = render_shell(&model, &mut shell, &mut renderer, 4)?;
+        assert!(shell.scroll_y > 0.0);
+        let long_text = hit_rect(
+            &scrolled_hits,
+            UiAction::EditorPosition {
+                block_index: long_index,
+                line: 1000,
+                column: 0,
+            },
+        )?;
+        let long_caret = shell
+            .caret_rect()
+            .context("scrolled caret was not painted")?;
+        assert!((long_text.x - initial_text.x).abs() < 0.01);
+        assert!((long_caret.x - long_text.x).abs() < 0.51);
+        assert_eq!(
+            shell.pointer_down(long_caret.x, long_caret.y + long_caret.h / 2.0),
+            Some(UiAction::EditorPosition {
+                block_index: long_index,
+                line: 1000,
+                column: 0,
+            })
+        );
+
+        assert!(model.select_block(0)?);
+        model.move_cursor_to(0, 0)?;
+        shell.request_reveal_caret();
+        let returned_hits = render_shell(&model, &mut shell, &mut renderer, 4)?;
+        let returned_text = hit_rect(
+            &returned_hits,
+            UiAction::EditorPosition {
+                block_index: 0,
+                line: 0,
+                column: 0,
+            },
+        )?;
+        assert!((returned_text.x - initial_text.x).abs() < 0.01);
+
+        let mut threshold_model = model_with_content(&format!("{}stored", "stored\n".repeat(98)))?;
+        let mut threshold_shell = ShellState::default();
+        let mut threshold_renderer =
+            UiRenderer::offscreen(width, height, scale, threshold_shell.theme)
+                .map_err(anyhow::Error::msg)?;
+        let before_hits = render_shell(
+            &threshold_model,
+            &mut threshold_shell,
+            &mut threshold_renderer,
+            4,
+        )?;
+        let before_text = hit_rect(
+            &before_hits,
+            UiAction::EditorPosition {
+                block_index: 0,
+                line: 0,
+                column: 0,
+            },
+        )?;
+        threshold_model.select_all()?;
+        threshold_model.insert(format!("{}edited", "edited\n".repeat(99)))?;
+        assert_eq!(
+            threshold_model.workspace().documents[0].blocks[0]
+                .content
+                .lines()
+                .count(),
+            99,
+            "the threshold setup must remain unsynchronized"
+        );
+        let after_hits = render_shell(
+            &threshold_model,
+            &mut threshold_shell,
+            &mut threshold_renderer,
+            4,
+        )?;
+        let after_text = hit_rect(
+            &after_hits,
+            UiAction::EditorPosition {
+                block_index: 0,
+                line: 0,
+                column: 0,
+            },
+        )?;
+        assert!(
+            after_text.x > before_text.x,
+            "unsynchronized active-editor line count must widen the gutter"
+        );
     }
     Ok(())
 }

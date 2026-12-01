@@ -12,14 +12,14 @@ use std::sync::Arc;
 use jotray_syntax::highlighter::HighlightKind;
 use jotray_syntax::{Highlighter, Language};
 
-use crate::backend::{Faux, FontKind, Painter, Stroke};
+use crate::backend::{Color, Faux, FontKind, Painter, Stroke};
 use crate::cache::{LineVisual, LineVisualKey, SyntaxRun};
 use crate::icons;
 use crate::layout::{
-    Layout, BLOCK_BOTTOM_PAD, BLOCK_HEADER, CODE_FONT, GUTTER_WIDTH, LINE_HEIGHT, RADIUS_ROW,
-    TEXT_PAD, UI_FONT, UI_FONT_SMALL,
+    Layout, BLOCK_BOTTOM_PAD, BLOCK_TOP_PAD, CODE_FONT, LINE_HEIGHT, RADIUS_ROW, UI_FONT,
+    UI_FONT_SMALL,
 };
-use crate::theme::Palette;
+use crate::theme::{mix, Palette};
 use crate::{
     BlockView, DocumentView, EditorView, HitRegion, HitTarget, IndentStyle, Preedit, Rect,
     SelectionView, ShellState, ThemeMode, UiModel,
@@ -31,9 +31,18 @@ use super::DrawOutput;
 
 const BLOCK_SIDE_PAD: f32 = 14.0;
 const NEW_BLOCK_HEIGHT: f32 = 34.0;
+const GUTTER_LEFT_PAD: f32 = 8.0;
+const NUMBER_TEXT_GAP: f32 = 11.0;
+const DIGITS: [&str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct EditorColumns {
+    number_right: f32,
+    text_left: f32,
+}
 
 pub(super) fn block_height(lines: usize) -> f32 {
-    BLOCK_HEADER + lines.max(1) as f32 * LINE_HEIGHT + BLOCK_BOTTOM_PAD
+    BLOCK_TOP_PAD + lines.max(1) as f32 * LINE_HEIGHT + BLOCK_BOTTOM_PAD
 }
 
 pub(super) fn syntax_language(hint: &str) -> Language {
@@ -42,6 +51,33 @@ pub(super) fn syntax_language(hint: &str) -> Language {
     } else {
         Language::detect(hint)
     }
+}
+
+fn editor_columns(
+    frame: &mut Painter<'_, '_>,
+    editor: Rect,
+    line_counts: &[usize],
+) -> EditorColumns {
+    let max_line_count = line_counts.iter().copied().max().unwrap_or(1).max(1);
+    let digit_columns = decimal_digits(max_line_count).max(2);
+    let max_digit_width = DIGITS
+        .iter()
+        .map(|digit| frame.measure(FontKind::Ui, UI_FONT_SMALL, digit))
+        .fold(0.0f32, f32::max);
+    let number_right = (editor.x + GUTTER_LEFT_PAD + max_digit_width * digit_columns as f32).ceil();
+    EditorColumns {
+        number_right,
+        text_left: number_right + NUMBER_TEXT_GAP,
+    }
+}
+
+fn decimal_digits(mut value: usize) -> usize {
+    let mut digits = 1;
+    while value >= 10 {
+        value /= 10;
+        digits += 1;
+    }
+    digits
 }
 
 pub(super) fn line_positions(
@@ -258,6 +294,7 @@ pub(super) fn draw_blocks(
 
     let editor = model.active_editor();
     let line_counts = block_line_counts(model, document_index, document, editor, state);
+    let columns = editor_columns(frame, layout.editor, &line_counts);
     let content_height =
         line_counts.iter().copied().map(block_height).sum::<f32>() + NEW_BLOCK_HEIGHT;
     output.max_scroll_y = (content_height - layout.editor_viewport.h).max(0.0);
@@ -274,20 +311,32 @@ pub(super) fn draw_blocks(
             let block_height = block_height(line_count);
             let block_rect = Rect::new(viewport.x, block_y, viewport.w, block_height);
             if block_rect.bottom() > viewport.y && block_rect.y < viewport.bottom() {
+                let block_background = if block_index % 2 == 0 {
+                    palette.editor_bg
+                } else {
+                    palette.block_alternate()
+                };
+                frame.rect_clipped(block_rect, block_background, 0.0, viewport);
+                frame.rect_clipped(
+                    Rect::new(
+                        block_rect.x,
+                        (block_rect.bottom() - 1.0).max(block_rect.y),
+                        block_rect.w,
+                        1.0,
+                    ),
+                    palette.separator,
+                    0.0,
+                    viewport,
+                );
+                push_clipped_hit(
+                    &mut output.hits,
+                    block_rect,
+                    viewport,
+                    HitTarget::SelectBlock(block_index),
+                );
                 if !active || editor.is_none() {
                     state.render_caches.borrow_mut().offsets.ensure(block);
                 }
-                draw_block_header(
-                    frame,
-                    block_rect,
-                    block,
-                    block_index,
-                    active,
-                    state,
-                    palette,
-                    viewport,
-                    &mut output.hits,
-                );
                 draw_block_lines(
                     frame,
                     layout,
@@ -295,10 +344,12 @@ pub(super) fn draw_blocks(
                     block_index,
                     active,
                     line_count,
-                    block_y + BLOCK_HEADER,
+                    block_y + BLOCK_TOP_PAD,
                     editor,
                     state,
                     model.options().indent,
+                    columns,
+                    block_background,
                     palette,
                     viewport,
                     &mut output.hits,
@@ -336,59 +387,6 @@ pub(super) fn draw_blocks(
     });
 }
 
-fn draw_block_header(
-    frame: &mut Painter<'_, '_>,
-    block: Rect,
-    model: BlockView<'_>,
-    block_index: usize,
-    active: bool,
-    state: &ShellState,
-    palette: &Palette,
-    clip: Rect,
-    hits: &mut Vec<HitRegion>,
-) {
-    let header = Rect::new(block.x, block.y, block.w, BLOCK_HEADER);
-    let center_y = header.y + header.h / 2.0;
-    frame.rect_clipped(
-        Rect::new(
-            header.x + BLOCK_SIDE_PAD,
-            center_y,
-            (header.w - BLOCK_SIDE_PAD * 2.0).max(0.0),
-            1.0,
-        ),
-        palette.separator,
-        0.0,
-        clip,
-    );
-    let label = format!("{}  ·  Block {}", language_label(model), block_index + 1);
-    let label_width = frame.measure(FontKind::Ui, UI_FONT_SMALL, &label);
-    let label_x = header.x + GUTTER_WIDTH + TEXT_PAD;
-    frame.rect_clipped(
-        Rect::new(label_x - 6.0, header.y, label_width + 12.0, header.h),
-        palette.editor_bg,
-        0.0,
-        clip,
-    );
-    let header_baseline = centered_baseline(frame, FontKind::Ui, UI_FONT_SMALL, header);
-    frame.text(
-        FontKind::Ui,
-        UI_FONT_SMALL,
-        label_x,
-        header_baseline,
-        &label,
-        if active {
-            palette.accent
-        } else {
-            palette.text_dim
-        },
-        clip,
-    );
-    if hovered(state, header) && !active {
-        frame.rect_clipped(header.inset(6.0, 2.0), palette.hover, RADIUS_ROW, clip);
-    }
-    push_clipped_hit(hits, header, clip, HitTarget::SelectBlock(block_index));
-}
-
 fn draw_block_lines(
     frame: &mut Painter<'_, '_>,
     layout: &Layout,
@@ -400,12 +398,14 @@ fn draw_block_lines(
     editor: Option<EditorView<'_>>,
     state: &ShellState,
     indent: IndentStyle,
+    columns: EditorColumns,
+    block_background: Color,
     palette: &Palette,
     clip: Rect,
     hits: &mut Vec<HitRegion>,
     caret_rect: &mut Option<Rect>,
 ) {
-    let text_left = layout.editor.x + GUTTER_WIDTH + TEXT_PAD;
+    let text_left = columns.text_left;
     let caret_line = editor.map_or(usize::MAX, |editor| editor.selection.end.line);
     let first_line = (((clip.y - top) / LINE_HEIGHT).floor().max(0.0) as usize).min(line_count);
     let last_line =
@@ -461,7 +461,7 @@ fn draw_block_lines(
         frame.text(
             FontKind::Ui,
             UI_FONT_SMALL,
-            text_left - TEXT_PAD - 7.0 - number_width,
+            columns.number_right - number_width,
             number_baseline,
             &number,
             if current {
@@ -505,8 +505,21 @@ fn draw_block_lines(
                 .as_ref()
                 .filter(|value| !value.text.is_empty())
             {
+                let current_background = mix(
+                    palette.current_line,
+                    block_background,
+                    palette.current_line.a,
+                );
                 draw_preedit(
-                    frame, preedit, caret_x, baseline, row, indent, palette, clip,
+                    frame,
+                    preedit,
+                    caret_x,
+                    baseline,
+                    row,
+                    indent,
+                    current_background,
+                    palette,
+                    clip,
                 );
             } else if state.caret_visible {
                 frame.rect_clipped(
@@ -598,6 +611,7 @@ fn draw_preedit(
     baseline: f32,
     row: Rect,
     indent: IndentStyle,
+    background: Color,
     palette: &Palette,
     clip: Rect,
 ) {
@@ -608,7 +622,7 @@ fn draw_preedit(
     // uncommitted glyphs never overprint the original text after the caret.
     frame.rect_clipped(
         Rect::new(x, row.y, width.max(2.0), row.h),
-        palette.editor_bg,
+        background,
         0.0,
         clip,
     );
@@ -775,7 +789,7 @@ pub(crate) fn active_caret_content_rect(model: &dyn UiModel, state: &ShellState)
         .min(editor.text.line_count().saturating_sub(1));
     Some(Rect::new(
         0.0,
-        preceding + BLOCK_HEADER + line as f32 * LINE_HEIGHT + 2.0,
+        preceding + BLOCK_TOP_PAD + line as f32 * LINE_HEIGHT + 2.0,
         1.5,
         (LINE_HEIGHT - 4.0).max(1.0),
     ))
