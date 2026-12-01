@@ -59,6 +59,7 @@ impl UiModel for VirtualNote {
         (document == 0 && block == 0).then_some(BlockView {
             id: "block",
             language: "text",
+            language_auto: false,
             stored_text: "",
             revision: 1,
         })

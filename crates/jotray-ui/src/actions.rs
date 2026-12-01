@@ -77,6 +77,10 @@ pub enum UiAction {
     ClearSearch,
     /// Open or close the language status menu locally.
     ToggleLanguageMenu,
+    /// Move keyboard and IME focus to the language menu search field.
+    FocusLanguageSearch,
+    /// Clear the language menu search query.
+    ClearLanguageSearch,
     /// Open or close the line-ending status menu locally.
     ToggleLineEndingMenu,
     /// Open or close the indentation status menu locally.
@@ -100,7 +104,10 @@ pub enum UiAction {
     },
     /// Select an application-provided result by search-result list index.
     SelectSearchResult(usize),
-    /// Set the active block's canonical language hint.
+    /// Set the active block's language selection.
+    ///
+    /// The `"auto"` hint enables automatic selection; every other hint selects
+    /// that manual language.
     SetLanguage(&'static str),
     /// Set the active document's line-ending convention.
     SetLineEnding(LineEnding),

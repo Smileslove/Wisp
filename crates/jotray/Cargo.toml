@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 jotray-core.path = "../jotray-core"
 jotray-editor.path = "../jotray-editor"
+jotray-syntax.path = "../jotray-syntax"
 jotray-ui.path = "../jotray-ui"
 winit.workspace = true
 

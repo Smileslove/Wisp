@@ -6,9 +6,10 @@
 
 use crate::save::{PendingSave, SaveCompletion, SaveToken};
 use anyhow::{Context, Result};
-use jotray_core::{Block, Config, Document, Error as CoreError, Storage, Workspace};
+use jotray_core::{Block, Config, Document, Error as CoreError, LanguageMode, Storage, Workspace};
 use jotray_editor::{Editor, Selection};
-use std::collections::{HashMap, HashSet};
+use jotray_syntax::{detect_content, Detection, Language, DETECTION_MAX_BYTES};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -65,12 +66,16 @@ pub struct AppModel {
     active_unsynced: bool,
     open_document_ids: Vec<String>,
     document_indices: HashMap<String, usize>,
+    block_indices: HashMap<String, (usize, usize)>,
     closed_document_ids: Vec<String>,
     line_endings: HashMap<String, LineEnding>,
     content_revision: u64,
     search_revision: u64,
     search_query: String,
     search_results: Vec<SearchResult>,
+    detected_languages: HashMap<String, Detection>,
+    pending_language_detections: BTreeSet<String>,
+    language_detection_revision: u64,
 }
 
 impl AppModel {
@@ -97,6 +102,20 @@ impl AppModel {
             .enumerate()
             .map(|(index, document)| (document.id.clone(), index))
             .collect();
+        let block_indices = workspace
+            .documents
+            .iter()
+            .enumerate()
+            .flat_map(|(document_index, document)| {
+                document
+                    .blocks
+                    .iter()
+                    .enumerate()
+                    .map(move |(block_index, block)| {
+                        (block.id.clone(), (document_index, block_index))
+                    })
+            })
+            .collect();
         let line_endings = workspace
             .documents
             .iter()
@@ -107,6 +126,13 @@ impl AppModel {
                     detect_line_ending(&block.content).unwrap_or(LineEnding::Lf),
                 )
             })
+            .collect();
+        let pending_language_detections = workspace
+            .current_document()
+            .into_iter()
+            .flat_map(|document| &document.blocks)
+            .filter(|block| block.language_mode == LanguageMode::Auto)
+            .map(|block| block.id.clone())
             .collect();
         let mut model = Self {
             workspace,
@@ -120,12 +146,16 @@ impl AppModel {
             active_unsynced: false,
             open_document_ids,
             document_indices,
+            block_indices,
             closed_document_ids: Vec::new(),
             line_endings,
             content_revision: 0,
             search_revision: u64::MAX,
             search_query: String::new(),
             search_results: Vec::new(),
+            detected_languages: HashMap::new(),
+            pending_language_detections,
+            language_detection_revision: 0,
         };
         if normalized {
             model.mark_all_dirty();
@@ -133,11 +163,11 @@ impl AppModel {
         Ok(model)
     }
 
-    /// Create the empty, useful first-run state: one untitled note with one text block.
+    /// Create the empty, useful first-run state: one untitled note with one Auto block.
     pub fn empty() -> Result<Self> {
         let mut workspace = Workspace::new("Notes");
         let mut document = Document::new("Untitled");
-        document.add_block(Block::new("text"));
+        document.add_block(Block::new_auto());
         workspace.add_document(document);
         let mut model = Self::from_workspace(workspace)?;
         model.mark_all_dirty();
@@ -170,6 +200,73 @@ impl AppModel {
         self.revision != self.saved_revision
     }
 
+    /// Monotonic Auto-block edit revision used to debounce derived detection.
+    pub(crate) const fn language_detection_revision(&self) -> u64 {
+        self.language_detection_revision
+    }
+
+    /// Whether at least one automatic block is waiting for content detection.
+    pub(crate) fn has_pending_language_detection(&self) -> bool {
+        !self.pending_language_detections.is_empty()
+    }
+
+    /// Resolve a bounded number of queued Auto blocks on the caller's idle tick.
+    ///
+    /// Detection is derived presentation state: this never marks metadata or body
+    /// content dirty. Returns whether an effective language changed.
+    pub(crate) fn refresh_language_detections(&mut self, limit: usize) -> bool {
+        if limit == 0 {
+            return false;
+        }
+        let active_id = self.active_block_id().ok().map(str::to_owned);
+        let mut ids = Vec::with_capacity(limit);
+        if let Some(active_id) = active_id
+            .as_ref()
+            .filter(|id| self.pending_language_detections.remove(*id))
+        {
+            ids.push(active_id.clone());
+        }
+        while ids.len() < limit {
+            let Some(id) = self.pending_language_detections.pop_first() else {
+                break;
+            };
+            ids.push(id);
+        }
+        let mut changed = false;
+
+        for id in ids {
+            let auto = self
+                .block_by_id(&id)
+                .is_some_and(|block| block.language_mode == LanguageMode::Auto);
+            if !auto {
+                self.detected_languages.remove(&id);
+                continue;
+            }
+
+            let detection = if active_id.as_deref() == Some(id.as_str()) {
+                self.editors.get(&id).map_or_else(
+                    || {
+                        self.block_by_id(&id).map_or_else(
+                            || detect_content(""),
+                            |block| detect_content(&block.content),
+                        )
+                    },
+                    |editor| detect_content(&language_detection_sample(editor)),
+                )
+            } else {
+                self.block_by_id(&id).map_or_else(
+                    || detect_content(""),
+                    |block| detect_content(&block.content),
+                )
+            };
+            let previous = self.detected_languages.insert(id, detection);
+            let previous_language = previous.map_or(Language::Text, |value| value.language);
+            changed |= previous_language != detection.language;
+        }
+
+        changed
+    }
+
     /// Synchronize the active editor's text into the active core block.
     pub fn sync_active_block(&mut self) -> Result<bool> {
         if !self.active_unsynced {
@@ -199,10 +296,12 @@ impl AppModel {
             format!("Untitled {number}")
         };
         let mut document = Document::new(name);
-        document.add_block(Block::new("text"));
+        let block_index = document.add_block(Block::new_auto());
+        let block_id = document.blocks[block_index].id.clone();
         let document_id = document.id.clone();
         let index = self.workspace.add_document(document);
         self.document_indices.insert(document_id, index);
+        self.block_indices.insert(block_id, (index, block_index));
         self.workspace
             .set_current_document(index)
             .context("failed to select the new note")?;
@@ -215,18 +314,17 @@ impl AppModel {
     /// Add and select a block in the active note.
     pub fn new_block(&mut self) -> Result<usize> {
         self.sync_active_block()?;
+        let document_index = self.workspace.current_document_index;
         let document = self
             .workspace
             .current_document_mut()
             .context("workspace has no active note")?;
-        let language = document
-            .current_block()
-            .map(|block| block.language.clone())
-            .unwrap_or_else(|| "text".to_owned());
-        let index = document.add_block(Block::new(language));
+        let index = document.add_block(Block::new_auto());
+        let block_id = document.blocks[index].id.clone();
         document
             .set_current_block(index)
             .context("failed to select the new block")?;
+        self.block_indices.insert(block_id, (document_index, index));
         self.ensure_current_editor()?;
         self.ensure_open_current();
         self.mark_content_changed()?;
@@ -237,24 +335,35 @@ impl AppModel {
     pub fn select_document(&mut self, index: usize) -> Result<bool> {
         if index == self.workspace.current_document_index {
             self.ensure_open_current();
+            self.queue_current_document_auto_blocks();
             return Ok(false);
         }
         self.sync_active_block()?;
         self.workspace
             .set_current_document(index)
             .with_context(|| format!("failed to select note {index}"))?;
-        let document = self
-            .workspace
-            .current_document_mut()
-            .context("selected note is unavailable")?;
-        if document.blocks.is_empty() {
-            document.add_block(Block::new("text"));
-        }
-        if document.current_block_index >= document.blocks.len() {
-            document.current_block_index = document.blocks.len().saturating_sub(1);
+        let added_block = {
+            let document = self
+                .workspace
+                .current_document_mut()
+                .context("selected note is unavailable")?;
+            let added = if document.blocks.is_empty() {
+                let block_index = document.add_block(Block::new_auto());
+                Some((document.blocks[block_index].id.clone(), block_index))
+            } else {
+                None
+            };
+            if document.current_block_index >= document.blocks.len() {
+                document.current_block_index = document.blocks.len().saturating_sub(1);
+            }
+            added
+        };
+        if let Some((block_id, block_index)) = added_block {
+            self.block_indices.insert(block_id, (index, block_index));
         }
         self.ensure_current_editor()?;
         self.ensure_open_current();
+        self.queue_current_document_auto_blocks();
         self.mark_metadata_changed();
         Ok(true)
     }
@@ -268,6 +377,7 @@ impl AppModel {
             .current_block_index;
         if index == current {
             self.ensure_open_current();
+            self.queue_active_language_detection();
             return Ok(false);
         }
         self.sync_active_block()?;
@@ -278,6 +388,7 @@ impl AppModel {
             .with_context(|| format!("failed to select block {index}"))?;
         self.ensure_current_editor()?;
         self.ensure_open_current();
+        self.queue_active_language_detection();
         self.mark_metadata_changed();
         Ok(true)
     }
@@ -460,7 +571,7 @@ impl AppModel {
         Ok(())
     }
 
-    /// Change syntax metadata without changing or rewriting the block text.
+    /// Select an explicit syntax language without changing or rewriting block text.
     pub fn set_language(&mut self, language: &str) -> Result<()> {
         let changed_block = {
             let block = self
@@ -468,7 +579,7 @@ impl AppModel {
                 .current_document_mut()
                 .and_then(Document::current_block_mut)
                 .context("no active block")?;
-            if block.language == language {
+            if block.language == language && block.language_mode == LanguageMode::Manual {
                 None
             } else {
                 block.set_language(language);
@@ -476,8 +587,35 @@ impl AppModel {
             }
         };
         if let Some(block_id) = changed_block {
+            self.detected_languages.remove(&block_id);
+            self.pending_language_detections.remove(&block_id);
             self.mark_metadata_changed();
             self.block_revisions.insert(block_id, self.revision);
+        }
+        Ok(())
+    }
+
+    /// Enable automatic content-language detection for the active block.
+    pub fn set_language_auto(&mut self) -> Result<()> {
+        let changed_block = {
+            let block = self
+                .workspace
+                .current_document_mut()
+                .and_then(Document::current_block_mut)
+                .context("no active block")?;
+            if block.language_mode == LanguageMode::Auto {
+                None
+            } else {
+                block.enable_auto_language();
+                Some(block.id.clone())
+            }
+        };
+        if let Some(block_id) = changed_block {
+            self.mark_metadata_changed();
+            self.block_revisions.insert(block_id.clone(), self.revision);
+            self.pending_language_detections.insert(block_id);
+        } else {
+            self.queue_active_language_detection();
         }
         Ok(())
     }
@@ -612,6 +750,18 @@ impl AppModel {
         self.block_revisions.get(block_id).copied().unwrap_or(0)
     }
 
+    /// Runtime language used to highlight a block without changing its persisted choice.
+    pub(crate) fn effective_language<'a>(&'a self, block: &'a Block) -> &'a str {
+        if block.language_mode == LanguageMode::Manual {
+            &block.language
+        } else {
+            self.detected_languages
+                .get(&block.id)
+                .map(|detection| detection.language.canonical_id())
+                .unwrap_or(Language::Text.canonical_id())
+        }
+    }
+
     /// Whether a document has unacknowledged metadata or body changes.
     pub(crate) fn document_is_dirty(&self, document_id: &str) -> bool {
         self.dirty_document_ids.contains(document_id)
@@ -645,7 +795,16 @@ impl AppModel {
         self.content_revision += 1;
         let id = self.active_block_id()?.to_owned();
         self.block_revisions.insert(id.clone(), self.revision);
-        self.dirty_blocks.insert(id, self.revision);
+        self.dirty_blocks.insert(id.clone(), self.revision);
+        if self
+            .workspace
+            .current_document()
+            .and_then(Document::current_block)
+            .is_some_and(|block| block.language_mode == LanguageMode::Auto)
+        {
+            self.pending_language_detections.insert(id);
+            self.language_detection_revision += 1;
+        }
         self.active_unsynced = true;
         self.refresh_line_ending()
     }
@@ -660,6 +819,9 @@ impl AppModel {
             for block in &document.blocks {
                 self.dirty_blocks.insert(block.id.clone(), self.revision);
                 self.block_revisions.insert(block.id.clone(), self.revision);
+                if block.language_mode == LanguageMode::Auto {
+                    self.pending_language_detections.insert(block.id.clone());
+                }
             }
         }
     }
@@ -714,6 +876,62 @@ impl AppModel {
             .or_insert_with(|| Editor::from_block(block));
         Ok(())
     }
+
+    fn block_by_id(&self, id: &str) -> Option<&Block> {
+        let &(document_index, block_index) = self.block_indices.get(id)?;
+        self.workspace
+            .documents
+            .get(document_index)?
+            .blocks
+            .get(block_index)
+    }
+
+    fn queue_active_language_detection(&mut self) {
+        if let Some(block) = self
+            .workspace
+            .current_document()
+            .and_then(Document::current_block)
+            .filter(|block| {
+                block.language_mode == LanguageMode::Auto
+                    && !self.detected_languages.contains_key(&block.id)
+            })
+        {
+            self.pending_language_detections.insert(block.id.clone());
+        }
+    }
+
+    fn queue_current_document_auto_blocks(&mut self) {
+        let ids = self
+            .workspace
+            .current_document()
+            .into_iter()
+            .flat_map(|document| &document.blocks)
+            .filter(|block| {
+                block.language_mode == LanguageMode::Auto
+                    && !self.detected_languages.contains_key(&block.id)
+            })
+            .map(|block| block.id.clone())
+            .collect::<Vec<_>>();
+        self.pending_language_detections.extend(ids);
+    }
+}
+
+fn language_detection_sample(editor: &Editor) -> String {
+    if editor.content.len_bytes() <= DETECTION_MAX_BYTES {
+        return editor.content.to_string();
+    }
+
+    // Include one complete character beyond the detector budget. This lets the
+    // detector know the sample is truncated (important for strict JSON parsing)
+    // without materializing the rest of a very large Rope.
+    let mut head = String::with_capacity(DETECTION_MAX_BYTES + 4);
+    for character in editor.content.chars() {
+        head.push(character);
+        if head.len() > DETECTION_MAX_BYTES {
+            break;
+        }
+    }
+    head
 }
 
 fn detect_line_ending(text: &str) -> Option<LineEnding> {
@@ -765,7 +983,7 @@ fn normalize_workspace(workspace: &mut Workspace) -> bool {
     }
     for document in &mut workspace.documents {
         if document.blocks.is_empty() {
-            document.add_block(Block::new("text"));
+            document.add_block(Block::new_auto());
             changed = true;
         }
         if document.current_block_index >= document.blocks.len() {
@@ -1013,5 +1231,136 @@ impl PersistentSession {
     /// Configured autosave interval with a nonzero lower bound.
     pub fn auto_save_interval(&self) -> Duration {
         Duration::from_millis(u64::from(self.config.auto_save_ms.max(1)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn active_block(model: &AppModel) -> &Block {
+        model
+            .workspace()
+            .current_document()
+            .and_then(Document::current_block)
+            .expect("test model has an active block")
+    }
+
+    #[test]
+    fn first_run_and_new_blocks_default_to_auto_without_inheriting_manual_language() -> Result<()> {
+        let mut model = AppModel::empty()?;
+        assert_eq!(active_block(&model).language_mode, LanguageMode::Auto);
+
+        model.set_language("rust")?;
+        assert_eq!(active_block(&model).language_mode, LanguageMode::Manual);
+        model.new_block()?;
+
+        assert_eq!(active_block(&model).language, "text");
+        assert_eq!(active_block(&model).language_mode, LanguageMode::Auto);
+        Ok(())
+    }
+
+    #[test]
+    fn auto_detection_changes_only_the_effective_runtime_language() -> Result<()> {
+        let mut workspace = Workspace::new("Notes");
+        let mut document = Document::new("Detected");
+        let mut block = Block::new_auto();
+        block.set_content("fn main() { println!(\"hello\"); }");
+        document.add_block(block);
+        workspace.add_document(document);
+        let mut model = AppModel::from_workspace(workspace)?;
+
+        assert!(!model.is_dirty());
+        assert!(model.refresh_language_detections(1));
+        let block = active_block(&model);
+        assert_eq!(model.effective_language(block), "rust");
+        assert_eq!(block.language, "text");
+        assert_eq!(block.language_mode, LanguageMode::Auto);
+        assert!(!model.is_dirty());
+        Ok(())
+    }
+
+    #[test]
+    fn first_text_detection_does_not_request_a_redundant_redraw() -> Result<()> {
+        let mut model = AppModel::empty()?;
+
+        assert!(model.has_pending_language_detection());
+        assert!(!model.refresh_language_detections(1));
+        assert_eq!(model.effective_language(active_block(&model)), "text");
+        assert!(!model.has_pending_language_detection());
+        Ok(())
+    }
+
+    #[test]
+    fn manual_text_overrides_detection_until_auto_is_selected_again() -> Result<()> {
+        let mut model = AppModel::empty()?;
+        model.set_language("text")?;
+        model.insert("fn main() { println!(\"hello\"); }")?;
+
+        assert!(!model.has_pending_language_detection());
+        assert_eq!(model.effective_language(active_block(&model)), "text");
+
+        model.set_language_auto()?;
+        assert!(model.has_pending_language_detection());
+        assert!(model.refresh_language_detections(1));
+        assert_eq!(model.effective_language(active_block(&model)), "rust");
+        Ok(())
+    }
+
+    #[test]
+    fn active_rope_detection_sample_is_bounded_without_splitting_unicode() {
+        let mut editor = Editor::new();
+        editor.insert("你".repeat(DETECTION_MAX_BYTES));
+
+        let sample = language_detection_sample(&editor);
+
+        assert!(sample.len() > DETECTION_MAX_BYTES);
+        assert!(sample.is_char_boundary(sample.len()));
+        assert!(sample.len() <= DETECTION_MAX_BYTES + 4);
+    }
+
+    #[test]
+    fn manual_edits_do_not_delay_another_auto_blocks_pending_detection() -> Result<()> {
+        let mut workspace = Workspace::new("Notes");
+        let mut document = Document::new("Mixed");
+        let mut automatic = Block::new_auto();
+        automatic.set_content("fn main() { println!(\"hello\"); }");
+        document.add_block(automatic);
+        document.add_block(Block::new("text"));
+        document.set_current_block(1)?;
+        workspace.add_document(document);
+        let mut model = AppModel::from_workspace(workspace)?;
+        let before = model.language_detection_revision();
+
+        model.insert("manual prose")?;
+
+        assert_eq!(model.language_detection_revision(), before);
+        assert!(model.has_pending_language_detection());
+        Ok(())
+    }
+
+    #[test]
+    fn detection_prioritizes_active_block_and_does_not_requeue_cached_document() -> Result<()> {
+        let mut workspace = Workspace::new("Notes");
+        let mut document = Document::new("Auto");
+        let mut rust = Block::new_auto();
+        rust.set_content("fn main() { println!(\"hello\"); }");
+        document.add_block(rust);
+        let mut json = Block::new_auto();
+        json.set_content("{\"mode\":\"quick-note\",\"local\":true}");
+        document.add_block(json);
+        document.set_current_block(1)?;
+        workspace.add_document(document);
+        let mut model = AppModel::from_workspace(workspace)?;
+
+        assert!(model.refresh_language_detections(1));
+        assert_eq!(model.effective_language(active_block(&model)), "json");
+        assert!(model.has_pending_language_detection());
+        assert!(model.refresh_language_detections(8));
+        assert!(!model.has_pending_language_detection());
+
+        assert!(!model.select_document(0)?);
+        assert!(!model.has_pending_language_detection());
+        Ok(())
     }
 }

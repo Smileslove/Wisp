@@ -94,15 +94,21 @@ pub struct DocumentView<'a> {
 pub struct BlockView<'a> {
     /// Stable block ID.
     pub id: &'a str,
-    /// Canonical language hint.
+    /// Effective language hint currently used for syntax highlighting.
+    ///
+    /// In automatic mode this is the application-provided detection result,
+    /// not necessarily the language hint persisted by the domain model.
     pub language: &'a str,
+    /// Whether the block is using automatic rather than manual language selection.
+    pub language_auto: bool,
     /// Last synchronized core text. It may still be unsaved; active in-memory
     /// text comes from [`EditorView`].
     pub stored_text: &'a str,
     /// Monotonic stored-block display/content revision.
     ///
-    /// Implementations must increment this when text, language, or other
-    /// rendered block metadata changes while keeping `id` stable.
+    /// Implementations must increment this when text or other rendered block
+    /// metadata changes while keeping `id` stable. The line-visual cache also
+    /// keys directly on the effective [`Self::language`].
     pub revision: u64,
 }
 

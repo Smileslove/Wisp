@@ -6,7 +6,7 @@
 
 use crate::model::{AppModel, IndentStyle as ModelIndentStyle, LineEnding as ModelLineEnding};
 use anyhow::Result;
-use jotray_core::Config;
+use jotray_core::{Config, LanguageMode};
 use jotray_editor::Editor;
 use jotray_ui::{
     BlockView, DocumentView, EditorOptions, EditorView, IndentStyle, LineEnding, SearchResultView,
@@ -116,7 +116,8 @@ impl UiModel for AppView<'_> {
             .get(block_index)?;
         Some(BlockView {
             id: &block.id,
-            language: &block.language,
+            language: self.model.effective_language(block),
+            language_auto: block.language_mode == LanguageMode::Auto,
             stored_text: &block.content,
             revision: self.model.block_revision(&block.id),
         })
@@ -310,6 +311,27 @@ mod tests {
             editor.text.line(0).context("edited line is missing")?,
             "前🙂planet"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn block_projection_separates_auto_mode_from_its_effective_language() -> Result<()> {
+        let mut model = AppModel::empty()?;
+        model.insert("{\"mode\":\"quick-note\",\"local\":true}")?;
+        assert!(model.refresh_language_detections(1));
+
+        let automatic_view = AppView::new(&model, 4)?;
+        let automatic = automatic_view
+            .block(0, 0)
+            .context("automatic block is missing")?;
+        assert!(automatic.language_auto);
+        assert_eq!(automatic.language, "json");
+
+        model.set_language("text")?;
+        let manual_view = AppView::new(&model, 4)?;
+        let manual = manual_view.block(0, 0).context("manual block is missing")?;
+        assert!(!manual.language_auto);
+        assert_eq!(manual.language, "text");
         Ok(())
     }
 

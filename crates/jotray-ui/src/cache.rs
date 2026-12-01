@@ -217,12 +217,14 @@ mod tests {
         let crlf = BlockView {
             id: "crlf",
             language: "text",
+            language_auto: false,
             stored_text: "first\r\nsecond",
             revision: 1,
         };
         let bare = BlockView {
             id: "bare",
             language: "text",
+            language_auto: false,
             stored_text: "body\r",
             revision: 1,
         };

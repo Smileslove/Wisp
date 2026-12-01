@@ -2,7 +2,7 @@
 
 mod location;
 
-use crate::block::Block;
+use crate::block::{Block, LanguageMode};
 use crate::document::Document;
 use crate::error::{Error, Result};
 use crate::workspace::Workspace;
@@ -17,6 +17,9 @@ use tempfile::NamedTempFile;
 pub struct BlockMetadata {
     pub id: String,
     pub language: String,
+    /// Persisted language-selection preference; legacy entries default to manual.
+    #[serde(default)]
+    pub language_mode: LanguageMode,
     pub file_name: String,
     pub created_at: String,
     pub modified_at: String,
@@ -183,6 +186,7 @@ impl Storage {
                 blocks_metadata.push(BlockMetadata {
                     id: block.id.clone(),
                     language: block.language.clone(),
+                    language_mode: block.language_mode,
                     file_name: file_name.clone(),
                     created_at: block.created_at.to_rfc3339(),
                     modified_at: block.modified_at.to_rfc3339(),
@@ -329,7 +333,11 @@ impl Storage {
                     .documents
                     .get_mut(document_index)
                     .ok_or_else(|| Error::DocumentNotFound(document_index.to_string()))?;
-                let mut block = Block::with_id(block_meta.id, block_meta.language);
+                let mut block = Block::with_id_and_language_mode(
+                    block_meta.id,
+                    block_meta.language,
+                    block_meta.language_mode,
+                );
                 block.content = content;
                 document.add_block(block);
             }
@@ -429,8 +437,35 @@ mod tests {
 
         let block = doc.current_block().unwrap();
         assert_eq!(block.language, "javascript");
+        assert_eq!(block.language_mode, LanguageMode::Manual);
         assert_eq!(block.content, "console.log('hello');");
 
+        Ok(())
+    }
+
+    #[test]
+    fn test_save_and_load_auto_mode_preserves_persisted_language_hint() -> Result<()> {
+        let temp_dir = TempDir::new()?;
+        let storage = Storage::new(temp_dir.path())?;
+        let mut workspace = Workspace::new("Workspace");
+        let mut document = Document::new("Document");
+        let mut block = Block::new("my-custom-language");
+        block.enable_auto_language();
+        document.add_block(block);
+        workspace.add_document(document);
+
+        storage.save_workspace(&workspace)?;
+
+        let workspace_dir = storage.base_path().join("workspaces").join(&workspace.id);
+        let metadata: Vec<BlockMetadata> =
+            serde_json::from_slice(&std::fs::read(workspace_dir.join("blocks.json"))?)?;
+        assert_eq!(metadata[0].language, "my-custom-language");
+        assert_eq!(metadata[0].language_mode, LanguageMode::Auto);
+
+        let loaded = storage.load_workspace(&workspace.id)?;
+        let loaded_block = &loaded.documents[0].blocks[0];
+        assert_eq!(loaded_block.language, "my-custom-language");
+        assert_eq!(loaded_block.language_mode, LanguageMode::Auto);
         Ok(())
     }
 
@@ -495,7 +530,7 @@ mod tests {
             r#"[
   {
     "id": "legacy-block",
-    "language": "text",
+    "language": "my-custom-language",
     "file_name": "block_legacy-block.txt",
     "created_at": "2026-01-01T00:00:00Z",
     "modified_at": "2026-01-01T00:00:00Z"
@@ -508,7 +543,18 @@ mod tests {
         assert_eq!(loaded.name, "Legacy Workspace");
         assert_eq!(loaded.document_count(), 1);
         assert_eq!(loaded.documents[0].blocks[0].id, "legacy-block");
+        assert_eq!(loaded.documents[0].blocks[0].language, "my-custom-language");
+        assert_eq!(
+            loaded.documents[0].blocks[0].language_mode,
+            LanguageMode::Manual
+        );
         assert_eq!(loaded.documents[0].blocks[0].content, "legacy body");
+
+        storage.save_workspace(&loaded)?;
+        let migrated: Vec<BlockMetadata> =
+            serde_json::from_slice(&std::fs::read(workspace_dir.join("blocks.json"))?)?;
+        assert_eq!(migrated[0].language, "my-custom-language");
+        assert_eq!(migrated[0].language_mode, LanguageMode::Manual);
         Ok(())
     }
 

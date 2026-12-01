@@ -757,6 +757,144 @@ pub(crate) enum OpenMenu {
     Indent,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LanguageChoice {
+    pub(crate) label: &'static str,
+    pub(crate) hint: &'static str,
+}
+
+pub(crate) const AUTO_LANGUAGE_HINT: &str = "auto";
+
+pub(crate) const LANGUAGE_CHOICES: &[LanguageChoice] = &[
+    LanguageChoice {
+        label: "Auto",
+        hint: AUTO_LANGUAGE_HINT,
+    },
+    LanguageChoice {
+        label: "Text",
+        hint: "text",
+    },
+    LanguageChoice {
+        label: "Markdown",
+        hint: "markdown",
+    },
+    LanguageChoice {
+        label: "JavaScript",
+        hint: "javascript",
+    },
+    LanguageChoice {
+        label: "TypeScript",
+        hint: "typescript",
+    },
+    LanguageChoice {
+        label: "Python",
+        hint: "python",
+    },
+    LanguageChoice {
+        label: "Java",
+        hint: "java",
+    },
+    LanguageChoice {
+        label: "Go",
+        hint: "go",
+    },
+    LanguageChoice {
+        label: "Rust",
+        hint: "rust",
+    },
+    LanguageChoice {
+        label: "C",
+        hint: "c",
+    },
+    LanguageChoice {
+        label: "C++",
+        hint: "cpp",
+    },
+    LanguageChoice {
+        label: "JSON",
+        hint: "json",
+    },
+    LanguageChoice {
+        label: "YAML",
+        hint: "yaml",
+    },
+    LanguageChoice {
+        label: "TOML",
+        hint: "toml",
+    },
+    LanguageChoice {
+        label: "XML",
+        hint: "xml",
+    },
+    LanguageChoice {
+        label: "HTML",
+        hint: "html",
+    },
+    LanguageChoice {
+        label: "CSS",
+        hint: "css",
+    },
+    LanguageChoice {
+        label: "Bash",
+        hint: "bash",
+    },
+    LanguageChoice {
+        label: "SQL",
+        hint: "sql",
+    },
+];
+
+pub(crate) fn language_hint_matches(active: &str, candidate: &str) -> bool {
+    let active = active.trim().to_ascii_lowercase();
+    if candidate == "markdown" {
+        return matches!(active.as_str(), "md" | "markdown");
+    }
+    let candidate_language = jotray_syntax::Language::detect(candidate);
+    if candidate_language == jotray_syntax::Language::Unknown {
+        active == candidate
+    } else {
+        jotray_syntax::Language::detect(&active) == candidate_language
+    }
+}
+
+pub(crate) fn filtered_language_choices(query: &str) -> Vec<LanguageChoice> {
+    let query = query.trim().to_ascii_lowercase();
+    LANGUAGE_CHOICES
+        .iter()
+        .copied()
+        .filter(|choice| {
+            query.is_empty()
+                || choice.label.to_ascii_lowercase().contains(&query)
+                || choice.hint.contains(&query)
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct LanguageMenuState {
+    pub(crate) query: String,
+    pub(crate) query_all_selected: bool,
+    pub(crate) selected_hint: Option<&'static str>,
+    pub(crate) scroll_row: usize,
+    pub(crate) visible_rows: usize,
+    pub(crate) last_card: Rect,
+    before: FocusSnapshot,
+}
+
+impl Default for LanguageMenuState {
+    fn default() -> Self {
+        Self {
+            query: String::new(),
+            query_all_selected: false,
+            selected_hint: None,
+            scroll_row: 0,
+            visible_rows: 1,
+            last_card: Rect::default(),
+            before: FocusSnapshot::default(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct TabDrag {
     from: usize,
@@ -807,6 +945,7 @@ pub struct ShellState {
     tab_slots: Vec<(Rect, usize)>,
     tab_drag: Option<TabDrag>,
     pub(crate) open_menu: Option<OpenMenu>,
+    pub(crate) language_menu: LanguageMenuState,
     overlay_hit_start: usize,
     pub(crate) render_caches: RefCell<RenderCaches>,
     max_scroll_y: f32,
@@ -838,6 +977,7 @@ impl ShellState {
             tab_slots: Vec::new(),
             tab_drag: None,
             open_menu: None,
+            language_menu: LanguageMenuState::default(),
             overlay_hit_start: 0,
             render_caches: RefCell::new(RenderCaches::default()),
             max_scroll_y: 0.0,
@@ -929,6 +1069,12 @@ impl ShellState {
             }
             self.settings.scroll_y = next;
             return true;
+        }
+        if self.language_menu_is_open() {
+            let over_card = self
+                .pointer
+                .is_some_and(|(x, y)| self.language_menu.last_card.contains(x, y));
+            return over_card && self.scroll_language_menu(delta_y);
         }
         let sidebar = self
             .pointer
@@ -1026,7 +1172,7 @@ impl ShellState {
         };
 
         if !action_stays_in_open_menu {
-            self.open_menu = None;
+            self.close_open_menu();
             return None;
         }
 
@@ -1054,7 +1200,7 @@ impl ShellState {
             self.search_all_selected = false;
         }
         if action.is_some_and(is_menu_selection) {
-            self.open_menu = None;
+            self.close_open_menu();
         }
         action
     }
@@ -1151,10 +1297,10 @@ impl ShellState {
                 false
             }
             HitTarget::ShowNotes => {
+                self.close_open_menu();
                 self.sidebar_view = SidebarView::Notes;
                 self.search_focused = false;
                 self.search_all_selected = false;
-                self.open_menu = None;
                 self.clear_preedit();
                 true
             }
@@ -1174,6 +1320,17 @@ impl ShellState {
                 self.toggle_menu(OpenMenu::Language);
                 true
             }
+            HitTarget::FocusLanguageSearch => {
+                if self.language_menu_is_open() {
+                    self.language_menu.query_all_selected = false;
+                    self.clear_preedit();
+                }
+                true
+            }
+            HitTarget::ClearLanguageSearch => {
+                self.language_menu_clear_search();
+                true
+            }
             HitTarget::ToggleLineEndingMenu => {
                 self.toggle_menu(OpenMenu::LineEnding);
                 true
@@ -1184,6 +1341,195 @@ impl ShellState {
             }
             _ => false,
         }
+    }
+
+    /// Whether the searchable language menu currently owns keyboard and IME input.
+    pub fn language_menu_is_open(&self) -> bool {
+        self.open_menu == Some(OpenMenu::Language)
+    }
+
+    /// Current language-menu search query.
+    pub fn language_menu_query(&self) -> &str {
+        &self.language_menu.query
+    }
+
+    /// Insert committed Unicode text into the language-menu query.
+    pub fn language_menu_insert(&mut self, text: &str) -> bool {
+        if !self.language_menu_is_open() || text.is_empty() {
+            return false;
+        }
+        let text = text.replace(['\n', '\r'], " ");
+        if self.language_menu.query_all_selected {
+            self.language_menu.query.clear();
+        }
+        self.language_menu.query.push_str(&text);
+        self.language_menu.query_all_selected = false;
+        self.reset_language_menu_filter();
+        self.clear_preedit();
+        true
+    }
+
+    /// Remove the selected query or its last Unicode scalar.
+    pub fn language_menu_backspace(&mut self) -> bool {
+        if !self.language_menu_is_open() {
+            return false;
+        }
+        let changed =
+            if self.language_menu.query_all_selected && !self.language_menu.query.is_empty() {
+                self.language_menu.query.clear();
+                true
+            } else {
+                self.language_menu.query.pop().is_some()
+            };
+        self.language_menu.query_all_selected = false;
+        if changed {
+            self.reset_language_menu_filter();
+            self.clear_preedit();
+        }
+        changed
+    }
+
+    /// Select the complete language query for replacement by the next edit.
+    pub fn language_menu_select_all(&mut self) -> bool {
+        if !self.language_menu_is_open() || self.language_menu.query.is_empty() {
+            return false;
+        }
+        let changed = !self.language_menu.query_all_selected;
+        self.language_menu.query_all_selected = true;
+        changed
+    }
+
+    /// Clear the language query and restore Auto as the first keyboard choice.
+    pub fn language_menu_clear_search(&mut self) -> bool {
+        if !self.language_menu_is_open() {
+            return false;
+        }
+        let changed = !self.language_menu.query.is_empty()
+            || self.language_menu.query_all_selected
+            || self.preedit.is_some();
+        self.language_menu.query.clear();
+        self.language_menu.query_all_selected = false;
+        self.reset_language_menu_filter();
+        self.clear_preedit();
+        changed
+    }
+
+    /// Move the language-menu keyboard choice up or down, wrapping at the ends.
+    pub fn language_menu_move(&mut self, reverse: bool) -> bool {
+        if !self.language_menu_is_open() {
+            return false;
+        }
+        let choices = filtered_language_choices(&self.language_menu.query);
+        if choices.is_empty() {
+            return false;
+        }
+        let current = choices
+            .iter()
+            .position(|choice| Some(choice.hint) == self.language_menu.selected_hint);
+        let next = match (current, reverse) {
+            (Some(current), true) => current.checked_sub(1).unwrap_or(choices.len() - 1),
+            (Some(current), false) => (current + 1) % choices.len(),
+            (None, true) => choices.len() - 1,
+            (None, false) => 0,
+        };
+        self.language_menu.selected_hint = Some(choices[next].hint);
+        self.reveal_language_menu_selection();
+        self.clear_preedit();
+        true
+    }
+
+    /// Return the language action currently selected by keyboard navigation.
+    pub fn language_menu_activate_focused(&self) -> Option<HitTarget> {
+        self.language_menu_is_open()
+            .then_some(self.language_menu.selected_hint)
+            .flatten()
+            .map(HitTarget::SetLanguage)
+    }
+
+    fn reset_language_menu_filter(&mut self) {
+        self.language_menu.selected_hint = filtered_language_choices(&self.language_menu.query)
+            .first()
+            .map(|choice| choice.hint);
+        self.language_menu.scroll_row = 0;
+    }
+
+    fn initialize_language_menu_selection(&mut self, model: &dyn UiModel) {
+        if !self.language_menu_is_open()
+            || !self.language_menu.query.is_empty()
+            || self.language_menu.selected_hint.is_some()
+        {
+            return;
+        }
+        let Some(document_index) = model.active_document_index() else {
+            return;
+        };
+        let document_is_open = (0..model.open_tab_count())
+            .any(|tab| model.open_tab_document(tab) == Some(document_index));
+        if !document_is_open {
+            return;
+        }
+        let Some(document) = model.document(document_index) else {
+            return;
+        };
+        let Some(block) = model.block(document_index, document.current_block_index) else {
+            return;
+        };
+        self.language_menu.selected_hint = if block.language_auto {
+            Some(AUTO_LANGUAGE_HINT)
+        } else {
+            LANGUAGE_CHOICES
+                .iter()
+                .skip(1)
+                .find(|choice| language_hint_matches(block.language, choice.hint))
+                .map(|choice| choice.hint)
+        };
+        self.reveal_language_menu_selection();
+    }
+
+    fn reveal_language_menu_selection(&mut self) {
+        let choices = filtered_language_choices(&self.language_menu.query);
+        let visible = self.language_menu.visible_rows.max(1);
+        let maximum = choices.len().saturating_sub(visible);
+        let Some(selected) = choices
+            .iter()
+            .position(|choice| Some(choice.hint) == self.language_menu.selected_hint)
+        else {
+            self.language_menu.scroll_row = self.language_menu.scroll_row.min(maximum);
+            return;
+        };
+        if selected < self.language_menu.scroll_row {
+            self.language_menu.scroll_row = selected;
+        } else if selected >= self.language_menu.scroll_row.saturating_add(visible) {
+            self.language_menu.scroll_row = selected.saturating_add(1).saturating_sub(visible);
+        }
+        self.language_menu.scroll_row = self.language_menu.scroll_row.min(maximum);
+    }
+
+    fn scroll_language_menu(&mut self, delta_y: f32) -> bool {
+        let choices = filtered_language_choices(&self.language_menu.query);
+        let maximum = choices
+            .len()
+            .saturating_sub(self.language_menu.visible_rows.max(1));
+        if maximum == 0 || delta_y.abs() <= f32::EPSILON {
+            return false;
+        }
+        let row = ShellMetrics::new(self.settings.ui_font_size)
+            .menu_row_height
+            .max(1.0);
+        let amount = ((delta_y.abs() / row).ceil() as usize).max(1);
+        let next = if delta_y > 0.0 {
+            self.language_menu.scroll_row.saturating_sub(amount)
+        } else {
+            self.language_menu
+                .scroll_row
+                .saturating_add(amount)
+                .min(maximum)
+        };
+        if next == self.language_menu.scroll_row {
+            return false;
+        }
+        self.language_menu.scroll_row = next;
+        true
     }
 
     /// Whether the modal settings panel is currently open.
@@ -1475,12 +1821,12 @@ impl ShellState {
 
     /// Switch to Search and route keyboard/IME input to its query field.
     pub fn focus_search(&mut self) {
+        self.close_open_menu();
         self.sidebar_visible = true;
         self.sidebar_view = SidebarView::Search;
         self.search_focused = true;
         self.search_all_selected = false;
         self.editor_focused = false;
-        self.open_menu = None;
         self.clear_preedit();
     }
 
@@ -1507,7 +1853,8 @@ impl ShellState {
             self.clear_preedit();
             return true;
         }
-        if self.open_menu.take().is_some() {
+        if self.open_menu.is_some() {
+            self.close_open_menu();
             return true;
         }
         if self.settings.choice.is_some() {
@@ -1529,6 +1876,7 @@ impl ShellState {
     }
 
     fn open_settings(&mut self) {
+        self.close_open_menu();
         self.settings.before = FocusSnapshot {
             editor: self.editor_focused,
             search: self.search_focused,
@@ -1545,7 +1893,6 @@ impl ShellState {
         self.settings.choice = None;
         self.settings.choice_return = None;
         self.settings.font_picker = FontPickerState::default();
-        self.open_menu = None;
         self.tab_drag = None;
         self.hits.clear();
         self.tab_slots.clear();
@@ -1587,9 +1934,41 @@ impl ShellState {
         if self.settings.open {
             return;
         }
-        self.open_menu = (self.open_menu != Some(menu)).then_some(menu);
+        if self.open_menu == Some(menu) {
+            self.close_open_menu();
+            return;
+        }
+        self.close_open_menu();
+        if menu == OpenMenu::Language {
+            self.language_menu = LanguageMenuState {
+                before: FocusSnapshot {
+                    editor: self.editor_focused,
+                    search: self.search_focused,
+                },
+                ..LanguageMenuState::default()
+            };
+            self.editor_focused = false;
+        }
+        self.open_menu = Some(menu);
         self.search_focused = false;
         self.search_all_selected = false;
+        self.clear_preedit();
+    }
+
+    fn close_open_menu(&mut self) {
+        let Some(menu) = self.open_menu.take() else {
+            return;
+        };
+        if menu == OpenMenu::Language {
+            let before = self.language_menu.before;
+            self.language_menu = LanguageMenuState::default();
+            self.editor_focused = before.editor;
+            self.search_focused = before.search;
+            self.search_all_selected = false;
+            if before.editor {
+                self.reveal_caret = true;
+            }
+        }
         self.clear_preedit();
     }
 
@@ -1713,6 +2092,7 @@ impl ShellState {
             self.caret_rect = None;
             self.request_reveal_caret();
         }
+        self.initialize_language_menu_selection(model);
         if std::mem::take(&mut self.reveal_caret) {
             self.ensure_caret_visible(renderer, model);
         }
@@ -1732,6 +2112,13 @@ impl ShellState {
             self.settings.max_scroll_y = result.max_settings_scroll_y;
             self.settings.last_card = result.settings_card;
             self.settings.last_body = result.settings_body;
+            self.language_menu.last_card = result.language_menu_card;
+            self.language_menu.visible_rows = result.language_menu_visible_rows.max(1);
+            self.language_menu.scroll_row = self.language_menu.scroll_row.min(
+                filtered_language_choices(&self.language_menu.query)
+                    .len()
+                    .saturating_sub(self.language_menu.visible_rows),
+            );
             self.caret_rect = result.caret_rect;
             self.overlay_hit_start = result.overlay_hit_start;
             self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y);
@@ -1773,6 +2160,8 @@ fn is_overlay_action(action: HitTarget) -> bool {
         action,
         HitTarget::ToggleSettingsMenu
             | HitTarget::ToggleLanguageMenu
+            | HitTarget::FocusLanguageSearch
+            | HitTarget::ClearLanguageSearch
             | HitTarget::ToggleLineEndingMenu
             | HitTarget::ToggleIndentMenu
             | HitTarget::NewDocument
@@ -1891,6 +2280,129 @@ mod tests {
         assert!(state.dismiss_overlays());
         assert_eq!(state.open_menu, None);
         assert!(!state.dismiss_overlays());
+    }
+
+    #[test]
+    fn language_menu_search_navigation_and_focus_are_isolated() {
+        let mut state = ShellState::default();
+        assert!(state.editor_focused);
+        assert!(state.apply_local(HitTarget::ToggleLanguageMenu));
+        assert!(state.language_menu_is_open());
+        assert!(!state.editor_focused);
+        assert_eq!(state.language_menu_query(), "");
+        assert_eq!(state.language_menu_activate_focused(), None);
+
+        assert!(state.language_menu_insert("type"));
+        assert_eq!(state.language_menu_query(), "type");
+        assert_eq!(
+            state.language_menu_activate_focused(),
+            Some(HitTarget::SetLanguage("typescript"))
+        );
+        assert!(state.language_menu_select_all());
+        assert!(state.language_menu_insert("rust"));
+        assert_eq!(state.language_menu_query(), "rust");
+        assert_eq!(
+            state.language_menu_activate_focused(),
+            Some(HitTarget::SetLanguage("rust"))
+        );
+        assert!(state.language_menu_clear_search());
+        assert!(state.language_menu_move(false));
+        assert_eq!(
+            state.language_menu_activate_focused(),
+            Some(HitTarget::SetLanguage("text"))
+        );
+
+        state.set_preedit("输入".to_owned(), Some((0, 3)));
+        assert!(state.dismiss_overlays());
+        assert!(state.language_menu_is_open());
+        assert!(state.preedit.is_none());
+        assert!(state.dismiss_overlays());
+        assert!(!state.language_menu_is_open());
+        assert!(state.editor_focused);
+        assert!(state.language_menu_query().is_empty());
+
+        state.focus_search();
+        assert!(state.search_focused);
+        assert!(state.apply_local(HitTarget::ToggleLanguageMenu));
+        assert!(!state.search_focused);
+        assert!(state.dismiss_overlays());
+        assert!(state.search_focused);
+        assert!(!state.editor_focused);
+    }
+
+    #[test]
+    fn language_menu_initial_focus_tracks_the_active_block() {
+        let mut model = MockModel::mixed();
+        model.documents[0].blocks[0].language = "rust".to_owned();
+        let mut state = ShellState::default();
+        let mut renderer = UiRenderer::offscreen(520.0, 260.0, 1.0, state.theme)
+            .expect("offscreen renderer must load platform fonts");
+
+        assert!(state.apply_local(HitTarget::ToggleLanguageMenu));
+        assert!(state.draw(&mut renderer, &model, ""));
+        assert_eq!(
+            state.language_menu_activate_focused(),
+            Some(HitTarget::SetLanguage("rust"))
+        );
+
+        assert!(state.apply_local(HitTarget::ToggleLanguageMenu));
+        model.documents[0].blocks[0].language_auto = true;
+        assert!(state.apply_local(HitTarget::ToggleLanguageMenu));
+        assert!(state.draw(&mut renderer, &model, ""));
+        assert_eq!(
+            state.language_menu_activate_focused(),
+            Some(HitTarget::SetLanguage("auto"))
+        );
+
+        assert!(state.apply_local(HitTarget::ToggleLanguageMenu));
+        model.documents[0].blocks[0].language = "MyDSL".to_owned();
+        model.documents[0].blocks[0].language_auto = false;
+        assert!(state.apply_local(HitTarget::ToggleLanguageMenu));
+        assert!(state.draw(&mut renderer, &model, ""));
+        assert_eq!(state.language_menu_activate_focused(), None);
+        assert!(state.language_menu_move(false));
+        assert_eq!(
+            state.language_menu_activate_focused(),
+            Some(HitTarget::SetLanguage("auto"))
+        );
+
+        assert!(state.apply_local(HitTarget::ToggleLanguageMenu));
+        assert!(state.apply_local(HitTarget::ToggleLanguageMenu));
+        assert!(state.draw(&mut renderer, &model, ""));
+        assert!(state.language_menu_move(true));
+        assert_eq!(
+            state.language_menu_activate_focused(),
+            Some(HitTarget::SetLanguage("sql"))
+        );
+    }
+
+    #[test]
+    fn language_menu_wheel_scrolls_only_its_single_column() {
+        let model = MockModel::mixed();
+        let mut state = ShellState::default();
+        let mut renderer = UiRenderer::offscreen(520.0, 260.0, 1.0, state.theme)
+            .expect("offscreen renderer must load platform fonts");
+        assert!(state.apply_local(HitTarget::ToggleLanguageMenu));
+        assert!(state.draw(&mut renderer, &model, ""));
+        assert!(state.language_menu.visible_rows < LANGUAGE_CHOICES.len());
+        let card = state.language_menu.last_card;
+        state.pointer = Some((card.x + card.w / 2.0, card.y + card.h / 2.0));
+        let editor_scroll = state.scroll_y;
+
+        assert!(state.wheel(-80.0));
+        assert!(state.language_menu.scroll_row > 0);
+        assert_eq!(state.scroll_y, editor_scroll);
+        assert!(state.draw(&mut renderer, &model, ""));
+        assert!(!state
+            .hit_regions()
+            .iter()
+            .any(|(_, action)| *action == HitTarget::SetLanguage("auto")));
+
+        assert!(state.language_menu_move(false));
+        assert_eq!(
+            state.language_menu_activate_focused(),
+            Some(HitTarget::SetLanguage("markdown"))
+        );
     }
 
     #[test]

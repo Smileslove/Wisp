@@ -43,6 +43,8 @@ pub(crate) struct DrawOutput {
     pub(crate) max_settings_scroll_y: f32,
     pub(crate) settings_card: Rect,
     pub(crate) settings_body: Rect,
+    pub(crate) language_menu_card: Rect,
+    pub(crate) language_menu_visible_rows: usize,
 }
 
 pub(crate) fn draw_shell(
@@ -80,7 +82,7 @@ pub(crate) fn draw_shell(
         &mut output.hits,
     );
     output.overlay_hit_start = output.hits.len();
-    draw_overlays(frame, layout, model, state, palette, &mut output.hits);
+    draw_overlays(frame, layout, model, state, palette, &mut output);
     if state.settings.open {
         // Settings is modal: its controls are the only pointer targets in the
         // completed frame, and its search caret supersedes the editor's IME area.
@@ -104,10 +106,13 @@ mod tests {
     use jotray_syntax::Language;
 
     use super::common::{center, push_clipped_hit};
-    use super::editor::{block_height, byte_to_char_index, syntax_language, EditorMetrics};
-    use super::menus::language_hint_matches;
+    use super::editor::{
+        block_height, byte_to_char_index, language_label, syntax_language, EditorMetrics,
+    };
+    use super::menus::{language_choice_selected, language_hint_matches};
     use super::tabs::visible_tab_span;
     use super::*;
+    use crate::backend::FontKind;
     use crate::cache::{
         LineVisual, LineVisualCache, LineVisualKey, LINE_OFFSET_CACHE_LIMIT,
         LINE_VISUAL_CACHE_BYTES,
@@ -123,7 +128,17 @@ mod tests {
         model: &dyn UiModel,
         state: &ShellState,
     ) -> (Layout, DrawOutput) {
-        let mut renderer = crate::UiRenderer::offscreen(900.0, 600.0, scale, state.theme)
+        offscreen_output_at(900.0, 600.0, scale, model, state)
+    }
+
+    fn offscreen_output_at(
+        width: f32,
+        height: f32,
+        scale: f32,
+        model: &dyn UiModel,
+        state: &ShellState,
+    ) -> (Layout, DrawOutput) {
+        let mut renderer = crate::UiRenderer::offscreen(width, height, scale, state.theme)
             .expect("offscreen renderer must load the platform fonts");
         let (width, height) = renderer.logical_size();
         let layout = state.layout(width, height);
@@ -699,7 +714,188 @@ mod tests {
         assert!(language_hint_matches("markdown", "markdown"));
         assert!(language_hint_matches("MD", "markdown"));
         assert!(!language_hint_matches("made-up", "markdown"));
-        assert_eq!(syntax_language("markdown"), Language::Text);
+        assert_eq!(syntax_language("markdown"), Language::Markdown);
+    }
+
+    #[test]
+    fn auto_language_is_the_only_selected_choice_and_labels_effective_language() {
+        let mut model = MockModel::mixed();
+        let block = &mut model.documents[0].blocks[0];
+        block.language = "json".to_owned();
+
+        let manual = model.block(0, 0).expect("manual block");
+        assert!(!language_choice_selected(manual, "auto"));
+        assert!(language_choice_selected(manual, "json"));
+        assert_eq!(language_label(manual), "JSON");
+
+        model.documents[0].blocks[0].language_auto = true;
+        let automatic = model.block(0, 0).expect("automatic block");
+        assert!(language_choice_selected(automatic, "auto"));
+        assert!(!language_choice_selected(automatic, "json"));
+        assert_eq!(language_label(automatic), "Auto · JSON");
+
+        model.documents[0].blocks[0].language = "text".to_owned();
+        let automatic_text = model.block(0, 0).expect("automatic text block");
+        assert_eq!(language_label(automatic_text), "Auto · Text");
+
+        model.documents[0].blocks[0].language = "MyDSL".to_owned();
+        model.documents[0].blocks[0].language_auto = false;
+        let custom = model.block(0, 0).expect("custom manual block");
+        assert_eq!(language_label(custom), "MyDSL");
+        assert!(!language_choice_selected(custom, "auto"));
+    }
+
+    #[test]
+    fn language_menu_emits_auto_first_and_stays_inside_a_narrow_window() {
+        let mut model = MockModel::mixed();
+        model.documents[0].blocks[0].language = "typescript".to_owned();
+        model.documents[0].blocks[0].language_auto = true;
+        let mut state = ShellState::default();
+        assert!(state.apply_local(HitTarget::ToggleLanguageMenu));
+
+        let (layout, output) = offscreen_output_at(520.0, 260.0, 1.0, &model, &state);
+        assert!(output.language_menu_card.w <= layout.metrics.scale(220.0));
+        let menu_hits = &output.hits[output.overlay_hit_start..];
+        assert_eq!(
+            menu_hits.first().map(|(_, target)| *target),
+            Some(HitTarget::FocusLanguageSearch)
+        );
+        let language_rows = menu_hits
+            .iter()
+            .filter(|(_, target)| matches!(target, HitTarget::SetLanguage(_)))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            language_rows.first().map(|(_, target)| *target),
+            Some(HitTarget::SetLanguage("auto"))
+        );
+        assert!(language_rows
+            .iter()
+            .any(|(_, target)| *target == HitTarget::SetLanguage("typescript")));
+        assert!(language_rows.windows(2).all(|rows| {
+            rows[0].0.x == rows[1].0.x && rows[0].0.w == rows[1].0.w && rows[0].0.y < rows[1].0.y
+        }));
+        assert!(menu_hits.iter().all(|(rect, _)| {
+            rect.w >= 0.0
+                && rect.h >= 0.0
+                && rect.x.is_finite()
+                && rect.y.is_finite()
+                && layout.window.contains(rect.x, rect.y)
+                && layout.window.contains(rect.right(), rect.bottom())
+        }));
+    }
+
+    #[test]
+    fn language_menu_search_filters_auto_and_languages_and_owns_the_ime_caret() {
+        let model = MockModel::mixed();
+        let mut state = ShellState::default();
+        assert!(state.apply_local(HitTarget::ToggleLanguageMenu));
+        assert!(state.language_menu_insert("type"));
+        state.set_preedit("脚本".to_owned(), Some((0, 3)));
+
+        let (_, output) = offscreen_output(1.0, &model, &state);
+        let choices = output
+            .hits
+            .iter()
+            .filter_map(|(_, target)| match target {
+                HitTarget::SetLanguage(hint) => Some(*hint),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(choices, vec!["typescript"]);
+        assert!(output
+            .hits
+            .iter()
+            .any(|(_, target)| *target == HitTarget::ClearLanguageSearch));
+        let caret = output.caret_rect.expect("language search IME caret");
+        assert!(output
+            .language_menu_card
+            .contains(caret.x, caret.y + caret.h / 2.0));
+
+        assert!(state.language_menu_clear_search());
+        assert!(state.language_menu_insert("aut"));
+        let (_, automatic) = offscreen_output(1.0, &model, &state);
+        assert_eq!(
+            automatic
+                .hits
+                .iter()
+                .filter_map(|(_, target)| match target {
+                    HitTarget::SetLanguage(hint) => Some(*hint),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            vec!["auto"]
+        );
+    }
+
+    #[test]
+    fn auto_language_status_uses_its_own_complete_natural_width() {
+        let mut model = MockModel::mixed();
+        model.documents[0].blocks[0].language = "typescript".to_owned();
+        model.documents[0].blocks[0].language_auto = true;
+        let state = ShellState::default();
+        let mut renderer = crate::UiRenderer::offscreen(1100.0, 740.0, 1.0, state.theme)
+            .expect("offscreen renderer must load the platform fonts");
+        let (width, height) = renderer.logical_size();
+        let layout = state.layout(width, height);
+        let mut natural_width = 0.0;
+        let mut output = None;
+        assert!(renderer.draw(|frame| {
+            natural_width = (frame.measure(
+                FontKind::Ui,
+                layout.metrics.ui_font_small,
+                "Auto · TypeScript",
+            ) + layout.metrics.scale(22.0))
+            .ceil();
+            output = Some(draw_shell(frame, &layout, &model, &state, "Saved"));
+        }));
+        let output = output.expect("offscreen renderer must invoke the paint closure");
+        let language = output
+            .hits
+            .iter()
+            .find(|(_, target)| *target == HitTarget::ToggleLanguageMenu)
+            .map(|(rect, _)| *rect)
+            .expect("wide status bar must expose the language control");
+
+        assert!(natural_width > layout.metrics.scale(104.0));
+        assert!(
+            natural_width <= layout.metrics.scale(176.0),
+            "Auto · TypeScript requires {natural_width}px"
+        );
+        assert!((language.w - natural_width).abs() < f32::EPSILON);
+        for target in [HitTarget::ToggleIndentMenu, HitTarget::ToggleLineEndingMenu] {
+            let control = output
+                .hits
+                .iter()
+                .find(|(_, candidate)| *candidate == target)
+                .map(|(rect, _)| *rect)
+                .expect("wide status bar must expose all status controls");
+            assert!(control.w <= layout.metrics.scale(104.0));
+        }
+    }
+
+    #[test]
+    fn line_visual_cache_keys_auto_blocks_by_effective_language() {
+        let mut model = MockModel::mixed();
+        model.documents[0].blocks.truncate(1);
+        model.documents[0].blocks[0].language_auto = true;
+        model.documents[0].blocks[0].language = "text".to_owned();
+        let state = ShellState::default();
+
+        let _ = offscreen_output(1.0, &model, &state);
+        model.documents[0].blocks[0].language = "json".to_owned();
+        let _ = offscreen_output(1.0, &model, &state);
+
+        let caches = state.render_caches.borrow();
+        assert!(caches
+            .visuals
+            .entries
+            .keys()
+            .any(|key| key.language == Language::Text));
+        assert!(caches
+            .visuals
+            .entries
+            .keys()
+            .any(|key| key.language == Language::Json));
     }
 
     #[test]

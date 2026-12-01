@@ -40,6 +40,8 @@ pub fn render_preview(options: &PreviewOptions) -> Result<()> {
             model.refresh_search("notes")?;
         }
         PreviewScene::LanguageMenu => {
+            model.set_language_auto()?;
+            model.refresh_language_detections(1);
             shell.apply_local(UiAction::ToggleLanguageMenu);
         }
         PreviewScene::LineEndingMenu => {

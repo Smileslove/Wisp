@@ -9,6 +9,7 @@ use crate::{
 pub(crate) struct MockBlock {
     pub id: String,
     pub language: String,
+    pub language_auto: bool,
     pub text: String,
     pub revision: u64,
 }
@@ -22,6 +23,7 @@ impl MockBlock {
         Self {
             id: id.into(),
             language: language.into(),
+            language_auto: false,
             text: text.into(),
             revision: 1,
         }
@@ -157,6 +159,7 @@ impl UiModel for MockModel {
         Some(BlockView {
             id: &block.id,
             language: &block.language,
+            language_auto: block.language_auto,
             stored_text: &block.text,
             revision: block.revision,
         })

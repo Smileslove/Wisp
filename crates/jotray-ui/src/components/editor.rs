@@ -12,7 +12,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use jotray_syntax::highlighter::HighlightKind;
-use jotray_syntax::{Highlighter, Language};
+use jotray_syntax::{Highlight, Highlighter, Language};
 
 use crate::backend::{Color, Faux, FontKind, Painter, Stroke};
 use crate::cache::{LineVisual, LineVisualKey, SyntaxRun};
@@ -69,11 +69,7 @@ pub(super) fn block_height(lines: usize, metrics: EditorMetrics) -> f32 {
 }
 
 pub(super) fn syntax_language(hint: &str) -> Language {
-    if matches!(hint.trim().to_ascii_lowercase().as_str(), "md" | "markdown") {
-        Language::Text
-    } else {
-        Language::detect(hint)
-    }
+    Language::detect(hint)
 }
 
 fn editor_columns(
@@ -214,6 +210,8 @@ fn build_line_visual(
     };
     let highlighted = Highlighter::new(language, syntax_theme).highlight_line(0, line);
     let chars: Vec<(usize, char)> = line.char_indices().collect();
+    let colors =
+        syntax_colors_for_bytes(&highlighted.highlights, chars.iter().map(|(byte, _)| *byte));
     let mut runs = Vec::new();
     let mut index = 0;
     while index < chars.len() {
@@ -221,12 +219,9 @@ fn build_line_visual(
             index += 1;
             continue;
         }
-        let color = syntax_color_index(&highlighted.highlights, chars[index].0);
+        let color = colors[index];
         let mut end = index + 1;
-        while end < chars.len()
-            && chars[end].1 != '\t'
-            && syntax_color_index(&highlighted.highlights, chars[end].0) == color
-        {
+        while end < chars.len() && chars[end].1 != '\t' && colors[end] == color {
             end += 1;
         }
         runs.push(SyntaxRun {
@@ -304,12 +299,36 @@ pub(super) fn push_editor_hits(
     }
 }
 
-fn syntax_color_index(highlights: &[jotray_syntax::Highlight], byte: usize) -> usize {
-    let kind = highlights
-        .iter()
-        .rev()
-        .find(|highlight| highlight.start <= byte && byte < highlight.end)
-        .map(|highlight| highlight.kind);
+/// Resolve colors for ascending character byte offsets in one span sweep.
+///
+/// `highlights` must be sorted by start offset. The active stack preserves the
+/// previous reverse-search behavior: the later span wins while spans overlap,
+/// and an earlier enclosing span resumes after the later span ends. Every span
+/// is pushed and popped at most once, so this is O(bytes + highlights).
+fn syntax_colors_for_bytes(
+    highlights: &[Highlight],
+    bytes: impl IntoIterator<Item = usize>,
+) -> Vec<usize> {
+    let mut next_highlight = 0;
+    let mut active = Vec::new();
+    let mut colors = Vec::new();
+    for byte in bytes {
+        while highlights
+            .get(next_highlight)
+            .is_some_and(|highlight| highlight.start <= byte)
+        {
+            active.push(&highlights[next_highlight]);
+            next_highlight += 1;
+        }
+        while active.last().is_some_and(|highlight| highlight.end <= byte) {
+            active.pop();
+        }
+        colors.push(syntax_color(active.last().map(|highlight| highlight.kind)));
+    }
+    colors
+}
+
+fn syntax_color(kind: Option<HighlightKind>) -> usize {
     match kind {
         Some(HighlightKind::Keyword) => 1,
         Some(HighlightKind::Type) => 2,
@@ -928,17 +947,16 @@ fn block_line_counts(
 }
 
 pub(super) fn language_label(block: BlockView<'_>) -> Cow<'_, str> {
-    if matches!(
-        block.language.trim().to_ascii_lowercase().as_str(),
-        "md" | "markdown"
-    ) {
-        return Cow::Borrowed("Markdown");
-    }
     let detected = Language::detect(block.language);
-    if detected == Language::Unknown && !block.language.trim().is_empty() {
+    let effective = if detected == Language::Unknown && !block.language.trim().is_empty() {
         Cow::Borrowed(block.language.trim())
     } else {
         Cow::Borrowed(detected.display_name())
+    };
+    if block.language_auto {
+        Cow::Owned(format!("Auto · {effective}"))
+    } else {
+        effective
     }
 }
 
@@ -969,5 +987,52 @@ mod tests {
         assert_eq!(tint, Rect::new(10.0, 20.0, 35.5, 80.0));
         assert_eq!(separator, Rect::new(45.5, 20.0, 1.0, 80.0));
         assert_eq!(block_gutter_rects(block, columns, false), None);
+    }
+
+    #[test]
+    fn syntax_color_sweep_preserves_later_overlapping_span_priority() {
+        let highlights = [
+            Highlight {
+                start: 0,
+                end: 10,
+                kind: HighlightKind::Keyword,
+            },
+            Highlight {
+                start: 2,
+                end: 6,
+                kind: HighlightKind::String,
+            },
+            Highlight {
+                start: 4,
+                end: 8,
+                kind: HighlightKind::Number,
+            },
+        ];
+
+        assert_eq!(
+            syntax_colors_for_bytes(&highlights, 0..=10),
+            vec![1, 1, 3, 3, 4, 4, 4, 4, 1, 1, 0]
+        );
+    }
+
+    #[test]
+    fn syntax_color_sweep_handles_a_token_dense_long_ascii_line() {
+        const TOKEN_COUNT: usize = 20_000;
+        let highlights = (0..TOKEN_COUNT)
+            .map(|token| Highlight {
+                start: token * 2,
+                end: token * 2 + 1,
+                kind: HighlightKind::Number,
+            })
+            .collect::<Vec<_>>();
+
+        let colors = syntax_colors_for_bytes(&highlights, 0..TOKEN_COUNT * 2);
+
+        assert_eq!(colors.len(), TOKEN_COUNT * 2);
+        assert!(colors
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .all(|pair| *pair == [syntax_color(Some(HighlightKind::Number)), 0]));
     }
 }

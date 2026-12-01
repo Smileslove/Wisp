@@ -5,46 +5,36 @@
 //! Menus component painting.
 
 use crate::backend::{FontKind, Painter, Stroke};
+use crate::icons;
 use crate::layout::{Layout, ShellMetrics, RADIUS_ROW, RADIUS_TAB};
-use crate::state::OpenMenu;
+use crate::state::{
+    filtered_language_choices, language_hint_matches as state_language_hint_matches, OpenMenu,
+    AUTO_LANGUAGE_HINT,
+};
 use crate::theme::Palette;
 use crate::{HitRegion, HitTarget, IndentStyle, LineEnding, Rect, ShellState, UiModel};
 
-use super::common::{active_block, centered_baseline, draw_elided, draw_outline, hovered};
+use super::common::{
+    active_block, center, centered_baseline, draw_elided, draw_inline_preedit, draw_outline,
+    hovered, push_clipped_hit, single_line,
+};
+use super::DrawOutput;
 
 const POPUP_PAD: f32 = 5.0;
-
-const LANGUAGES: &[(&str, &str)] = &[
-    ("Text", "text"),
-    ("Markdown", "markdown"),
-    ("JavaScript", "javascript"),
-    ("TypeScript", "typescript"),
-    ("Python", "python"),
-    ("Java", "java"),
-    ("Go", "go"),
-    ("Rust", "rust"),
-    ("C", "c"),
-    ("C++", "cpp"),
-    ("JSON", "json"),
-    ("YAML", "yaml"),
-    ("TOML", "toml"),
-    ("XML", "xml"),
-    ("HTML", "html"),
-    ("CSS", "css"),
-    ("Bash", "bash"),
-    ("SQL", "sql"),
-];
+const LANGUAGE_POPUP_WIDTH: f32 = 220.0;
+const LANGUAGE_SEARCH_HEIGHT: f32 = 30.0;
+const LANGUAGE_MAX_VISIBLE_ROWS: usize = 8;
+const LANGUAGE_GAP: f32 = 4.0;
 
 pub(super) fn language_hint_matches(active: &str, candidate: &str) -> bool {
-    let active = active.trim().to_ascii_lowercase();
-    if candidate == "markdown" {
-        return matches!(active.as_str(), "md" | "markdown");
-    }
-    let candidate_language = jotray_syntax::Language::detect(candidate);
-    if candidate_language == jotray_syntax::Language::Unknown {
-        active == candidate
+    state_language_hint_matches(active, candidate)
+}
+
+pub(super) fn language_choice_selected(block: crate::BlockView<'_>, candidate: &str) -> bool {
+    if candidate == AUTO_LANGUAGE_HINT {
+        block.language_auto
     } else {
-        jotray_syntax::Language::detect(&active) == candidate_language
+        !block.language_auto && language_hint_matches(block.language, candidate)
     }
 }
 
@@ -54,7 +44,7 @@ pub(super) fn draw_overlays(
     model: &dyn UiModel,
     state: &ShellState,
     palette: &Palette,
-    hits: &mut Vec<HitRegion>,
+    output: &mut DrawOutput,
 ) {
     let metrics = layout.metrics;
     let popup_pad = metrics.scale(POPUP_PAD);
@@ -64,43 +54,10 @@ pub(super) fn draw_overlays(
     };
     match menu {
         OpenMenu::Language => {
-            let Some(anchor) = action_rect(hits, HitTarget::ToggleLanguageMenu) else {
-                return;
-            };
-            let natural_rows = LANGUAGES.len().div_ceil(2);
-            let available_height = (anchor.y - layout.window.y - metrics.scale(12.0))
-                .max(popup_row_height + popup_pad * 2.0);
-            let rows_that_fit = ((available_height - popup_pad * 2.0) / popup_row_height)
-                .floor()
-                .max(1.0) as usize;
-            let rows = natural_rows.min(rows_that_fit);
-            let columns = LANGUAGES.len().div_ceil(rows);
-            let width = metrics
-                .scale(118.0 * columns as f32)
-                .min((layout.width - metrics.scale(12.0)).max(0.0));
-            let height = popup_pad * 2.0 + rows as f32 * popup_row_height;
-            let card = popup_above(anchor, width, height, layout.window, metrics);
-            draw_popup(frame, card, palette, layout.window);
-            let active = active_block(model).map(|(_, _, block)| block.language);
-            let column_width = (card.w - popup_pad * 2.0) / columns as f32;
-            for (index, &(label, hint)) in LANGUAGES.iter().enumerate() {
-                let column = index / rows;
-                let row_index = index % rows;
-                let row = Rect::new(
-                    card.x + popup_pad + column as f32 * column_width,
-                    card.y + popup_pad + row_index as f32 * popup_row_height,
-                    column_width,
-                    popup_row_height,
-                );
-                let selected = active.is_some_and(|active| language_hint_matches(active, hint));
-                draw_menu_row(
-                    frame, row, label, selected, true, state, palette, card, metrics,
-                );
-                hits.push((row, HitTarget::SetLanguage(hint)));
-            }
+            draw_language_menu(frame, layout, model, state, palette, output);
         }
         OpenMenu::LineEnding => {
-            let Some(anchor) = action_rect(hits, HitTarget::ToggleLineEndingMenu) else {
+            let Some(anchor) = action_rect(&output.hits, HitTarget::ToggleLineEndingMenu) else {
                 return;
             };
             let card = popup_above(
@@ -125,17 +82,18 @@ pub(super) fn draw_overlays(
                     row,
                     label,
                     current == value,
+                    false,
                     true,
                     state,
                     palette,
                     card,
                     metrics,
                 );
-                hits.push((row, HitTarget::SetLineEnding(value)));
+                output.hits.push((row, HitTarget::SetLineEnding(value)));
             }
         }
         OpenMenu::Indent => {
-            let Some(anchor) = action_rect(hits, HitTarget::ToggleIndentMenu) else {
+            let Some(anchor) = action_rect(&output.hits, HitTarget::ToggleIndentMenu) else {
                 return;
             };
             let choices = [
@@ -160,15 +118,293 @@ pub(super) fn draw_overlays(
                     row,
                     label,
                     current == value,
+                    false,
                     true,
                     state,
                     palette,
                     card,
                     metrics,
                 );
-                hits.push((row, HitTarget::SetIndent(value)));
+                output.hits.push((row, HitTarget::SetIndent(value)));
             }
         }
+    }
+}
+
+fn draw_language_menu(
+    frame: &mut Painter<'_, '_>,
+    layout: &Layout,
+    model: &dyn UiModel,
+    state: &ShellState,
+    palette: &Palette,
+    output: &mut DrawOutput,
+) {
+    let metrics = layout.metrics;
+    let Some(anchor) = action_rect(&output.hits, HitTarget::ToggleLanguageMenu) else {
+        return;
+    };
+    let pad = metrics.scale(POPUP_PAD);
+    let gap = metrics.scale(LANGUAGE_GAP);
+    let search_height = metrics.scale(LANGUAGE_SEARCH_HEIGHT);
+    let row_height = metrics.menu_row_height;
+    let width = metrics
+        .scale(LANGUAGE_POPUP_WIDTH)
+        .min((layout.window.w - metrics.scale(12.0)).max(0.0));
+    let available_height = (anchor.y - layout.window.y - metrics.scale(9.0)).max(0.0);
+    let desired_height =
+        pad * 2.0 + search_height + gap + row_height * LANGUAGE_MAX_VISIBLE_ROWS as f32;
+    let height = desired_height.min(available_height);
+    if width <= 0.0 || height <= 0.0 {
+        return;
+    }
+
+    let card = popup_above(anchor, width, height, layout.window, metrics);
+    output.language_menu_card = card;
+    draw_popup(frame, card, palette, layout.window);
+
+    let inner_height = (card.h - pad * 2.0).max(0.0);
+    let search = Rect::new(
+        card.x + pad,
+        card.y + pad,
+        (card.w - pad * 2.0).max(0.0),
+        search_height.min(inner_height),
+    );
+    draw_language_search(frame, search, state, palette, card, metrics, output);
+
+    let list = Rect::new(
+        card.x + pad,
+        search.bottom() + gap,
+        (card.w - pad * 2.0).max(0.0),
+        (card.bottom() - pad - search.bottom() - gap).max(0.0),
+    );
+    let visible_rows = ((list.h / row_height).floor() as usize).min(LANGUAGE_MAX_VISIBLE_ROWS);
+    output.language_menu_visible_rows = visible_rows;
+    if visible_rows == 0 {
+        return;
+    }
+
+    let choices = filtered_language_choices(&state.language_menu.query);
+    let maximum = choices.len().saturating_sub(visible_rows);
+    let start = state.language_menu.scroll_row.min(maximum);
+    let active = active_block(model).map(|(_, _, block)| block);
+    frame.within(list, |frame| {
+        if choices.is_empty() {
+            let message = "No matching languages";
+            let width = frame.measure(FontKind::Ui, metrics.ui_font_small, message);
+            frame.text(
+                FontKind::Ui,
+                metrics.ui_font_small,
+                (list.x + (list.w - width) / 2.0).max(list.x),
+                centered_baseline(frame, FontKind::Ui, metrics.ui_font_small, list),
+                message,
+                palette.text_dim,
+                list,
+            );
+            return;
+        }
+
+        for (visible_index, choice) in choices.iter().skip(start).take(visible_rows).enumerate() {
+            let row = Rect::new(
+                list.x,
+                list.y + visible_index as f32 * row_height,
+                list.w,
+                row_height
+                    .min((list.bottom() - list.y - visible_index as f32 * row_height).max(0.0)),
+            );
+            if row.h <= 0.0 {
+                continue;
+            }
+            let selected = active.is_some_and(|block| language_choice_selected(block, choice.hint));
+            let focused = state.language_menu.selected_hint == Some(choice.hint);
+            draw_menu_row(
+                frame,
+                row,
+                choice.label,
+                selected,
+                focused,
+                true,
+                state,
+                palette,
+                list,
+                metrics,
+            );
+            push_clipped_hit(
+                &mut output.hits,
+                row,
+                list,
+                HitTarget::SetLanguage(choice.hint),
+            );
+        }
+
+        if maximum > 0 {
+            let track = Rect::new(
+                list.right() - metrics.scale(3.0),
+                list.y + metrics.scale(2.0),
+                metrics.scale(2.0),
+                (list.h - metrics.scale(4.0)).max(0.0),
+            );
+            let thumb_height = (track.h * visible_rows as f32 / choices.len() as f32)
+                .max(metrics.scale(12.0))
+                .min(track.h);
+            let travel = (track.h - thumb_height).max(0.0);
+            let thumb_y = track.y + travel * start as f32 / maximum as f32;
+            frame.rect_clipped(
+                Rect::new(track.x, thumb_y, track.w, thumb_height),
+                palette.text_dim,
+                metrics.scale(1.0),
+                list,
+            );
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_language_search(
+    frame: &mut Painter<'_, '_>,
+    search: Rect,
+    state: &ShellState,
+    palette: &Palette,
+    clip: Rect,
+    metrics: ShellMetrics,
+    output: &mut DrawOutput,
+) {
+    if search.w <= 0.0 || search.h <= 0.0 {
+        return;
+    }
+    frame.rect_clipped(search, palette.editor_bg, RADIUS_ROW, clip);
+    draw_outline(frame, search, palette.accent, RADIUS_ROW, clip);
+    icons::search(
+        frame,
+        (search.x + metrics.scale(13.0), search.y + search.h / 2.0),
+        palette.text_dim,
+        search,
+    );
+
+    let query = &state.language_menu.query;
+    let has_query = !query.is_empty();
+    let clear = Rect::new(
+        search.right() - metrics.scale(25.0),
+        search.y + metrics.scale(3.0),
+        metrics.scale(22.0),
+        (search.h - metrics.scale(6.0)).max(0.0),
+    );
+    let right = if has_query {
+        clear.x - metrics.scale(2.0)
+    } else {
+        search.right() - metrics.scale(7.0)
+    };
+    let text_clip = Rect::new(
+        search.x + metrics.scale(25.0),
+        search.y,
+        (right - search.x - metrics.scale(25.0)).max(0.0),
+        search.h,
+    );
+    let query_width = frame.measure(FontKind::Ui, metrics.ui_font_small, query);
+    let preedit_width = state.preedit.as_ref().map_or(0.0, |preedit| {
+        frame.measure(
+            FontKind::Ui,
+            metrics.ui_font_small,
+            single_line(&preedit.text).as_ref(),
+        )
+    });
+    let available = (text_clip.w - metrics.scale(2.0)).max(0.0);
+    let text_x = text_clip.x - (query_width + preedit_width - available).max(0.0);
+    let baseline = centered_baseline(frame, FontKind::Ui, metrics.ui_font_small, search);
+    if query.is_empty() && state.preedit.is_none() {
+        frame.text(
+            FontKind::Ui,
+            metrics.ui_font_small,
+            text_clip.x,
+            baseline,
+            "Search languages",
+            palette.text_dim,
+            text_clip,
+        );
+    } else {
+        if state.language_menu.query_all_selected && has_query {
+            frame.rect_clipped(
+                Rect::new(
+                    text_x,
+                    search.y + metrics.scale(5.0),
+                    query_width.max(metrics.scale(2.0)),
+                    (search.h - metrics.scale(10.0)).max(1.0),
+                ),
+                palette.selection,
+                metrics.scale(3.0),
+                text_clip,
+            );
+        }
+        frame.text(
+            FontKind::Ui,
+            metrics.ui_font_small,
+            text_x,
+            baseline,
+            query,
+            palette.text,
+            text_clip,
+        );
+    }
+
+    let mut caret_x = text_x + query_width;
+    if let Some(preedit) = state
+        .preedit
+        .as_ref()
+        .filter(|preedit| !preedit.text.is_empty())
+    {
+        caret_x = draw_inline_preedit(
+            frame,
+            preedit,
+            caret_x,
+            baseline,
+            search,
+            FontKind::Ui,
+            metrics.ui_font_small,
+            palette,
+            text_clip,
+        );
+    } else if state.caret_visible && !state.language_menu.query_all_selected {
+        frame.rect_clipped(
+            Rect::new(
+                caret_x,
+                search.y + metrics.scale(6.0),
+                1.5,
+                (search.h - metrics.scale(12.0)).max(1.0),
+            ),
+            palette.caret,
+            0.75,
+            text_clip,
+        );
+    }
+    output.caret_rect = Some(Rect::new(
+        caret_x.clamp(text_clip.x, text_clip.right()),
+        search.y + metrics.scale(6.0),
+        1.5,
+        (search.h - metrics.scale(12.0)).max(1.0),
+    ));
+    push_clipped_hit(
+        &mut output.hits,
+        search,
+        clip,
+        HitTarget::FocusLanguageSearch,
+    );
+
+    if has_query {
+        if hovered(state, clear) {
+            frame.rect_clipped(clear, palette.hover, RADIUS_ROW, search);
+        }
+        icons::close(
+            frame,
+            center(clear),
+            metrics.scale(7.0),
+            palette.text_muted,
+            search,
+        );
+        push_clipped_hit(
+            &mut output.hits,
+            clear,
+            search,
+            HitTarget::ClearLanguageSearch,
+        );
     }
 }
 
@@ -212,13 +448,16 @@ fn draw_menu_row(
     row: Rect,
     label: &str,
     selected: bool,
+    focused: bool,
     enabled: bool,
     state: &ShellState,
     palette: &Palette,
     clip: Rect,
     metrics: ShellMetrics,
 ) {
-    if selected {
+    if focused {
+        frame.rect_clipped(row, palette.selected_inactive, RADIUS_ROW, clip);
+    } else if selected {
         frame.rect_clipped(row, palette.selected_unfocused, RADIUS_ROW, clip);
     } else if enabled && hovered(state, row) {
         frame.rect_clipped(row, palette.hover, RADIUS_ROW, clip);

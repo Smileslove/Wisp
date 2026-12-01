@@ -985,6 +985,7 @@ fn offscreen_status_menus_route_language_newline_and_indent_at_multiple_sizes() 
 
         let toggle = click_target(&mut shell, &hits, UiAction::ToggleLanguageMenu)?;
         assert!(shell.apply_local(toggle));
+        assert!(shell.language_menu_insert(language));
         hits = render_shell(&model, &mut shell, &mut renderer, indent_spaces)?;
         let language_action = click_target(&mut shell, &hits, UiAction::SetLanguage(language))?;
         assert!(!shell.apply_local(language_action));

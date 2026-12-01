@@ -18,7 +18,7 @@ pub mod error;
 pub mod storage;
 pub mod workspace;
 
-pub use block::Block;
+pub use block::{Block, LanguageMode};
 pub use config::Config;
 pub use document::Document;
 pub use error::{Error, Result};

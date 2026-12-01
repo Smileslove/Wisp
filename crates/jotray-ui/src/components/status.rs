@@ -15,6 +15,8 @@ use super::editor::language_label;
 
 const STATUS_INSET: f32 = 5.0;
 const STATUS_CONTROL_GAP: f32 = 2.0;
+const STATUS_CONTROL_MAX_WIDTH: f32 = 104.0;
+const LANGUAGE_STATUS_CONTROL_MAX_WIDTH: f32 = 176.0;
 
 pub(super) fn draw_status(
     frame: &mut Painter<'_, '_>,
@@ -73,6 +75,7 @@ pub(super) fn draw_status(
             left,
             &indent_label,
             true,
+            STATUS_CONTROL_MAX_WIDTH,
         ) {
             draw_status_control(
                 frame,
@@ -97,6 +100,7 @@ pub(super) fn draw_status(
             left,
             line_ending.label(),
             true,
+            STATUS_CONTROL_MAX_WIDTH,
         ) {
             draw_status_control(
                 frame,
@@ -121,6 +125,7 @@ pub(super) fn draw_status(
             left,
             language.as_ref(),
             true,
+            LANGUAGE_STATUS_CONTROL_MAX_WIDTH,
         ) {
             draw_status_control(
                 frame,
@@ -142,9 +147,16 @@ pub(super) fn draw_status(
                 editor.selection.end.line + 1,
                 editor.selection.end.column + 1
             );
-            if let Some(rect) =
-                status_control_rect(frame, metrics, layout.status, right, left, &position, false)
-            {
+            if let Some(rect) = status_control_rect(
+                frame,
+                metrics,
+                layout.status,
+                right,
+                left,
+                &position,
+                false,
+                STATUS_CONTROL_MAX_WIDTH,
+            ) {
                 frame.text(
                     FontKind::Ui,
                     metrics.ui_font_small,
@@ -186,12 +198,13 @@ fn status_control_rect(
     left: f32,
     label: &str,
     chevron: bool,
+    max_width: f32,
 ) -> Option<Rect> {
     let width = frame.measure(FontKind::Ui, metrics.ui_font_small, label)
         + metrics.scale(if chevron { 22.0 } else { 12.0 });
     let width = width
         .ceil()
-        .clamp(metrics.scale(36.0), metrics.scale(104.0));
+        .clamp(metrics.scale(36.0), metrics.scale(max_width));
     let rect = Rect::new(
         right - width,
         status.y + metrics.scale(2.0),

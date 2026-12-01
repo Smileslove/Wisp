@@ -22,6 +22,8 @@ use winit::keyboard::{Key, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::WindowId;
 
 const CARET_BLINK: Duration = Duration::from_millis(530);
+const LANGUAGE_DETECT_DELAY: Duration = Duration::from_millis(180);
+const LANGUAGE_DETECT_BATCH: usize = 8;
 const SCROLL_LINES: f32 = 48.0;
 const SIDEBAR_MAX: f32 = 420.0;
 const SIDEBAR_GRAB: f32 = 6.0;
@@ -90,6 +92,7 @@ struct JotrayApp {
     window_focused: bool,
     occluded: bool,
     last_save_attempt: Instant,
+    language_detection_due: Option<Instant>,
     next_caret_blink: Instant,
     save_error: Option<String>,
     action_error: Option<String>,
@@ -102,6 +105,10 @@ impl JotrayApp {
         let mut shell = ShellState::new(theme);
         shell.sidebar_visible = session.config.sidebar_visible;
         let now = Instant::now();
+        let language_detection_due = session
+            .model
+            .has_pending_language_detection()
+            .then_some(now);
         Self {
             session,
             worker,
@@ -119,6 +126,7 @@ impl JotrayApp {
             window_focused: true,
             occluded: false,
             last_save_attempt: now,
+            language_detection_due,
             next_caret_blink: now + CARET_BLINK,
             save_error: None,
             action_error: None,
@@ -238,6 +246,7 @@ impl JotrayApp {
         }
         if self.shell.editor_focused
             || self.shell.search_focused
+            || self.shell.language_menu_is_open()
             || self.shell.settings_search_focused()
         {
             if let (Some(window), Some(caret)) = (&self.window, self.shell.caret_rect()) {
@@ -261,8 +270,12 @@ impl JotrayApp {
             return Ok(());
         };
         // Modal input must be resolved before the background sidebar resize area.
-        if self.shell.settings_is_open() {
+        let language_menu_open = self.shell.language_menu_is_open();
+        if self.shell.settings_is_open() || language_menu_open {
             self.sidebar_dragging = false;
+            if language_menu_open {
+                self.cancel_ime_composition();
+            }
             if let Some(action) = self.shell.pointer_down(x, y) {
                 self.apply_ui_action(action)?;
             }
@@ -358,6 +371,10 @@ impl JotrayApp {
                 self.shell.search_focused = false;
                 self.shell.editor_focused = true;
             }
+            UiAction::SetLanguage("auto") => {
+                self.session.model.set_language_auto()?;
+                self.language_detection_due = Some(Instant::now());
+            }
             UiAction::SetLanguage(language) => self.session.model.set_language(language)?,
             UiAction::SetLineEnding(ending) => {
                 self.session
@@ -386,6 +403,8 @@ impl JotrayApp {
             | UiAction::ClearSettingsSearch
             | UiAction::ToggleSettingsChoice(_)
             | UiAction::ToggleLanguageMenu
+            | UiAction::FocusLanguageSearch
+            | UiAction::ClearLanguageSearch
             | UiAction::ToggleLineEndingMenu
             | UiAction::ToggleIndentMenu => {
                 if !settings_open {
@@ -457,6 +476,20 @@ impl JotrayApp {
         }
     }
 
+    fn update_language_detection_schedule(
+        &mut self,
+        detection_revision_before: u64,
+        pending_before: bool,
+    ) {
+        if !self.session.model.has_pending_language_detection() {
+            self.language_detection_due = None;
+        } else if self.session.model.language_detection_revision() != detection_revision_before {
+            self.language_detection_due = Some(Instant::now() + LANGUAGE_DETECT_DELAY);
+        } else if !pending_before || self.language_detection_due.is_none() {
+            self.language_detection_due = Some(Instant::now());
+        }
+    }
+
     fn handle_key(&mut self, event: KeyEvent) -> Result<()> {
         if event.state != ElementState::Pressed {
             return Ok(());
@@ -483,6 +516,9 @@ impl JotrayApp {
         };
         if self.shell.settings_is_open() {
             return self.handle_settings_key(logical_key, command, text);
+        }
+        if self.shell.language_menu_is_open() {
+            return self.handle_language_menu_key(logical_key, command, text);
         }
         if matches!(logical_key, Key::Named(NamedKey::Escape)) {
             self.cancel_ime_composition();
@@ -699,6 +735,77 @@ impl JotrayApp {
         Ok(())
     }
 
+    fn handle_language_menu_key(
+        &mut self,
+        logical_key: &Key,
+        command: Option<Command>,
+        text: Option<&str>,
+    ) -> Result<()> {
+        if matches!(logical_key, Key::Named(NamedKey::Escape)) {
+            self.cancel_ime_composition();
+            self.shell.dismiss_overlays();
+            self.normalize_restored_focus();
+            self.reset_caret();
+            return Ok(());
+        }
+        match command {
+            Some(Command::SelectAll) => {
+                self.shell.language_menu_select_all();
+                return Ok(());
+            }
+            Some(Command::Copy | Command::Cut) => {
+                let text = self.shell.language_menu_query().to_owned();
+                self.clipboard_mut()?
+                    .set_text(text)
+                    .context("clipboard rejected language search text")?;
+                if command == Some(Command::Cut) {
+                    self.shell.language_menu_clear_search();
+                }
+                return Ok(());
+            }
+            Some(Command::Paste) => {
+                let text = self
+                    .clipboard_mut()?
+                    .get_text()
+                    .context("clipboard does not contain text")?;
+                self.shell
+                    .language_menu_insert(&text.replace(['\r', '\n'], " "));
+                return Ok(());
+            }
+            Some(_) => return Ok(()),
+            None => {}
+        }
+        if shortcuts::primary_pressed(self.modifiers) || self.shell.preedit.is_some() {
+            return Ok(());
+        }
+        match logical_key {
+            Key::Named(NamedKey::ArrowUp) => {
+                self.shell.language_menu_move(true);
+            }
+            Key::Named(NamedKey::ArrowDown) => {
+                self.shell.language_menu_move(false);
+            }
+            Key::Named(NamedKey::Enter) => {
+                if let Some(action) = self.shell.language_menu_activate_focused() {
+                    self.apply_ui_action(action)?;
+                }
+            }
+            Key::Named(NamedKey::Backspace | NamedKey::Delete) => {
+                self.shell.language_menu_backspace();
+            }
+            _ if !self.modifiers.alt_key() => {
+                if let Some(text) =
+                    text.filter(|text| !text.is_empty() && !text.chars().any(char::is_control))
+                {
+                    self.shell.language_menu_insert(text);
+                }
+            }
+            _ => {}
+        }
+        self.reset_caret();
+        Ok(())
+    }
+
     fn handle_search_command(&mut self, command: Command) -> Result<()> {
         match command {
             Command::SelectAll => {
@@ -731,6 +838,8 @@ impl JotrayApp {
             if self.shell.settings_search_focused() {
                 self.shell.settings_insert(&text);
             }
+        } else if self.shell.language_menu_is_open() {
+            self.shell.language_menu_insert(&text);
         } else if self.shell.search_focused {
             self.shell.search_insert(&text);
         } else if self.shell.editor_focused && self.session.model.has_open_documents() {
@@ -865,6 +974,8 @@ impl ApplicationHandler<AppEvent> for JotrayApp {
             return;
         }
 
+        let language_detection_revision_before = self.session.model.language_detection_revision();
+        let language_detection_pending_before = self.session.model.has_pending_language_detection();
         let result = match event {
             WindowEvent::CloseRequested => {
                 self.closing = true;
@@ -919,6 +1030,7 @@ impl ApplicationHandler<AppEvent> for JotrayApp {
             }
             WindowEvent::Ime(Ime::Preedit(text, cursor)) => {
                 if self.shell.settings_search_focused()
+                    || self.shell.language_menu_is_open()
                     || (!self.shell.settings_is_open()
                         && (self.shell.editor_focused || self.shell.search_focused))
                 {
@@ -1000,6 +1112,7 @@ impl ApplicationHandler<AppEvent> for JotrayApp {
                 self.window_focused = focused;
                 self.shell.editor_focused = focused
                     && !self.shell.settings_is_open()
+                    && !self.shell.language_menu_is_open()
                     && !self.shell.search_focused
                     && self.session.model.has_open_documents();
                 if let Some(renderer) = self.renderer.as_mut() {
@@ -1032,10 +1145,31 @@ impl ApplicationHandler<AppEvent> for JotrayApp {
             self.action_error = Some(concise_error(&error));
             self.request_redraw();
         }
+        self.update_language_detection_schedule(
+            language_detection_revision_before,
+            language_detection_pending_before,
+        );
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
+        if self
+            .language_detection_due
+            .is_some_and(|deadline| now >= deadline)
+        {
+            let changed = self
+                .session
+                .model
+                .refresh_language_detections(LANGUAGE_DETECT_BATCH);
+            self.language_detection_due = self
+                .session
+                .model
+                .has_pending_language_detection()
+                .then_some(now);
+            if changed {
+                self.request_redraw();
+            }
+        }
         let save_interval = self.session.auto_save_interval();
         let save_due = self.last_save_attempt + save_interval;
         if self.session.needs_save() && !self.worker.is_busy() && now >= save_due {
@@ -1047,6 +1181,7 @@ impl ApplicationHandler<AppEvent> for JotrayApp {
 
         let caret_active = self.shell.editor_focused
             || self.shell.search_focused
+            || self.shell.language_menu_is_open()
             || self.shell.settings_search_focused();
         if self.window_focused && !self.occluded && caret_active && now >= self.next_caret_blink {
             self.shell.caret_visible = !self.shell.caret_visible;
@@ -1071,6 +1206,12 @@ impl ApplicationHandler<AppEvent> for JotrayApp {
             wake_at = Some(match wake_at {
                 Some(deadline) => deadline.min(self.next_caret_blink),
                 None => self.next_caret_blink,
+            });
+        }
+        if let Some(deadline) = self.language_detection_due {
+            wake_at = Some(match wake_at {
+                Some(current) => current.min(deadline),
+                None => deadline,
             });
         }
         if let Some(deadline) = self.renderer.as_ref().and_then(UiRenderer::purgeable_at) {
@@ -1157,6 +1298,7 @@ mod tests {
         assert!(app.shell.preedit.is_none());
 
         click_painted_action(&mut app, UiAction::ToggleLanguageMenu)?;
+        assert!(app.shell.language_menu_insert("rust"));
         click_painted_action(&mut app, UiAction::SetLanguage("rust"))?;
         let block = app
             .session
@@ -1394,6 +1536,108 @@ mod tests {
             Some("x"),
         )?;
         assert!(app.session.model.editor()?.get_content().ends_with('x'));
+        Ok(())
+    }
+
+    #[test]
+    fn manual_language_menu_enter_keeps_the_active_language() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut app = offscreen_app(directory.path())?;
+        app.session.model.insert("fn main() {}")?;
+        app.apply_ui_action(UiAction::SetLanguage("rust"))?;
+
+        app.apply_ui_action(UiAction::ToggleLanguageMenu)?;
+        app.redraw()?;
+        assert_eq!(
+            app.shell.language_menu_activate_focused(),
+            Some(UiAction::SetLanguage("rust"))
+        );
+        key(&mut app, KeyCode::Enter, Key::Named(NamedKey::Enter), None)?;
+
+        let block = app
+            .session
+            .model
+            .workspace()
+            .current_document()
+            .and_then(|document| document.current_block())
+            .context("active block disappeared")?;
+        assert_eq!(block.language, "rust");
+        assert_eq!(block.language_mode, jotray_core::LanguageMode::Manual);
+        assert!(!app.shell.language_menu_is_open());
+        Ok(())
+    }
+
+    #[test]
+    fn language_menu_routes_search_keyboard_and_ime_without_editing_the_note() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut app = offscreen_app(directory.path())?;
+        app.session.model.insert("keep this note 原文")?;
+        let original = app.session.model.editor()?.get_content();
+        let document_count = app.session.model.workspace().documents.len();
+
+        app.apply_ui_action(UiAction::ToggleLanguageMenu)?;
+        assert!(app.shell.language_menu_is_open());
+        assert!(!app.shell.editor_focused);
+        app.redraw()?;
+        app.modifiers = primary_modifier();
+        key(&mut app, KeyCode::KeyN, Key::Character("n".into()), None)?;
+        assert_eq!(
+            app.session.model.workspace().documents.len(),
+            document_count
+        );
+        assert!(app.shell.language_menu_is_open());
+
+        app.modifiers = ModifiersState::empty();
+        key(
+            &mut app,
+            KeyCode::ArrowDown,
+            Key::Named(NamedKey::ArrowDown),
+            None,
+        )?;
+        key(&mut app, KeyCode::Enter, Key::Named(NamedKey::Enter), None)?;
+        let block = app
+            .session
+            .model
+            .workspace()
+            .current_document()
+            .and_then(|document| document.current_block())
+            .context("active block disappeared")?;
+        assert_eq!(block.language, "text");
+        assert_eq!(block.language_mode, jotray_core::LanguageMode::Manual);
+        assert!(!app.shell.language_menu_is_open());
+        assert!(app.shell.editor_focused);
+
+        app.apply_ui_action(UiAction::ToggleLanguageMenu)?;
+        app.shell.set_preedit("ty".to_owned(), Some((0, 2)));
+        app.redraw()?;
+        assert!(app.shell.caret_rect().is_some());
+        app.handle_ime_commit("type".to_owned())?;
+        assert_eq!(app.shell.language_menu_query(), "type");
+        assert_eq!(app.session.model.editor()?.get_content(), original);
+        key(&mut app, KeyCode::Enter, Key::Named(NamedKey::Enter), None)?;
+        let block = app
+            .session
+            .model
+            .workspace()
+            .current_document()
+            .and_then(|document| document.current_block())
+            .context("active block disappeared")?;
+        assert_eq!(block.language, "typescript");
+        assert_eq!(block.language_mode, jotray_core::LanguageMode::Manual);
+
+        app.apply_ui_action(UiAction::ToggleLanguageMenu)?;
+        app.shell.set_preedit("输入中".to_owned(), Some((0, 3)));
+        key(
+            &mut app,
+            KeyCode::Escape,
+            Key::Named(NamedKey::Escape),
+            None,
+        )?;
+        assert!(!app.shell.language_menu_is_open());
+        assert!(app.shell.language_menu_query().is_empty());
+        assert!(app.shell.preedit.is_none());
+        assert!(app.shell.editor_focused);
+        assert_eq!(app.session.model.editor()?.get_content(), original);
         Ok(())
     }
 
