@@ -5,6 +5,12 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+/// Maximum UTF-8 input size accepted by the interactive formatter registry.
+pub const MAX_FORMAT_INPUT_BYTES: usize = 4 * 1024 * 1024;
+
+/// Maximum UTF-8 output size accepted from a formatter provider.
+pub const MAX_FORMAT_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+
 /// Stable identifier for one formatter provider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FormatterId(pub &'static str);
@@ -133,6 +139,9 @@ pub struct FormatEdit {
 }
 
 /// Successful formatter result.
+///
+/// Providers may construct edits in any order. [`crate::FormatterRegistry`]
+/// validates them and returns `Changed` edits in stable descending offset order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FormatOutcome {
     /// The block already has the requested layout.
@@ -140,11 +149,11 @@ pub enum FormatOutcome {
         /// Provider that inspected the block.
         formatter: FormatterId,
     },
-    /// A set of descending, non-overlapping replacements and mapped selection.
+    /// A set of replacements and mapped selection.
     Changed {
         /// Provider that produced the result.
         formatter: FormatterId,
-        /// Replacements in descending character-offset order.
+        /// Replacements in descending character-offset order after registry validation.
         edits: Vec<FormatEdit>,
         /// Selection after applying every edit.
         selection: CharSelection,
@@ -154,6 +163,20 @@ pub enum FormatOutcome {
 /// Stable formatting failure categories suitable for controller/UI mapping.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FormatError {
+    /// The source exceeds the bounded interactive formatting budget.
+    InputTooLarge {
+        /// Source size in UTF-8 bytes.
+        actual_bytes: usize,
+        /// Maximum accepted source size in UTF-8 bytes.
+        limit_bytes: usize,
+    },
+    /// A provider produced output beyond the accepted formatting budget.
+    OutputTooLarge {
+        /// Result size in UTF-8 bytes.
+        actual_bytes: usize,
+        /// Maximum accepted result size in UTF-8 bytes.
+        limit_bytes: usize,
+    },
     /// No registered provider supports the effective language.
     UnsupportedLanguage(Language),
     /// The provider cannot format the requested scope.
@@ -179,6 +202,20 @@ pub enum FormatError {
 impl std::fmt::Display for FormatError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::InputTooLarge {
+                actual_bytes,
+                limit_bytes,
+            } => write!(
+                f,
+                "格式化输入过大（{actual_bytes} 字节，上限 {limit_bytes} 字节）"
+            ),
+            Self::OutputTooLarge {
+                actual_bytes,
+                limit_bytes,
+            } => write!(
+                f,
+                "格式化结果过大（{actual_bytes} 字节，上限 {limit_bytes} 字节）"
+            ),
             Self::UnsupportedLanguage(language) => {
                 write!(f, "暂不支持格式化 {}", language.canonical_id())
             }
@@ -220,6 +257,9 @@ pub trait FormatterProvider: Send + Sync {
     fn descriptor(&self) -> &'static FormatterDescriptor;
 
     /// Format a request or return a stable failure.
+    ///
+    /// The registry validates identity, ranges, source text, scope, overlap,
+    /// output budget, and result selection before exposing this outcome.
     fn format(
         &self,
         request: &FormatRequest,

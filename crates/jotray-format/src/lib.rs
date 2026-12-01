@@ -16,5 +16,5 @@ pub use registry::FormatterRegistry;
 pub use types::{
     CancellationToken, CharSelection, FormatEdit, FormatError, FormatOutcome, FormatRequest,
     FormatScope, FormatStyle, FormatterDescriptor, FormatterId, FormatterProvider, IndentStyle,
-    LanguageOrigin, LineEnding,
+    LanguageOrigin, LineEnding, MAX_FORMAT_INPUT_BYTES, MAX_FORMAT_OUTPUT_BYTES,
 };

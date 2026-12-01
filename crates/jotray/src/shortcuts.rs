@@ -19,7 +19,7 @@ pub(crate) enum Command {
     Copy,
     Cut,
     Paste,
-    FormatBlock,
+    Format,
 }
 
 struct Binding {
@@ -70,7 +70,7 @@ bindings! {
     (Copy, KeyC, true, false, false, "编辑", "复制", "⌘C", "Ctrl+C"),
     (Cut, KeyX, true, false, false, "编辑", "剪切", "⌘X", "Ctrl+X"),
     (Paste, KeyV, true, false, false, "编辑", "粘贴", "⌘V", "Ctrl+V"),
-    (FormatBlock, KeyF, false, true, true, "编辑", "格式化当前块", "⇧⌥F", "Shift+Alt+F"),
+    (Format, KeyF, false, true, true, "编辑", "格式化选区 / 当前块", "⇧⌥F", "Shift+Alt+F"),
 }
 
 pub(crate) fn primary_pressed(modifiers: ModifiersState) -> bool {
@@ -123,7 +123,7 @@ mod tests {
         assert_eq!(resolve(KeyCode::KeyN, primary | ModifiersState::ALT), None);
         assert_eq!(
             resolve(KeyCode::KeyF, ModifiersState::SHIFT | ModifiersState::ALT),
-            Some(Command::FormatBlock)
+            Some(Command::Format)
         );
         assert_eq!(
             resolve(

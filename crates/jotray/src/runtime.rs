@@ -300,6 +300,12 @@ impl JotrayApp {
         };
         let source = Arc::<str>::from(self.session.model.editor()?.get_content());
         let selection = self.session.model.editor()?.selection_offsets();
+        let selection_only = !selection.is_cursor();
+        let scope = if selection_only {
+            FormatScope::Selection(selection.range())
+        } else {
+            FormatScope::WholeBlock
+        };
         let style = self.format_style();
 
         self.next_format_request = self.next_format_request.wrapping_add(1).max(1);
@@ -318,13 +324,17 @@ impl JotrayApp {
                 raw_language_hint: raw_hint,
                 text: source,
                 selection: FormatSelection::new(selection.anchor, selection.head),
-                scope: FormatScope::WholeBlock,
+                scope,
                 style,
             },
             cancel: CancellationToken::default(),
         })?;
         self.active_format_request = Some(request_id);
-        self.format_status = Some("正在格式化…".to_owned());
+        self.format_status = Some(if selection_only {
+            "正在格式化选区…".to_owned()
+        } else {
+            "正在格式化当前块…".to_owned()
+        });
         self.request_redraw();
         Ok(())
     }
@@ -820,7 +830,7 @@ impl JotrayApp {
                     Command::Copy => self.copy_selection()?,
                     Command::Cut => self.cut_selection()?,
                     Command::Paste => self.paste()?,
-                    Command::FormatBlock => self.start_format()?,
+                    Command::Format => self.start_format()?,
                     _ => {}
                 }
             }
@@ -1507,7 +1517,7 @@ mod tests {
         app.session.model.set_language("json")?;
         app.session.model.insert(compact)?;
 
-        app.run_command(Command::FormatBlock)?;
+        app.run_command(Command::Format)?;
         assert!(app.format_status.is_some());
         wait_for_format(&mut app)?;
 
@@ -1521,6 +1531,162 @@ mod tests {
         assert_eq!(app.session.model.editor()?.get_content(), compact);
         assert!(app.session.model.redo()?);
         assert_eq!(app.session.model.editor()?.get_content(), formatted);
+        Ok(())
+    }
+
+    #[test]
+    fn backward_unicode_crlf_selection_formats_only_its_json() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut app = offscreen_app(directory.path())?;
+        let prefix = "前🙂\r\n";
+        let compact = "{\"界\":{\"值\":1}}";
+        let suffix = "\r\n后";
+        let original = format!("{prefix}{compact}{suffix}");
+        let start = prefix.chars().count();
+        let end = start + compact.chars().count();
+        let backward = EditorCharSelection::new(end, start);
+        app.session.model.set_language("json")?;
+        app.session.config.indent_spaces = 0;
+        app.session.model.insert(&original)?;
+        app.session
+            .model
+            .editor_mut()?
+            .set_selection_offsets(backward)?;
+
+        app.start_format()?;
+        assert_eq!(app.format_status.as_deref(), Some("正在格式化选区…"));
+        wait_for_format(&mut app)?;
+
+        let expected_json = "{\r\n\t\"界\": {\r\n\t\t\"值\": 1\r\n\t}\r\n}";
+        let expected = format!("{prefix}{expected_json}{suffix}");
+        assert_eq!(app.session.model.editor()?.get_content(), expected);
+        let formatted_selection = app.session.model.editor()?.selection_offsets();
+        assert_eq!(formatted_selection.head, start);
+        assert_eq!(
+            formatted_selection.anchor,
+            start + expected_json.chars().count()
+        );
+
+        assert!(app.session.model.undo()?);
+        assert_eq!(app.session.model.editor()?.get_content(), original);
+        assert_eq!(app.session.model.editor()?.selection_offsets(), backward);
+        assert!(app.session.model.redo()?);
+        assert_eq!(app.session.model.editor()?.get_content(), expected);
+        assert_eq!(
+            app.session.model.editor()?.selection_offsets(),
+            formatted_selection
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_json_selection_does_not_fall_back_to_the_whole_block() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut app = offscreen_app(directory.path())?;
+        let original = "before {\"a\":1} after";
+        let start = original
+            .chars()
+            .position(|character| character == '{')
+            .context("json start")?;
+        let full_end = start + "{\"a\":1}".chars().count();
+        let partial = EditorCharSelection::new(start, full_end - 1);
+        app.session.model.set_language("json")?;
+        app.session.model.insert(original)?;
+        app.session
+            .model
+            .editor_mut()?
+            .set_selection_offsets(partial)?;
+        let block_id = app
+            .session
+            .model
+            .workspace()
+            .current_document()
+            .and_then(|document| document.current_block())
+            .context("active block")?
+            .id
+            .clone();
+        let revision = app.session.model.block_revision(&block_id);
+        let undo_count = app.session.model.editor()?.undo_stack.undo_count();
+
+        app.start_format()?;
+        wait_for_format(&mut app)?;
+
+        assert_eq!(app.session.model.editor()?.get_content(), original);
+        assert_eq!(app.session.model.editor()?.selection_offsets(), partial);
+        assert_eq!(app.session.model.block_revision(&block_id), revision);
+        assert_eq!(
+            app.session.model.editor()?.undo_stack.undo_count(),
+            undo_count
+        );
+        assert!(app.action_error.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn moving_cursor_during_selection_format_maps_the_live_position() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut app = offscreen_app(directory.path())?;
+        let prefix = "before ";
+        let compact = "{\"a\":1}";
+        let suffix = " after";
+        let original = format!("{prefix}{compact}{suffix}");
+        let start = prefix.chars().count();
+        let end = start + compact.chars().count();
+        app.session.model.set_language("json")?;
+        app.session.model.insert(&original)?;
+        app.session
+            .model
+            .editor_mut()?
+            .set_selection_offsets(EditorCharSelection::new(start, end))?;
+
+        app.start_format()?;
+        app.session
+            .model
+            .editor_mut()?
+            .set_selection_offsets(EditorCharSelection::cursor(original.chars().count()))?;
+        wait_for_format(&mut app)?;
+
+        let formatted = app.session.model.editor()?.get_content();
+        assert!(formatted.starts_with("before {\n"));
+        assert!(formatted.ends_with("} after"));
+        assert_eq!(
+            app.session.model.editor()?.selection_offsets(),
+            EditorCharSelection::cursor(formatted.chars().count())
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_selection_format_keeps_only_the_latest_range() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut app = offscreen_app(directory.path())?;
+        let first = "{\"first\":1}";
+        let separator = "\n---\n";
+        let second = "{\"second\":2}";
+        let original = format!("{first}{separator}{second}");
+        let second_start = first.chars().count() + separator.chars().count();
+        app.session.model.set_language("json")?;
+        app.session.model.insert(&original)?;
+        app.session
+            .model
+            .editor_mut()?
+            .set_selection_offsets(EditorCharSelection::new(0, first.chars().count()))?;
+        app.start_format()?;
+        app.session
+            .model
+            .editor_mut()?
+            .set_selection_offsets(EditorCharSelection::new(
+                second_start,
+                original.chars().count(),
+            ))?;
+        app.start_format()?;
+
+        wait_for_format(&mut app)?;
+
+        let formatted = app.session.model.editor()?.get_content();
+        assert!(formatted.starts_with(&format!("{first}{separator}")));
+        assert!(formatted.ends_with("{\n    \"second\": 2\n}"));
+        assert!(!formatted.contains("\"first\": 1"));
         Ok(())
     }
 
