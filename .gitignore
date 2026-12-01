@@ -2,16 +2,22 @@
 .codex/
 .claude/
 AGENTS.md
+CLAUDE.md
 DESIGN.md
 
-# 参考文件
+# 本地参考资料、设计与执行记录
 doc/
+docs/
 
 # Rust 编译产物
-/target/
+target/
 Cargo.lock
 *.rlib
 *.rmeta
+
+# Python development-tool caches
+__pycache__/
+*.pyc
 
 # IDE
 .idea/
