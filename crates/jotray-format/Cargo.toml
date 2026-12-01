@@ -17,10 +17,6 @@ jotray-syntax.path = "../jotray-syntax"
 ropey.workspace = true
 winc-core.workspace = true
 
-[target.'cfg(unix)'.dependencies]
-libc.workspace = true
-tempfile.workspace = true
-
 [lib]
 name = "jotray_format"
 path = "src/lib.rs"

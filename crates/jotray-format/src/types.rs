@@ -186,44 +186,6 @@ pub enum FormatError {
         /// Whether the original diagnostic exceeded the retained budget.
         truncated: bool,
     },
-    /// The requested external formatter is not installed in an absolute PATH entry.
-    ExternalToolUnavailable {
-        /// Stable executable name.
-        tool: &'static str,
-    },
-    /// Safe process-tree supervision is not implemented on this platform.
-    ExternalToolUnsupportedPlatform {
-        /// Stable executable name.
-        tool: &'static str,
-    },
-    /// The external formatter could not be started or supervised.
-    ExternalToolSpawnFailed {
-        /// Stable executable name.
-        tool: &'static str,
-    },
-    /// The external formatter exceeded its fixed interactive deadline.
-    ExternalToolTimedOut {
-        /// Stable executable name.
-        tool: &'static str,
-        /// Deadline in milliseconds.
-        timeout_ms: u64,
-    },
-    /// The external formatter rejected the input or exited unsuccessfully.
-    ExternalToolFailed {
-        /// Stable executable name.
-        tool: &'static str,
-        /// Process exit code when the platform supplied one.
-        exit_code: Option<i32>,
-        /// Sanitized, bounded diagnostic text.
-        diagnostic: String,
-        /// Whether the original diagnostic exceeded the retained budget.
-        truncated: bool,
-    },
-    /// The external formatter produced stdout that was not valid UTF-8.
-    ExternalToolInvalidUtf8 {
-        /// Stable executable name.
-        tool: &'static str,
-    },
     /// No registered provider supports the effective language.
     UnsupportedLanguage(Language),
     /// The provider cannot format the requested scope.
@@ -276,39 +238,6 @@ impl std::fmt::Display for FormatError {
                     f.write_str("…")?;
                 }
                 Ok(())
-            }
-            Self::ExternalToolUnavailable { tool } => {
-                write!(f, "未找到外部格式化器 {tool}")
-            }
-            Self::ExternalToolUnsupportedPlatform { tool } => {
-                write!(f, "当前平台暂不支持安全运行 {tool}")
-            }
-            Self::ExternalToolSpawnFailed { tool } => {
-                write!(f, "无法启动外部格式化器 {tool}")
-            }
-            Self::ExternalToolTimedOut { tool, timeout_ms } => {
-                write!(f, "外部格式化器 {tool} 超时（{timeout_ms} 毫秒）")
-            }
-            Self::ExternalToolFailed {
-                tool,
-                exit_code,
-                diagnostic,
-                truncated,
-            } => {
-                write!(f, "外部格式化器 {tool} 执行失败")?;
-                if let Some(exit_code) = exit_code {
-                    write!(f, "（退出码 {exit_code}）")?;
-                }
-                if !diagnostic.is_empty() {
-                    write!(f, "：{diagnostic}")?;
-                }
-                if *truncated {
-                    f.write_str("…")?;
-                }
-                Ok(())
-            }
-            Self::ExternalToolInvalidUtf8 { tool } => {
-                write!(f, "外部格式化器 {tool} 返回了无效文本")
             }
             Self::UnsupportedLanguage(language) => {
                 write!(f, "暂不支持格式化 {}", language.canonical_id())

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-#[cfg(unix)]
-use crate::providers::{GofmtFormatter, RustfmtFormatter};
 use crate::providers::{MarkdownFormatter, TomlFormatter, TypeScriptFormatter, WincJsonFormatter};
 use crate::{
     CancellationToken, CharSelection, FormatEdit, FormatError, FormatOutcome, FormatRequest,
@@ -61,22 +59,10 @@ impl FormatterRegistry {
 
     /// Registry used by the application.
     ///
-    /// Optional command-line formatters are registered only on platforms where
-    /// Jotray can safely supervise and terminate the complete process group.
+    /// This intentionally contains only formatters bundled into Jotray. It does
+    /// not inspect `PATH`, launch a shell, or depend on user-installed tools.
     pub fn standard() -> Self {
-        #[cfg(unix)]
-        {
-            let mut registry = Self::built_in();
-            registry.providers.extend([
-                Box::new(RustfmtFormatter::system()) as Box<dyn FormatterProvider>,
-                Box::new(GofmtFormatter::system()) as Box<dyn FormatterProvider>,
-            ]);
-            registry
-        }
-        #[cfg(not(unix))]
-        {
-            Self::built_in()
-        }
+        Self::built_in()
     }
 
     /// Format with the first provider supporting the effective language and scope.
@@ -432,9 +418,8 @@ mod tests {
         ));
     }
 
-    #[cfg(unix)]
     #[test]
-    fn standard_registry_advertises_optional_unix_formatters_without_running_them() {
+    fn standard_registry_is_tool_free_on_every_platform() {
         let descriptors = FormatterRegistry::standard()
             .descriptors()
             .map(|descriptor| {
@@ -446,19 +431,25 @@ mod tests {
                 )
             })
             .collect::<Vec<_>>();
-        assert_eq!(descriptors.len(), 6);
-        assert_eq!(
-            descriptors[0],
-            (FormatterId("winc-json"), &[Language::Json][..], true, true)
-        );
-        assert_eq!(
-            descriptors[4],
-            (FormatterId("rustfmt"), &[Language::Rust][..], false, false)
-        );
-        assert_eq!(
-            descriptors[5],
-            (FormatterId("gofmt"), &[Language::Go][..], true, false)
-        );
+        assert_eq!(descriptors.len(), 4);
+        assert!(descriptors.iter().all(|descriptor| descriptor.3));
+        assert!(!descriptors.iter().any(|descriptor| descriptor
+            .1
+            .iter()
+            .any(|language| matches!(language, Language::Rust | Language::Go))));
+
+        for (language, source) in [
+            (Language::Rust, "fn main() {}"),
+            (Language::Go, "package main\nfunc main() {}"),
+        ] {
+            let mut input = request(source);
+            input.language = language;
+            input.raw_language_hint = Some(Arc::from(language.canonical_id()));
+            assert_eq!(
+                FormatterRegistry::standard().format(&input, &CancellationToken::default()),
+                Err(FormatError::UnsupportedLanguage(language))
+            );
+        }
     }
 
     #[test]

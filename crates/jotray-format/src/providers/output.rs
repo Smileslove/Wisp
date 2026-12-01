@@ -2,31 +2,14 @@
 
 //! Provider-independent output normalization and edit construction.
 //!
-//! This module is intentionally platform-neutral. Bundled formatters and the
-//! Unix command-line adapters must produce the same edit and cursor semantics.
+//! Bundled formatters use this boundary to produce the same edit, newline, and
+//! cursor semantics without exposing their implementation details.
 
 use crate::{
-    map_selection, FormatEdit, FormatError, FormatOutcome, FormatRequest, FormatScope, FormatterId,
-    LineEnding,
+    map_selection, FormatEdit, FormatError, FormatOutcome, FormatRequest, FormatterId, LineEnding,
 };
-use ropey::Rope;
 
 const DIAGNOSTIC_CHAR_LIMIT: usize = 512;
-
-pub(super) fn source_for_scope(
-    request: &FormatRequest,
-) -> Result<(std::ops::Range<usize>, String), FormatError> {
-    let source = Rope::from(request.text.as_ref());
-    let char_len = source.len_chars();
-    let range = match &request.scope {
-        FormatScope::WholeBlock => 0..char_len,
-        FormatScope::Selection(range) => range.clone(),
-    };
-    if range.start > range.end || range.end > char_len {
-        return Err(FormatError::InvalidRange);
-    }
-    Ok((range.clone(), source.slice(range).to_string()))
-}
 
 pub(super) fn outcome_from_output(
     formatter: FormatterId,
@@ -79,19 +62,6 @@ pub(super) fn sanitize_diagnostic(bytes: &[u8]) -> (String, bool) {
         text.push(character);
         retained += 1;
     }
-    if text.contains("jotray-format-") {
-        text = text
-            .split_whitespace()
-            .map(|word| {
-                if word.contains("jotray-format-") {
-                    "<临时目录>"
-                } else {
-                    word
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
-    }
     (text, truncated)
 }
 
@@ -114,16 +84,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn diagnostics_are_bounded_collapsed_and_hide_private_workdirs() {
-        let input = format!(
-            "bad\n\t/path/jotray-format-secret/config {}",
-            "界".repeat(DIAGNOSTIC_CHAR_LIMIT)
-        );
+    fn diagnostics_are_bounded_and_whitespace_is_collapsed() {
+        let input = format!("bad\n\tinput {}", "界".repeat(DIAGNOSTIC_CHAR_LIMIT));
         let (diagnostic, truncated) = sanitize_diagnostic(input.as_bytes());
         assert!(truncated);
         assert!(!diagnostic.contains('\n'));
-        assert!(!diagnostic.contains("jotray-format-secret"));
-        assert!(diagnostic.contains("<临时目录>"));
+        assert!(diagnostic.starts_with("bad input "));
         assert!(diagnostic.chars().count() <= DIAGNOSTIC_CHAR_LIMIT);
     }
 

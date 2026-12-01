@@ -1787,6 +1787,35 @@ mod tests {
     }
 
     #[test]
+    fn rust_and_go_never_fall_back_to_host_formatters() -> Result<()> {
+        for (language, source) in [
+            ("rust", "fn main(){println!(\"local\");}"),
+            ("go", "package main\nfunc main(){}"),
+        ] {
+            let directory = tempfile::tempdir()?;
+            let mut app = offscreen_app(directory.path())?;
+            app.session.model.set_language(language)?;
+            app.session.model.insert(source)?;
+            let undo_count = app.session.model.editor()?.undo_stack.undo_count();
+
+            app.start_format()?;
+            wait_for_format(&mut app)?;
+
+            assert_eq!(app.session.model.editor()?.get_content(), source);
+            assert_eq!(
+                app.session.model.editor()?.undo_stack.undo_count(),
+                undo_count
+            );
+            let expected = format!("暂不支持格式化 {language}");
+            assert!(app
+                .action_error
+                .as_deref()
+                .is_some_and(|error| error.contains(&expected)));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn painted_controls_route_options_and_selection_through_the_bridge() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let mut app = offscreen_app(directory.path())?;
