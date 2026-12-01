@@ -2,6 +2,7 @@
 
 use crate::operations::EditOperation;
 use crate::selection::Selection;
+use crate::transaction::{CharSelection, EditBatch, EditError, TextEdit};
 use crate::undo::UndoStack;
 use jotray_core::Block;
 use ropey::Rope;
@@ -47,31 +48,12 @@ impl Editor {
             return;
         }
 
-        let pos = self.selection.start;
-        let offset = self.pos_to_char_offset(pos);
-        if !self.selection.is_cursor() {
-            let (start, end) = self.selection.range();
-            let start_offset = self.pos_to_char_offset(start);
-            let end_offset = self.pos_to_char_offset(end);
-            let old_text = self.content.slice(start_offset..end_offset).to_string();
-            self.content.remove(start_offset..end_offset);
-            self.content.insert(start_offset, &text);
-            self.undo_stack.push(EditOperation::Replace {
-                selection: Selection::new(start, end),
-                old_text,
-                new_text: text.clone(),
-            });
-            self.selection =
-                Selection::cursor(self.char_offset_to_pos(start_offset + text.chars().count()));
-        } else {
-            self.content.insert(offset, &text);
-            self.undo_stack.push(EditOperation::Insert {
-                pos,
-                text: text.clone(),
-            });
-            self.selection =
-                Selection::cursor(self.char_offset_to_pos(offset + text.chars().count()));
-        }
+        let before = self.selection_offsets();
+        let range = before.range();
+        let removed = self.content.slice(range.clone()).to_string();
+        let after = CharSelection::cursor(range.start + text.chars().count());
+        let batch = EditBatch::new(vec![TextEdit::new(range, removed, text)], before, after);
+        self.commit_batch(batch);
     }
 
     /// Delete the selection or the character at the cursor.
@@ -145,6 +127,38 @@ impl Editor {
         }
     }
 
+    /// Return the current selection as direction-preserving character offsets.
+    pub fn selection_offsets(&self) -> CharSelection {
+        CharSelection::new(
+            self.pos_to_char_offset(self.selection.start),
+            self.pos_to_char_offset(self.selection.end),
+        )
+    }
+
+    /// Set the current selection from direction-preserving character offsets.
+    pub fn set_selection_offsets(&mut self, selection: CharSelection) -> Result<(), EditError> {
+        let len_chars = self.content.len_chars();
+        if !selection.is_within(len_chars) {
+            return Err(EditError::SelectionOutOfBounds {
+                selection,
+                len_chars,
+            });
+        }
+        self.set_selection_offsets_unchecked(selection);
+        Ok(())
+    }
+
+    /// Validate and atomically apply one character-offset edit batch.
+    ///
+    /// All ranges refer to the document before any edit is applied. Validation
+    /// checks the captured selection, every range, overlap, removed text, and
+    /// the post-edit selection before mutating content or history.
+    pub fn apply_batch(&mut self, batch: EditBatch) -> Result<(), EditError> {
+        self.validate_batch(&batch)?;
+        self.commit_batch(batch);
+        Ok(())
+    }
+
     /// Get the entire document as a string.
     pub fn get_content(&self) -> String {
         self.content.to_string()
@@ -162,8 +176,8 @@ impl Editor {
 
     /// Move the cursor to a valid document position and clear the selection.
     pub fn move_cursor_to(&mut self, pos: (usize, usize)) {
-        let offset = self.pos_to_char_offset(pos);
-        self.selection = Selection::cursor(self.char_offset_to_pos(offset));
+        let line = pos.0.min(self.content.len_lines() - 1);
+        self.selection = Selection::cursor((line, pos.1.min(self.visible_line_len(line))));
     }
 
     /// Move the cursor to the start of the document.
@@ -234,28 +248,37 @@ impl Editor {
     }
 
     fn delete_range(&mut self, start: (usize, usize), end: (usize, usize)) -> Option<String> {
-        let (start, end) = Selection::new(start, end).range();
+        let before = self.selection_offsets();
         let start_offset = self.pos_to_char_offset(start);
         let end_offset = self.pos_to_char_offset(end);
+        let (start_offset, end_offset) = if start_offset <= end_offset {
+            (start_offset, end_offset)
+        } else {
+            (end_offset, start_offset)
+        };
         if start_offset >= end_offset {
             self.selection = Selection::cursor(self.char_offset_to_pos(start_offset));
             return None;
         }
 
         let deleted_text = self.content.slice(start_offset..end_offset).to_string();
-        self.undo_stack.push(EditOperation::Delete {
-            selection: Selection::new(start, end),
-            deleted_text: deleted_text.clone(),
-        });
-        self.content.remove(start_offset..end_offset);
-        self.selection = Selection::cursor(self.char_offset_to_pos(start_offset));
+        let batch = EditBatch::new(
+            vec![TextEdit::new(
+                start_offset..end_offset,
+                deleted_text.clone(),
+                "",
+            )],
+            before,
+            CharSelection::cursor(start_offset),
+        );
+        self.commit_batch(batch);
         Some(deleted_text)
     }
 
     fn pos_to_char_offset(&self, (line, column): (usize, usize)) -> usize {
         let line = line.min(self.content.len_lines() - 1);
         let line_start = self.content.line_to_char(line);
-        let line_len = self.visible_line_len(line);
+        let line_len = self.addressable_line_len(line);
         (line_start + column.min(line_len)).min(self.content.len_chars())
     }
 
@@ -275,6 +298,114 @@ impl Editor {
             }
         }
         len
+    }
+
+    fn addressable_line_len(&self, line_index: usize) -> usize {
+        let line = self.content.line(line_index);
+        let mut len = line.len_chars();
+        if len > 0 && line.char(len - 1) == '\n' {
+            len -= 1;
+        }
+        len
+    }
+
+    fn validate_batch(&self, batch: &EditBatch) -> Result<(), EditError> {
+        let len_chars = self.content.len_chars();
+        if !batch.before.is_within(len_chars) {
+            return Err(EditError::BeforeSelectionOutOfBounds {
+                selection: batch.before,
+                len_chars,
+            });
+        }
+
+        let current = self.selection_offsets();
+        if batch.before != current {
+            return Err(EditError::BeforeSelectionMismatch {
+                current,
+                batch: batch.before,
+            });
+        }
+
+        for (edit_index, edit) in batch.edits.iter().enumerate() {
+            if edit.start > edit.end || edit.end > len_chars {
+                return Err(EditError::InvalidRange {
+                    edit_index,
+                    start: edit.start,
+                    end: edit.end,
+                    len_chars,
+                });
+            }
+        }
+
+        let order = batch.canonical_order();
+        let mut occupied: Option<(usize, usize, usize)> = None;
+        for &edit_index in &order {
+            let edit = &batch.edits[edit_index];
+            if let Some((previous_index, previous_start, previous_end)) = occupied {
+                if edit.start < previous_end {
+                    return Err(EditError::OverlappingEdits {
+                        first: previous_index,
+                        second: edit_index,
+                    });
+                }
+                debug_assert!(edit.start >= previous_start);
+            }
+            if edit.start != edit.end {
+                occupied = Some((edit_index, edit.start, edit.end));
+            }
+        }
+
+        for (edit_index, edit) in batch.edits.iter().enumerate() {
+            if !self
+                .content
+                .slice(edit.start..edit.end)
+                .chars()
+                .eq(edit.removed.chars())
+            {
+                return Err(EditError::RemovedTextMismatch { edit_index });
+            }
+        }
+
+        let mut result_len = len_chars;
+        for edit in &batch.edits {
+            result_len = result_len
+                .checked_sub(edit.end - edit.start)
+                .and_then(|len| len.checked_add(edit.inserted_chars()))
+                .ok_or(EditError::LengthOverflow)?;
+        }
+        if !batch.after.is_within(result_len) {
+            return Err(EditError::AfterSelectionOutOfBounds {
+                selection: batch.after,
+                len_chars: result_len,
+            });
+        }
+
+        Ok(())
+    }
+
+    fn commit_batch(&mut self, batch: EditBatch) {
+        self.apply_batch_unrecorded(&batch);
+        self.undo_stack.push(EditOperation::Batch(batch));
+    }
+
+    fn apply_batch_unrecorded(&mut self, batch: &EditBatch) {
+        for index in batch.canonical_order().into_iter().rev() {
+            let edit = &batch.edits[index];
+            if edit.start != edit.end {
+                self.content.remove(edit.start..edit.end);
+            }
+            if !edit.inserted.is_empty() {
+                self.content.insert(edit.start, &edit.inserted);
+            }
+        }
+        self.set_selection_offsets_unchecked(batch.after);
+    }
+
+    fn set_selection_offsets_unchecked(&mut self, selection: CharSelection) {
+        self.selection = Selection::new(
+            self.char_offset_to_pos(selection.anchor),
+            self.char_offset_to_pos(selection.head),
+        );
     }
 
     fn apply_operation(&mut self, operation: &EditOperation) {
@@ -310,6 +441,7 @@ impl Editor {
                 );
             }
             EditOperation::Indent { .. } | EditOperation::Dedent { .. } => {}
+            EditOperation::Batch(batch) => self.apply_batch_unrecorded(batch),
         }
     }
 }
@@ -405,5 +537,195 @@ mod tests {
         assert_eq!(editor.selection.start, (1, 0));
         editor.move_end();
         assert_eq!(editor.selection.start, (1, 5));
+    }
+
+    #[test]
+    fn multi_edit_batch_handles_unicode_and_crlf_as_one_undo_unit() {
+        let mut editor = Editor::new();
+        editor.insert("aé\r\n界z");
+        editor.undo_stack.clear();
+        let before = editor.selection_offsets();
+
+        editor
+            .apply_batch(EditBatch::new(
+                vec![
+                    TextEdit::new(4..5, "界", "世界"),
+                    TextEdit::new(1..2, "é", "E"),
+                    TextEdit::new(2..4, "\r\n", "\n"),
+                ],
+                before,
+                CharSelection::cursor(6),
+            ))
+            .expect("valid non-overlapping batch");
+
+        assert_eq!(editor.get_content(), "aE\n世界z");
+        assert_eq!(editor.undo_stack.undo_count(), 1);
+        assert!(editor.undo());
+        assert_eq!(editor.get_content(), "aé\r\n界z");
+        assert_eq!(editor.selection_offsets(), before);
+        assert!(!editor.undo());
+        assert!(editor.redo());
+        assert_eq!(editor.get_content(), "aE\n世界z");
+        assert_eq!(editor.selection_offsets(), CharSelection::cursor(6));
+        assert!(!editor.redo());
+    }
+
+    #[test]
+    fn undo_and_redo_restore_backward_selections_exactly() {
+        let mut editor = Editor::new();
+        editor.insert("abcdef");
+        editor.undo_stack.clear();
+        let before = CharSelection::new(5, 2);
+        let after = CharSelection::new(4, 1);
+        editor
+            .set_selection_offsets(before)
+            .expect("selection is in bounds");
+
+        editor
+            .apply_batch(EditBatch::new(
+                vec![TextEdit::new(2..5, "cde", "XY")],
+                before,
+                after,
+            ))
+            .expect("valid replacement batch");
+
+        assert_eq!(editor.get_content(), "abXYf");
+        assert_eq!(editor.selection_offsets(), after);
+        assert!(editor.undo());
+        assert_eq!(editor.get_content(), "abcdef");
+        assert_eq!(editor.selection_offsets(), before);
+        assert!(editor.redo());
+        assert_eq!(editor.get_content(), "abXYf");
+        assert_eq!(editor.selection_offsets(), after);
+    }
+
+    #[test]
+    fn selection_offset_round_trip_includes_crlf_boundaries() {
+        let mut editor = Editor::new();
+        editor.insert("ab\r\n界");
+        let selection = CharSelection::new(5, 3);
+
+        editor
+            .set_selection_offsets(selection)
+            .expect("character offsets are in bounds");
+
+        assert_eq!(editor.selection_offsets(), selection);
+        assert_eq!(editor.selection.start, (1, 1));
+        assert_eq!(editor.selection.end, (0, 3));
+    }
+
+    #[test]
+    fn invalid_and_stale_batches_leave_text_selection_and_history_untouched() {
+        let mut editor = Editor::new();
+        editor.insert("abcdef");
+        editor.undo_stack.clear();
+        editor
+            .set_selection_offsets(CharSelection::new(4, 1))
+            .expect("selection is in bounds");
+        let original_text = editor.get_content();
+        let original_selection = editor.selection_offsets();
+
+        let invalid_start = 5;
+        let invalid_end = 3;
+        let invalid = editor.apply_batch(EditBatch::new(
+            vec![
+                TextEdit::new(0..1, "a", "A"),
+                TextEdit::new(invalid_start..invalid_end, "", "x"),
+            ],
+            original_selection,
+            CharSelection::cursor(0),
+        ));
+        assert!(matches!(invalid, Err(EditError::InvalidRange { .. })));
+        assert_eq!(editor.get_content(), original_text);
+        assert_eq!(editor.selection_offsets(), original_selection);
+        assert_eq!(editor.undo_stack.undo_count(), 0);
+
+        let overlapping = editor.apply_batch(EditBatch::new(
+            vec![
+                TextEdit::new(0..3, "abc", "A"),
+                TextEdit::new(2..4, "cd", "B"),
+            ],
+            original_selection,
+            CharSelection::cursor(0),
+        ));
+        assert!(matches!(
+            overlapping,
+            Err(EditError::OverlappingEdits { .. })
+        ));
+        assert_eq!(editor.get_content(), original_text);
+        assert_eq!(editor.selection_offsets(), original_selection);
+        assert_eq!(editor.undo_stack.undo_count(), 0);
+
+        let stale = editor.apply_batch(EditBatch::new(
+            vec![TextEdit::new(1..2, "X", "B")],
+            original_selection,
+            CharSelection::cursor(2),
+        ));
+        assert!(matches!(
+            stale,
+            Err(EditError::RemovedTextMismatch { edit_index: 0 })
+        ));
+        assert_eq!(editor.get_content(), original_text);
+        assert_eq!(editor.selection_offsets(), original_selection);
+        assert_eq!(editor.undo_stack.undo_count(), 0);
+    }
+
+    #[test]
+    fn batch_rejects_a_stale_captured_selection_without_modification() {
+        let mut editor = Editor::new();
+        editor.insert("abc");
+        editor.undo_stack.clear();
+        let batch = EditBatch::new(
+            vec![TextEdit::new(1..2, "b", "B")],
+            CharSelection::cursor(3),
+            CharSelection::cursor(2),
+        );
+        editor
+            .set_selection_offsets(CharSelection::cursor(0))
+            .expect("selection is in bounds");
+
+        assert!(matches!(
+            editor.apply_batch(batch),
+            Err(EditError::BeforeSelectionMismatch { .. })
+        ));
+        assert_eq!(editor.get_content(), "abc");
+        assert_eq!(editor.selection_offsets(), CharSelection::cursor(0));
+        assert_eq!(editor.undo_stack.undo_count(), 0);
+    }
+
+    #[test]
+    fn insertions_at_one_offset_keep_input_order_through_undo_redo() {
+        let mut editor = Editor::new();
+        editor.insert("ab");
+        editor.undo_stack.clear();
+        let before = editor.selection_offsets();
+
+        editor
+            .apply_batch(EditBatch::new(
+                vec![TextEdit::new(1..1, "", "x"), TextEdit::new(1..1, "", "y")],
+                before,
+                CharSelection::cursor(3),
+            ))
+            .expect("same-point insertions have a stable order");
+
+        assert_eq!(editor.get_content(), "axyb");
+        assert!(editor.undo());
+        assert_eq!(editor.get_content(), "ab");
+        assert!(editor.redo());
+        assert_eq!(editor.get_content(), "axyb");
+    }
+
+    #[test]
+    fn editor_history_budget_keeps_only_the_latest_oversized_edit() {
+        let mut editor = Editor::new();
+        editor.undo_stack = UndoStack::with_byte_budget(1);
+        editor.insert("a");
+        editor.insert("b");
+
+        assert_eq!(editor.undo_stack.undo_count(), 1);
+        assert!(editor.undo_stack.undo_bytes() > editor.undo_stack.byte_budget());
+        assert!(editor.undo());
+        assert_eq!(editor.get_content(), "a");
+        assert!(!editor.undo());
     }
 }

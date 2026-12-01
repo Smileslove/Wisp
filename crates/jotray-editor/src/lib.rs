@@ -8,13 +8,16 @@
 //! - `operations.rs` - Edit operations (insert, delete, format)
 //! - `undo.rs` - Undo/redo stack management
 //! - `selection.rs` - Text selection and cursor management
+//! - `transaction.rs` - Atomic character-offset edit batches
 
 pub mod editor;
 pub mod operations;
 pub mod selection;
+pub mod transaction;
 pub mod undo;
 
 pub use editor::Editor;
 pub use operations::EditOperation;
 pub use selection::Selection;
-pub use undo::UndoStack;
+pub use transaction::{CharSelection, EditBatch, EditError, TextEdit};
+pub use undo::{UndoStack, DEFAULT_HISTORY_BYTE_BUDGET};

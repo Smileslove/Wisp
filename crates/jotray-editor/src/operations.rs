@@ -1,6 +1,7 @@
 //! Edit operations (insert, delete, format, etc.)
 
 use crate::selection::Selection;
+use crate::transaction::{rounded_heap_bytes, EditBatch};
 
 /// Represents a single edit operation
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,6 +35,9 @@ pub enum EditOperation {
         end_line: usize,
         spaces: usize,
     },
+
+    /// Atomic character-offset replacement batch.
+    Batch(EditBatch),
 }
 
 impl EditOperation {
@@ -88,6 +92,7 @@ impl EditOperation {
                 end_line,
                 spaces,
             },
+            EditOperation::Batch(batch) => EditOperation::Batch(batch.inverse()),
         }
     }
 
@@ -108,8 +113,22 @@ impl EditOperation {
                 end_line,
                 ..
             } => start_line > end_line,
+            EditOperation::Batch(batch) => batch.is_noop(),
             _ => false,
         }
+    }
+
+    pub(crate) fn history_bytes(&self) -> usize {
+        let heap = match self {
+            Self::Insert { text, .. } => rounded_heap_bytes(text),
+            Self::Delete { deleted_text, .. } => rounded_heap_bytes(deleted_text),
+            Self::Replace {
+                old_text, new_text, ..
+            } => rounded_heap_bytes(old_text) + rounded_heap_bytes(new_text),
+            Self::Batch(batch) => batch.heap_bytes(),
+            Self::Indent { .. } | Self::Dedent { .. } => 0,
+        };
+        std::mem::size_of::<Self>() + heap
     }
 }
 
