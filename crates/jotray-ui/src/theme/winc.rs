@@ -3,7 +3,9 @@
 // Adapted from Winc at commit d92e169e1ad59ee0512ce444d9adfd29a1ac541d:
 // crates/winc-app/src/theme/winc.rs and the palette derivation in theme.rs.
 // Modifications: reduced four Winc palettes to the default Night/Day pair and
-// materialized only the color roles used by Jotray.
+// materialized only the color roles used by Jotray. Heynote's continuous block
+// editor informs the hierarchy; Jotray uses quieter, theme-specific fills and
+// separators without card chrome or language headers.
 
 //! Default Winc Night and Winc Day color tokens.
 
@@ -15,15 +17,20 @@ const fn hex(rgb: u32) -> Color {
 }
 
 const fn night() -> Palette {
+    let frame = hex(0x15171C);
     let card = hex(0x1B1E24);
     let text = hex(0xD4D8DF);
     let accent_fill = hex(0x3D6FC4);
     let selection = hex(0x2C4468);
     Palette {
         dark: true,
-        frame_bg: hex(0x15171C),
+        frame_bg: frame,
         sidebar_bg: card,
         editor_bg: card,
+        block_alt_bg: hex(0x202832),
+        block_separator: frame,
+        gutter_tint: BLACK.alpha(0.08),
+        gutter_separator: WHITE.alpha(0.025),
         tab_fill: mix(accent_fill, card, 0.24),
         group_bg: mix(WHITE, card, 0.035),
         tab_divider: WHITE.alpha(0.08),
@@ -44,7 +51,7 @@ const fn night() -> Palette {
         separator: WHITE.alpha(0.06),
         gutter_text: hex(0x4E5562),
         gutter_text_current: hex(0xA9B0BC),
-        current_line: WHITE.alpha(0.03),
+        current_line: WHITE.alpha(0.045),
         selection,
         selection_inactive: mix(selection, mix(WHITE, card, 0.12), 0.3),
         caret: mix(WHITE, text, 0.4),
@@ -74,6 +81,10 @@ const fn day() -> Palette {
         frame_bg: hex(0xE9EBEF),
         sidebar_bg: card,
         editor_bg: card,
+        block_alt_bg: hex(0xF3F8F4),
+        block_separator: hex(0xDFE2E0),
+        gutter_tint: BLACK.alpha(0.038),
+        gutter_separator: BLACK.alpha(0.05),
         tab_fill: mix(accent_fill, card, 0.10),
         group_bg: mix(BLACK, card, 0.03),
         tab_divider: BLACK.alpha(0.10),
@@ -94,7 +105,7 @@ const fn day() -> Palette {
         separator: BLACK.alpha(0.07),
         gutter_text: hex(0xA4AAB5),
         gutter_text_current: hex(0x5A606B),
-        current_line: BLACK.alpha(0.025),
+        current_line: BLACK.alpha(0.04),
         selection,
         selection_inactive: mix(selection, mix(BLACK, card, 0.08), 0.3),
         caret: BLACK,

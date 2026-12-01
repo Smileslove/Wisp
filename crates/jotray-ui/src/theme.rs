@@ -2,7 +2,9 @@
 //
 // Adapted from Winc at commit d92e169e1ad59ee0512ce444d9adfd29a1ac541d:
 // crates/winc-app/src/theme.rs. Modifications: retained only the color roles
-// needed by Jotray's quick-note shell and renamed the modes Dark/Light.
+// needed by Jotray's quick-note shell and renamed the modes Dark/Light. The
+// continuous-block hierarchy is visually informed by Heynote; Jotray keeps it
+// flat and compact with explicit alternating, gutter, and separator roles.
 
 //! Winc Night/Day theme roles used by the Jotray shell.
 
@@ -12,7 +14,7 @@ use crate::backend::Color;
 
 pub(crate) use winc::{WINC_DAY, WINC_NIGHT};
 
-/// A compact subset of Winc's UI palette.
+/// A compact Winc-derived palette extended for Jotray's continuous editor.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Palette {
     /// Whether this palette is dark.
@@ -23,6 +25,14 @@ pub(crate) struct Palette {
     pub sidebar_bg: Color,
     /// Editor island background.
     pub editor_bg: Color,
+    /// Alternate fill for odd editor blocks.
+    pub block_alt_bg: Color,
+    /// Horizontal boundary between adjacent editor blocks.
+    pub block_separator: Color,
+    /// Line-number gutter overlay painted within each editor block.
+    pub gutter_tint: Color,
+    /// Vertical boundary between the line-number gutter and editor text.
+    pub gutter_separator: Color,
     /// Active document tab fill.
     pub tab_fill: Color,
     /// Neutral raised surface used by settings navigation and grouped rows.
@@ -57,7 +67,7 @@ pub(crate) struct Palette {
     pub scrim_strong: Color,
     /// Soft card shadow used by modal panels.
     pub shadow: Color,
-    /// Block and subtle UI separators.
+    /// Subtle separators outside the editor block hierarchy.
     pub separator: Color,
     /// Ordinary line numbers.
     pub gutter_text: Color,
@@ -78,17 +88,6 @@ pub(crate) struct Palette {
     /// Syntax colors in the order text, keyword, builtin/type, string, number,
     /// comment, function, decorator, property.
     pub syntax: [Color; 9],
-}
-
-impl Palette {
-    /// Alternate block fill derived without changing Winc's source palettes.
-    pub(crate) const fn block_alternate(&self) -> Color {
-        if self.dark {
-            mix(WHITE, self.editor_bg, 0.045)
-        } else {
-            mix(BLACK, self.editor_bg, 0.035)
-        }
-    }
 }
 
 /// User-selectable Winc theme family.
@@ -178,5 +177,35 @@ mod tests {
         assert_eq!(mode, ThemeMode::Light);
         assert_eq!(mode.background(), Color::hex(0xE9EBEF));
         assert_eq!(mode.label(), "浅色");
+    }
+
+    #[test]
+    fn day_editor_roles_keep_the_jotray_block_hierarchy_distinct() {
+        let palette = ThemeMode::Light.palette();
+
+        assert_eq!(palette.editor_bg, Color::hex(0xFBFBFC));
+        assert_eq!(palette.block_alt_bg, Color::hex(0xF3F8F4));
+        assert_eq!(palette.block_separator, Color::hex(0xDFE2E0));
+        assert_eq!(palette.gutter_tint, BLACK.alpha(0.038));
+        assert_eq!(palette.gutter_separator, BLACK.alpha(0.05));
+        assert_eq!(palette.current_line, BLACK.alpha(0.04));
+        assert_ne!(palette.block_alt_bg, palette.editor_bg);
+        assert_ne!(palette.block_separator, palette.separator);
+        assert_ne!(palette.gutter_tint, palette.gutter_separator);
+    }
+
+    #[test]
+    fn night_editor_roles_use_a_dark_boundary_not_the_white_ui_separator() {
+        let palette = ThemeMode::Dark.palette();
+
+        assert_eq!(palette.editor_bg, Color::hex(0x1B1E24));
+        assert_eq!(palette.block_alt_bg, Color::hex(0x202832));
+        assert_eq!(palette.block_separator, Color::hex(0x15171C));
+        assert_eq!(palette.gutter_tint, BLACK.alpha(0.08));
+        assert_eq!(palette.gutter_separator, WHITE.alpha(0.025));
+        assert_eq!(palette.current_line, WHITE.alpha(0.045));
+        assert_ne!(palette.block_alt_bg, palette.editor_bg);
+        assert_ne!(palette.block_separator, palette.separator);
+        assert_ne!(palette.gutter_tint, palette.gutter_separator);
     }
 }

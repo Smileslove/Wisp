@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Adapted from Winc's workspace panel painting at commit
-// d92e169e1ad59ee0512ce444d9adfd29a1ac541d for Jotray block editors.
+// d92e169e1ad59ee0512ce444d9adfd29a1ac541d for Jotray block editors. Heynote's
+// continuous editing surface informs the block hierarchy; Jotray keeps Winc's
+// compact geometry and uses flat fills, a quiet gutter, and no card headers.
 
 //! Editor line geometry, highlighting, and pointer-region construction.
 
@@ -107,6 +109,29 @@ fn decimal_digits(mut value: usize) -> usize {
         digits += 1;
     }
     digits
+}
+
+fn block_fill(palette: &Palette, block_index: usize) -> Color {
+    if block_index.is_multiple_of(2) {
+        palette.editor_bg
+    } else {
+        palette.block_alt_bg
+    }
+}
+
+fn block_gutter_rects(
+    block: Rect,
+    columns: EditorColumns,
+    show_line_numbers: bool,
+) -> Option<(Rect, Rect)> {
+    if !show_line_numbers {
+        return None;
+    }
+    let gutter_right = (columns.text_left - NUMBER_TEXT_GAP / 2.0).clamp(block.x, block.right());
+    Some((
+        Rect::new(block.x, block.y, (gutter_right - block.x).max(0.0), block.h),
+        Rect::new(gutter_right, block.y, 1.0, block.h),
+    ))
 }
 
 pub(super) fn line_positions(
@@ -361,23 +386,14 @@ pub(super) fn draw_blocks(
             let block_height = block_height(line_count, metrics);
             let block_rect = Rect::new(viewport.x, block_y, viewport.w, block_height);
             if block_rect.bottom() > viewport.y && block_rect.y < viewport.bottom() {
-                let block_background = if block_index % 2 == 0 {
-                    palette.editor_bg
-                } else {
-                    palette.block_alternate()
-                };
+                let block_background = block_fill(palette, block_index);
                 frame.rect_clipped(block_rect, block_background, 0.0, viewport);
-                frame.rect_clipped(
-                    Rect::new(
-                        block_rect.x,
-                        (block_rect.bottom() - 1.0).max(block_rect.y),
-                        block_rect.w,
-                        1.0,
-                    ),
-                    palette.separator,
-                    0.0,
-                    viewport,
-                );
+                if let Some((gutter, gutter_separator)) =
+                    block_gutter_rects(block_rect, columns, options.show_line_numbers)
+                {
+                    frame.rect_clipped(gutter, palette.gutter_tint, 0.0, viewport);
+                    frame.rect_clipped(gutter_separator, palette.gutter_separator, 0.0, viewport);
+                }
                 push_clipped_hit(
                     &mut output.hits,
                     block_rect,
@@ -405,6 +421,17 @@ pub(super) fn draw_blocks(
                     viewport,
                     &mut output.hits,
                     &mut output.caret_rect,
+                );
+                frame.rect_clipped(
+                    Rect::new(
+                        block_rect.x,
+                        (block_rect.bottom() - 1.0).max(block_rect.y),
+                        block_rect.w,
+                        1.0,
+                    ),
+                    palette.block_separator,
+                    0.0,
+                    viewport,
                 );
             }
             block_y += block_height;
@@ -912,5 +939,35 @@ pub(super) fn language_label(block: BlockView<'_>) -> Cow<'_, str> {
         Cow::Borrowed(block.language.trim())
     } else {
         Cow::Borrowed(detected.display_name())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn block_fill_follows_absolute_block_index_parity() {
+        let palette = ThemeMode::Light.palette();
+
+        assert_eq!(block_fill(palette, 0), palette.editor_bg);
+        assert_eq!(block_fill(palette, 1), palette.block_alt_bg);
+        assert_eq!(block_fill(palette, 2), palette.editor_bg);
+        assert_eq!(block_fill(palette, 101), palette.block_alt_bg);
+    }
+
+    #[test]
+    fn gutter_chrome_follows_line_number_visibility() {
+        let block = Rect::new(10.0, 20.0, 300.0, 80.0);
+        let columns = EditorColumns {
+            number_right: 40.0,
+            text_left: 51.0,
+        };
+
+        let (tint, separator) = block_gutter_rects(block, columns, true)
+            .expect("visible line numbers must paint gutter chrome");
+        assert_eq!(tint, Rect::new(10.0, 20.0, 35.5, 80.0));
+        assert_eq!(separator, Rect::new(45.5, 20.0, 1.0, 80.0));
+        assert_eq!(block_gutter_rects(block, columns, false), None);
     }
 }
