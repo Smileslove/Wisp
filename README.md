@@ -81,12 +81,23 @@ Tab 插入和显示宽度。状态栏最左侧的设置按钮打开 WinC 风格�
 面板支持 Tab / Shift+Tab 切换焦点、Enter / 空格操作控件、Esc 关闭；
 面板内的 ⌘F / Ctrl+F 聚焦设置搜索。快捷键目前用于查看，尚不支持自定义或全局呼出。
 
-编辑器使用 `Shift+Alt+F`（macOS 为 `⇧⌥F`）格式化内容：有选区时只处理完整选中的
-JSON，没有选区时处理当前块。当前只启用 WinC 的严格 JSON 格式化：Auto 识别为 JSON
-或手动选择 JSON 时均可使用，缩进和换行遵循当前设置；无效选区不会退回整块格式化。
+编辑器使用 `Shift+Alt+F`（macOS 为 `⇧⌥F`）格式化内容：没有选区时处理当前块；
+有选区时只处理格式化器明确支持的完整片段，无效选区不会退回整块格式化。当前 provider 为：
+
+| 语言 | 实现 | 当前块 | 选区 | 说明 |
+|---|---|---:|---:|---|
+| JSON | WinC 严格 JSON（内置） | 是 | 是 | 遵循缩进和换行设置 |
+| Rust | 本机 `rustfmt` | 是 | 否 | 遵循缩进和换行设置，固定使用 Rust 2021 |
+| Go | 本机 `gofmt` | 是 | 是 | 使用 gofmt 的标准 Tab 排版，保留 Jotray 换行风格 |
+
+Auto 识别和手动选择都经过同一 provider 注册表；用户手动选择的语言始终优先。
+`rustfmt` / `gofmt` 仅在支持安全进程组监管的 Unix 平台注册，必须已经安装并位于绝对
+`PATH` 目录中；Jotray 不下载工具、不调用 Shell。Windows 当前只启用内置 JSON provider。
+外部工具在隔离的临时目录和清理后的环境中运行，固定超时 3 秒，并限制输出和诊断大小。
+
 格式化在单独线程执行并作为一次编辑事务写入，因此可一次撤销；若正文、语言或格式设置已改变，
 旧结果会被丢弃，不会覆盖更新的输入。交互格式化输入限制为 4 MiB，provider 结果限制为
-16 MiB，并统一校验编辑范围和原文；其他语言通过独立 provider 后续接入。
+16 MiB，并统一校验编辑范围和原文。
 
 输入后自动在单个后台线程保存，只写改动的块正文；未修改的块文件保持不变。
 保存期间继续编辑不会被旧保存结果标记为已保存。退出会等待最新内容保存，
@@ -101,7 +112,7 @@ crates/jotray-ui/       WinC 风格布局、主题、控件绘制与命中
 crates/jotray-core/     笔记、块、工作区和本地存储
 crates/jotray-editor/   Ropey 文本编辑与撤销/重做
 crates/jotray-syntax/   WinC 语法规则的宿主适配、语言身份与有界 Auto 检测
-crates/jotray-format/   格式化 provider 契约与 WinC JSON 窄适配
+crates/jotray-format/   格式化 provider 契约、WinC JSON 适配与安全外部工具代理
 vendor/winc/            原样引入的 winc-core、winc-syntax、winc-render、winc-emoji
 ```
 

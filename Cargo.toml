@@ -40,6 +40,7 @@ winc-core = { path = "vendor/winc/crates/winc-core" }
 tracing = "0.1"
 tracing-subscriber = "0.3"
 dirs = "5.0"
+libc = "0.2"
 
 # Testing
 tempfile = "3.8"

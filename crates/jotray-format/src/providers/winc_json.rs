@@ -234,7 +234,7 @@ mod tests {
 
     #[test]
     fn registry_rejects_non_json_and_cancelled_requests() {
-        let registry = crate::FormatterRegistry::default();
+        let registry = crate::FormatterRegistry::built_in();
         let mut input = request("fn main() {}");
         input.language = Language::Rust;
         assert_eq!(

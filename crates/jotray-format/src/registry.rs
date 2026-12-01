@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use crate::providers::WincJsonFormatter;
+#[cfg(unix)]
+use crate::providers::{GofmtFormatter, RustfmtFormatter};
 use crate::{
     CancellationToken, CharSelection, FormatEdit, FormatError, FormatOutcome, FormatRequest,
     FormatScope, FormatterId, FormatterProvider, MAX_FORMAT_INPUT_BYTES, MAX_FORMAT_OUTPUT_BYTES,
@@ -49,6 +51,26 @@ impl FormatterRegistry {
     pub fn built_in() -> Self {
         Self {
             providers: vec![Box::new(WincJsonFormatter)],
+        }
+    }
+
+    /// Registry used by the application.
+    ///
+    /// Optional command-line formatters are registered only on platforms where
+    /// Jotray can safely supervise and terminate the complete process group.
+    pub fn standard() -> Self {
+        #[cfg(unix)]
+        {
+            let mut registry = Self::built_in();
+            registry.providers.extend([
+                Box::new(RustfmtFormatter::system()) as Box<dyn FormatterProvider>,
+                Box::new(GofmtFormatter::system()) as Box<dyn FormatterProvider>,
+            ]);
+            registry
+        }
+        #[cfg(not(unix))]
+        {
+            Self::built_in()
         }
     }
 
@@ -260,7 +282,7 @@ fn validate_non_overlapping(edits: &[FormatEdit]) -> Result<(), FormatError> {
 
 impl Default for FormatterRegistry {
     fn default() -> Self {
-        Self::built_in()
+        Self::standard()
     }
 }
 
@@ -367,6 +389,44 @@ mod tests {
         assert_eq!(
             registry.format(request, &CancellationToken::default()),
             Err(FormatError::Invariant(message))
+        );
+    }
+
+    #[test]
+    fn built_in_registry_remains_deterministic_and_tool_free() {
+        let descriptors = FormatterRegistry::built_in()
+            .descriptors()
+            .map(|descriptor| (descriptor.id, descriptor.built_in))
+            .collect::<Vec<_>>();
+        assert_eq!(descriptors, vec![(FormatterId("winc-json"), true)]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn standard_registry_advertises_optional_unix_formatters_without_running_them() {
+        let descriptors = FormatterRegistry::standard()
+            .descriptors()
+            .map(|descriptor| {
+                (
+                    descriptor.id,
+                    descriptor.languages,
+                    descriptor.selection,
+                    descriptor.built_in,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(descriptors.len(), 3);
+        assert_eq!(
+            descriptors[0],
+            (FormatterId("winc-json"), &[Language::Json][..], true, true)
+        );
+        assert_eq!(
+            descriptors[1],
+            (FormatterId("rustfmt"), &[Language::Rust][..], false, false)
+        );
+        assert_eq!(
+            descriptors[2],
+            (FormatterId("gofmt"), &[Language::Go][..], true, false)
         );
     }
 

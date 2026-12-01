@@ -1732,8 +1732,8 @@ mod tests {
     fn unsupported_manual_language_reports_a_recoverable_action_error() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let mut app = offscreen_app(directory.path())?;
-        app.session.model.set_language("rust")?;
-        app.session.model.insert("fn main(){}")?;
+        app.session.model.set_language("java")?;
+        app.session.model.insert("class Main {}")?;
 
         app.start_format()?;
         wait_for_format(&mut app)?;
@@ -1741,8 +1741,8 @@ mod tests {
         assert!(app
             .action_error
             .as_deref()
-            .is_some_and(|error| error.contains("暂不支持格式化 rust")));
-        assert_eq!(app.session.model.editor()?.get_content(), "fn main(){}");
+            .is_some_and(|error| error.contains("暂不支持格式化 java")));
+        assert_eq!(app.session.model.editor()?.get_content(), "class Main {}");
         Ok(())
     }
 
