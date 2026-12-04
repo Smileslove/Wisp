@@ -356,6 +356,42 @@ pub fn tools(frame: &mut Painter<'_, '_>, (cx, cy): (f32, f32), color: Color, cl
     );
 }
 
+/// Draw a thumbtack/pin icon for toggling window always-on-top.
+/// Upright when pinned; tilted 35 degrees when unpinned.
+pub fn pin(
+    frame: &mut Painter<'_, '_>,
+    (cx, cy): (f32, f32),
+    pinned: bool,
+    color: Color,
+    clip: Rect,
+) {
+    let angle = if pinned { 0.0_f32 } else { 0.62_f32 };
+    let (sin, cos) = angle.sin_cos();
+    let turn = |(x, y): (f32, f32)| (cx + x * cos - y * sin, cy + x * sin + y * cos);
+    let top_l = turn((-2.8, -5.0));
+    let top_r = turn((2.8, -5.0));
+    let neck_l = turn((-2.0, -1.2));
+    let neck_r = turn((2.0, -1.2));
+    let head_l = turn((-4.2, 1.2));
+    let head_r = turn((4.2, 1.2));
+    let stem_top = turn((0.0, 1.2));
+    let stem_tip = turn((0.0, 5.6));
+    frame.stroke(
+        &[
+            Stroke::Line(top_l.0, top_l.1, top_r.0, top_r.1),
+            Stroke::Line(top_l.0, top_l.1, neck_l.0, neck_l.1),
+            Stroke::Line(top_r.0, top_r.1, neck_r.0, neck_r.1),
+            Stroke::Line(neck_l.0, neck_l.1, head_l.0, head_l.1),
+            Stroke::Line(neck_r.0, neck_r.1, head_r.0, head_r.1),
+            Stroke::Line(head_l.0, head_l.1, head_r.0, head_r.1),
+            Stroke::Line(stem_top.0, stem_top.1, stem_tip.0, stem_tip.1),
+        ],
+        STROKE,
+        color,
+        clip,
+    );
+}
+
 fn gear_shape((cx, cy): (f32, f32), (root, tip, hub): (f32, f32, f32)) -> [Stroke; 33] {
     let step = PI / 4.0;
     let (base, top) = (step * 0.3, step * 0.17);

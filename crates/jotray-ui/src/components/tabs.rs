@@ -129,13 +129,38 @@ pub(super) fn draw_top_bar(
         draw_view_switch(frame, layout, state, palette, output);
     }
 
+    let pinned = model.window_options().always_on_top;
+    let button_y = layout.top_bar.y + (layout.top_bar.h - metrics.button_size) / 2.0;
+    let pin_rect = Rect::new(
+        (layout.tabs.right() - metrics.button_size).max(layout.tabs.x),
+        button_y,
+        metrics.button_size.min(layout.tabs.w),
+        metrics.button_size,
+    );
+    draw_pin_button(
+        frame,
+        pin_rect,
+        pinned,
+        state,
+        palette,
+        layout.top_bar,
+        output,
+    );
+
     if state.sidebar_view == SidebarView::Tools {
-        draw_tools_top_bar(frame, layout, state, palette, output);
+        draw_tools_top_bar(
+            frame,
+            layout,
+            pin_rect.x - metrics.tab_gap,
+            state,
+            palette,
+            output,
+        );
         return;
     }
 
-    let button_y = layout.top_bar.y + (layout.top_bar.h - metrics.button_size) / 2.0;
-    let available = layout.tabs.w;
+    let tabs_right = (pin_rect.x - metrics.tab_gap).max(layout.tabs.x);
+    let available = (tabs_right - layout.tabs.x).max(0.0);
     let plus_room = metrics.button_size + metrics.tab_gap;
     let tabs_room = (available - plus_room).max(0.0);
     let tab_width_limit = tabs_room.max(metrics.scale(TAB_WIDTH_MAX));
@@ -169,7 +194,7 @@ pub(super) fn draw_top_bar(
             continue;
         };
         let tab_width = natural_widths[tab_index]
-            .min((layout.tabs.right() - metrics.button_size - metrics.tab_gap - x).max(0.0));
+            .min((tabs_right - metrics.button_size - metrics.tab_gap - x).max(0.0));
         if tab_width <= 0.0 {
             break;
         }
@@ -306,10 +331,9 @@ pub(super) fn draw_top_bar(
     }
 
     let plus = Rect::new(
-        x.min(layout.tabs.right() - metrics.button_size)
-            .max(layout.tabs.x),
+        x.min(tabs_right - metrics.button_size).max(layout.tabs.x),
         button_y,
-        metrics.button_size.min(layout.tabs.w),
+        metrics.button_size.min(available),
         metrics.button_size,
     );
     draw_hover(frame, plus, state, palette, RADIUS_ROW);
@@ -323,15 +347,50 @@ pub(super) fn draw_top_bar(
     output.hits.push((plus, HitTarget::NewDocument));
 }
 
+fn draw_pin_button(
+    frame: &mut Painter<'_, '_>,
+    rect: Rect,
+    pinned: bool,
+    state: &ShellState,
+    palette: &Palette,
+    clip: Rect,
+    output: &mut DrawOutput,
+) {
+    if rect.w <= 0.0 || rect.h <= 0.0 {
+        return;
+    }
+    let is_hovered = hovered(state, rect);
+    if pinned {
+        frame.rect_clipped(rect, palette.selected, RADIUS_ROW, clip);
+    } else if is_hovered {
+        frame.rect_clipped(rect, palette.hover, RADIUS_ROW, clip);
+    }
+    let color = if pinned {
+        palette.accent
+    } else if is_hovered {
+        palette.text
+    } else {
+        palette.text_dim
+    };
+    icons::pin(frame, center(rect), pinned, color, clip);
+    output.hits.push((rect, HitTarget::SetAlwaysOnTop(!pinned)));
+}
+
 fn draw_tools_top_bar(
     frame: &mut Painter<'_, '_>,
     layout: &Layout,
+    right_limit: f32,
     state: &ShellState,
     palette: &Palette,
     output: &mut DrawOutput,
 ) {
     let metrics = layout.metrics;
-    let bar = layout.tabs;
+    let bar = Rect::new(
+        layout.tabs.x,
+        layout.tabs.y,
+        (right_limit - layout.tabs.x).max(0.0),
+        layout.tabs.h,
+    );
     let title = format!("工具箱  /  {}", state.active_tool.title());
     let title_base = centered_baseline(frame, FontKind::Ui, metrics.ui_font_size, bar);
     frame.text(

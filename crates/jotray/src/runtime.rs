@@ -43,6 +43,7 @@ use winit::keyboard::{Key, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::{CursorIcon, WindowId};
 
 const CARET_BLINK: Duration = Duration::from_millis(530);
+const BLUR_HIDE_GRACE: Duration = Duration::from_millis(250);
 const MULTI_CLICK_INTERVAL: Duration = Duration::from_millis(400);
 const MULTI_CLICK_SLOP: f32 = 5.0;
 const DRAG_SCROLL_FRAME: Duration = Duration::from_millis(16);
@@ -198,6 +199,7 @@ struct JotrayApp {
     last_click: Option<(Instant, (f32, f32), u8)>,
     last_cursor_kind: CursorKind,
     window_focused: bool,
+    last_shown_at: Option<Instant>,
     occluded: bool,
     last_save_attempt: Instant,
     language_detection_due: Option<Instant>,
@@ -258,6 +260,7 @@ impl JotrayApp {
             last_click: None,
             last_cursor_kind: CursorKind::Default,
             window_focused: true,
+            last_shown_at: None,
             occluded: false,
             last_save_attempt: now,
             language_detection_due,
@@ -323,6 +326,7 @@ impl JotrayApp {
 
     fn show_window(&mut self) {
         self.window_visible = true;
+        self.last_shown_at = Some(Instant::now());
         if let Some(window) = &self.window {
             window.present_popup(
                 self.session.config.always_on_top,
@@ -341,6 +345,14 @@ impl JotrayApp {
     }
 
     fn hide_window(&mut self) {
+        self.hide_window_inner(true);
+    }
+
+    fn hide_window_on_blur(&mut self) {
+        self.hide_window_inner(false);
+    }
+
+    fn hide_window_inner(&mut self, deactivate_app: bool) {
         self.cancel_ime_composition();
         self.sidebar_dragging = false;
         self.editor_drag = None;
@@ -349,7 +361,11 @@ impl JotrayApp {
             tracing::error!(%error, "Background save failed while hiding Jotray");
         }
         if let Some(window) = &self.window {
-            window.hide_to_background();
+            if deactivate_app {
+                window.hide_to_background();
+            } else {
+                window.hide_without_deactivating();
+            }
         }
         self.window_visible = false;
         self.window_focused = false;
@@ -357,6 +373,39 @@ impl JotrayApp {
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.set_foreground(false);
         }
+    }
+
+    fn handle_window_focus_change(&mut self, focused: bool) {
+        self.window_focused = focused;
+        if !focused {
+            self.editor_drag = None;
+            self.drag_scrolled_at = None;
+            self.sidebar_dragging = false;
+            let within_show_grace = self
+                .last_shown_at
+                .is_some_and(|shown_at| shown_at.elapsed() < BLUR_HIDE_GRACE);
+            if !self.session.config.always_on_top
+                && self.window_visible
+                && !self.closing
+                && !within_show_grace
+            {
+                self.hide_window_on_blur();
+                return;
+            }
+        }
+        self.shell.editor_focused = focused
+            && !self.shell.settings_is_open()
+            && !self.shell.language_menu_is_open()
+            && !self.shell.search_focused
+            && !self.shell.is_renaming_document()
+            && self.session.model.has_open_documents();
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.set_foreground(focused && !self.occluded);
+        }
+        if focused {
+            self.reset_caret();
+        }
+        self.request_redraw();
     }
 
     fn toggle_window(&mut self) {
@@ -2305,6 +2354,15 @@ impl JotrayApp {
             PaletteCommandId::AppToggleSidebar => {
                 self.toggle_sidebar();
             }
+            PaletteCommandId::AppToggleAlwaysOnTop => {
+                let next = !self.session.config.always_on_top;
+                self.apply_ui_action(UiAction::SetAlwaysOnTop(next))?;
+                self.format_status = Some(if next {
+                    "已钉住窗口（始终置顶）".to_owned()
+                } else {
+                    "已取消置顶（点击其他软件自动隐藏）".to_owned()
+                });
+            }
             PaletteCommandId::AppToggleWordWrap => {
                 let next = !self.session.config.word_wrap;
                 self.apply_ui_action(UiAction::SetWordWrap(next))?;
@@ -3231,25 +3289,7 @@ impl ApplicationHandler<AppEvent> for JotrayApp {
                 Ok(())
             }
             WindowEvent::Focused(focused) => {
-                self.window_focused = focused;
-                if !focused {
-                    self.editor_drag = None;
-                    self.drag_scrolled_at = None;
-                    self.sidebar_dragging = false;
-                }
-                self.shell.editor_focused = focused
-                    && !self.shell.settings_is_open()
-                    && !self.shell.language_menu_is_open()
-                    && !self.shell.search_focused
-                    && !self.shell.is_renaming_document()
-                    && self.session.model.has_open_documents();
-                if let Some(renderer) = self.renderer.as_mut() {
-                    renderer.set_foreground(focused && !self.occluded);
-                }
-                if focused {
-                    self.reset_caret();
-                }
-                self.request_redraw();
+                self.handle_window_focus_change(focused);
                 Ok(())
             }
             WindowEvent::Occluded(occluded) => {
@@ -4828,6 +4868,34 @@ mod tests {
         );
         assert_eq!(app2.session.model.active_cursor_position(), (1, 6));
         assert!(app2.shell.is_block_collapsed(&collapsed_id));
+        Ok(())
+    }
+
+    #[test]
+    fn unpinned_window_hides_on_blur_and_pinned_window_stays_visible() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let session = PersistentSession::load(Some(directory.path()))?;
+        let mut app = JotrayApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+
+        // Default is unpinned: losing focus hides the popup automatically.
+        assert!(!app.session.config.always_on_top);
+        assert!(app.window_visible);
+        app.handle_window_focus_change(false);
+        assert!(!app.window_visible);
+        assert!(!app.window_focused);
+
+        // Showing the window sets a short grace period so immediate spurious blur does not hide it.
+        app.show_window();
+        assert!(app.window_visible);
+        app.handle_window_focus_change(false);
+        assert!(app.window_visible);
+
+        // Once pinned, losing focus keeps the window visible even after the grace period.
+        app.apply_ui_action(UiAction::SetAlwaysOnTop(true))?;
+        app.last_shown_at = None;
+        app.handle_window_focus_change(false);
+        assert!(app.window_visible);
+        assert!(!app.window_focused);
         Ok(())
     }
 }

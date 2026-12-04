@@ -221,7 +221,7 @@ pub struct WindowOptions {
 impl Default for WindowOptions {
     fn default() -> Self {
         Self {
-            always_on_top: true,
+            always_on_top: false,
             follow_cursor_screen: true,
             launch_at_login: false,
         }

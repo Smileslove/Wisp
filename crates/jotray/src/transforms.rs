@@ -45,6 +45,7 @@ pub(crate) enum PaletteCommandId {
     AppNewBlock,
     AppToggleTheme,
     AppToggleSidebar,
+    AppToggleAlwaysOnTop,
     AppToggleWordWrap,
     AppOpenSettings,
 }
@@ -86,6 +87,7 @@ impl PaletteCommandId {
             Self::AppNewBlock => "app.new_block",
             Self::AppToggleTheme => "app.toggle_theme",
             Self::AppToggleSidebar => "app.toggle_sidebar",
+            Self::AppToggleAlwaysOnTop => "app.toggle_always_on_top",
             Self::AppToggleWordWrap => "app.toggle_word_wrap",
             Self::AppOpenSettings => "app.open_settings",
         }
@@ -367,6 +369,14 @@ const COMMANDS: &[PaletteCommandSpec] = &[
         keywords: "sidebar panel toggle 侧栏 边栏",
         mac_shortcut: "⌘B",
         other_shortcut: "Ctrl+B",
+    },
+    PaletteCommandSpec {
+        id: PaletteCommandId::AppToggleAlwaysOnTop,
+        category: "界面",
+        label: "切换始终置顶（钉住 / 失焦自动隐藏）",
+        keywords: "pin always on top float blur hide 置顶 钉住 失焦 自动隐藏",
+        mac_shortcut: "",
+        other_shortcut: "",
     },
     PaletteCommandSpec {
         id: PaletteCommandId::AppToggleWordWrap,

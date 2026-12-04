@@ -798,7 +798,7 @@ fn draw_setting_row(
     let (title, description) = match setting {
         SettingKind::Theme => ("主题", "选择浅色或深色外观"),
         SettingKind::Sidebar => ("显示侧栏", "显示笔记与搜索区域"),
-        SettingKind::AlwaysOnTop => ("始终置顶", "悬浮于其他应用与全屏窗口之上"),
+        SettingKind::AlwaysOnTop => ("始终置顶", "钉住窗口悬浮上方；关闭时点击其他软件自动隐藏"),
         SettingKind::FollowCursorScreen => ("跟随鼠标屏幕", "呼出时自动移至鼠标所在显示器"),
         SettingKind::LaunchAtLogin => ("开机自动启动", "登录系统后自动在菜单栏后台启动"),
         SettingKind::UiFont => ("界面字体", "使用已安装的系统字体"),

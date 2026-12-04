@@ -282,6 +282,12 @@ impl Window {
         macos::hide_application();
     }
 
+    /// Hide the window after focus moved to another application without disturbing
+    /// the newly focused app's activation state.
+    pub fn hide_without_deactivating(&self) {
+        self.inner.set_visible(false);
+    }
+
     /// Request focus and bring the window to the front when permitted.
     pub fn request_focus(&self) {
         self.inner.focus_window();
@@ -306,8 +312,8 @@ mod macos {
     use objc2::rc::Retained;
     use objc2::MainThreadMarker;
     use objc2_app_kit::{
-        NSApplication, NSApplicationActivationPolicy, NSEvent, NSFloatingWindowLevel,
-        NSNormalWindowLevel, NSScreen, NSView, NSWindow, NSWindowCollectionBehavior,
+        NSApplication, NSApplicationActivationPolicy, NSEvent, NSFloatingWindowLevel, NSScreen,
+        NSView, NSWindow, NSWindowCollectionBehavior,
     };
     use objc2_foundation::{NSPoint, NSRect, NSSize};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -352,19 +358,17 @@ mod macos {
         let Some(ns_window) = ns_window_for(window) else {
             return;
         };
-        if always_on_top {
-            ns_window.setLevel(NSFloatingWindowLevel);
-            ns_window.setCollectionBehavior(
-                NSWindowCollectionBehavior::CanJoinAllSpaces
-                    | NSWindowCollectionBehavior::FullScreenAuxiliary
-                    | NSWindowCollectionBehavior::IgnoresCycle,
-            );
-            ns_window.setHidesOnDeactivate(false);
-        } else {
-            ns_window.setLevel(NSNormalWindowLevel);
-            ns_window.setCollectionBehavior(NSWindowCollectionBehavior::MoveToActiveSpace);
-            ns_window.setHidesOnDeactivate(false);
-        }
+        // Keep floating level and fullscreen-auxiliary behavior so hotkey popups can
+        // appear over fullscreen spaces without switching Spaces; when unpinned,
+        // `WindowEvent::Focused(false)` hides the window immediately on blur.
+        let _ = always_on_top;
+        ns_window.setLevel(NSFloatingWindowLevel);
+        ns_window.setCollectionBehavior(
+            NSWindowCollectionBehavior::CanJoinAllSpaces
+                | NSWindowCollectionBehavior::FullScreenAuxiliary
+                | NSWindowCollectionBehavior::IgnoresCycle,
+        );
+        ns_window.setHidesOnDeactivate(false);
     }
 
     pub(super) fn move_to_cursor_screen(window: &WinitWindow) {
