@@ -274,11 +274,10 @@ impl JotrayApp {
     fn show_window(&mut self) {
         self.window_visible = true;
         if let Some(window) = &self.window {
-            if window.is_minimized() {
-                window.set_minimized(false);
-            }
-            window.set_visible(true);
-            window.request_focus();
+            window.present_popup(
+                self.session.config.always_on_top,
+                self.session.config.follow_cursor_screen,
+            );
         }
         self.window_focused = true;
         self.occluded = false;
@@ -300,7 +299,7 @@ impl JotrayApp {
             tracing::error!(%error, "Background save failed while hiding Jotray");
         }
         if let Some(window) = &self.window {
-            window.set_visible(false);
+            window.hide_to_background();
         }
         self.window_visible = false;
         self.window_focused = false;
@@ -345,6 +344,14 @@ impl JotrayApp {
                 self.show_window();
                 if let Err(error) = self.apply_ui_action(UiAction::NewDocument) {
                     tracing::error!(%error, "Tray new-note action failed");
+                    self.action_error = Some(concise_error(&error));
+                }
+                self.request_redraw();
+            }
+            TrayAction::ToggleAlwaysOnTop => {
+                let next = !self.session.config.always_on_top;
+                if let Err(error) = self.apply_ui_action(UiAction::SetAlwaysOnTop(next)) {
+                    tracing::error!(%error, "Tray always-on-top toggle failed");
                     self.action_error = Some(concise_error(&error));
                 }
                 self.request_redraw();
@@ -799,6 +806,18 @@ impl JotrayApp {
                     self.shell.scroll_x = 0.0;
                 }
                 self.shell.request_reveal_caret();
+            }
+            UiAction::SetAlwaysOnTop(enabled) => {
+                self.session.set_always_on_top(enabled);
+                if let Some(window) = &self.window {
+                    window.set_always_on_top(enabled);
+                }
+                if let Some(tray) = &self.tray {
+                    tray.set_always_on_top_checked(enabled);
+                }
+            }
+            UiAction::SetFollowCursorScreen(enabled) => {
+                self.session.set_follow_cursor_screen(enabled);
             }
             UiAction::CloseDocument(index) => {
                 self.cancel_ime_composition();
@@ -2124,6 +2143,7 @@ impl ApplicationHandler<AppEvent> for JotrayApp {
         if self.window.is_some() {
             return;
         }
+        jotray_ui::configure_accessory_app();
         let saved_position = if self.session.config.remember_window_position {
             self.session
                 .config
@@ -2148,6 +2168,7 @@ impl ApplicationHandler<AppEvent> for JotrayApp {
             }
         };
         window.inner().set_ime_allowed(true);
+        window.set_always_on_top(self.session.config.always_on_top);
         let mut renderer = match UiRenderer::new(&window, self.shell.theme) {
             Ok(renderer) => renderer,
             Err(error) => {
@@ -2190,9 +2211,13 @@ impl ApplicationHandler<AppEvent> for JotrayApp {
         }
 
         if let Some(proxy) = self.event_proxy.clone() {
-            match TrayController::new(&self.hotkey_display, move |action| {
-                let _ = proxy.send_event(AppEvent::Tray(action));
-            }) {
+            match TrayController::new(
+                &self.hotkey_display,
+                self.session.config.always_on_top,
+                move |action| {
+                    let _ = proxy.send_event(AppEvent::Tray(action));
+                },
+            ) {
                 Ok(tray) => {
                     self.tray = Some(tray);
                 }

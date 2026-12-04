@@ -15,6 +15,108 @@ use winit::window::{Window as WinitWindow, WindowAttributes, WindowLevel};
 const MIN_VISIBLE_OVERLAP_X: i64 = 120;
 const MIN_VISIBLE_OVERLAP_Y: i64 = 80;
 
+/// Platform-neutral floating-point rectangle used to project a window between screens.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScreenRect {
+    /// Horizontal origin.
+    pub x: f64,
+    /// Vertical origin.
+    pub y: f64,
+    /// Rectangle width.
+    pub width: f64,
+    /// Rectangle height.
+    pub height: f64,
+}
+
+impl ScreenRect {
+    /// Construct a screen-space rectangle.
+    pub const fn new(x: f64, y: f64, width: f64, height: f64) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    fn contains_point(self, px: f64, py: f64) -> bool {
+        px >= self.x && px < self.x + self.width && py >= self.y && py < self.y + self.height
+    }
+}
+
+/// Project `window` onto `target` screen while preserving its relative position
+/// within `source` screen when moving across displays.
+///
+/// - Same screen: keeps the window's existing position and clamps it inside `target`.
+/// - Different screen: preserves normalized `(rx, ry)` offsets within the movable
+///   span of `source` and clamps size to fit `target`.
+/// - Unknown source: centers inside `target`.
+pub fn project_window_to_screen(
+    window: ScreenRect,
+    source: Option<ScreenRect>,
+    target: ScreenRect,
+) -> ScreenRect {
+    let next_w = window.width.min(target.width).max(1.0);
+    let next_h = window.height.min(target.height).max(1.0);
+    let target_span_x = (target.width - next_w).max(0.0);
+    let target_span_y = (target.height - next_h).max(0.0);
+
+    let same_screen = source.is_some_and(|src| {
+        (src.x - target.x).abs() < 0.5
+            && (src.y - target.y).abs() < 0.5
+            && (src.width - target.width).abs() < 0.5
+            && (src.height - target.height).abs() < 0.5
+    });
+
+    if same_screen {
+        let next_x = window.x.clamp(target.x, target.x + target_span_x);
+        let next_y = window.y.clamp(target.y, target.y + target_span_y);
+        return ScreenRect::new(
+            next_x.round(),
+            next_y.round(),
+            next_w.round(),
+            next_h.round(),
+        );
+    }
+
+    let (rx, ry) = match source {
+        Some(src) => {
+            let src_span_x = src.width - window.width;
+            let src_span_y = src.height - window.height;
+            let rx = if src_span_x > 1.0 {
+                ((window.x - src.x) / src_span_x).clamp(0.0, 1.0)
+            } else {
+                0.5
+            };
+            let ry = if src_span_y > 1.0 {
+                ((window.y - src.y) / src_span_y).clamp(0.0, 1.0)
+            } else {
+                0.5
+            };
+            (rx, ry)
+        }
+        None => (0.5, 0.5),
+    };
+
+    let next_x = target.x + rx * target_span_x;
+    let next_y = target.y + ry * target_span_y;
+    ScreenRect::new(
+        next_x.round(),
+        next_y.round(),
+        next_w.round(),
+        next_h.round(),
+    )
+}
+
+/// Configure the desktop process for menu-bar / accessory residency on macOS.
+///
+/// Using `NSApplicationActivationPolicy::Accessory` removes the Dock icon and allows
+/// floating windows to appear over fullscreen Spaces without switching desktops.
+pub fn configure_accessory_app() {
+    #[cfg(target_os = "macos")]
+    macos::configure_accessory_app();
+}
+
 /// Return whether a window rectangle has enough overlap with at least one
 /// monitor to remain reachable by the user.
 pub fn position_is_visible_on_monitors(
@@ -139,14 +241,45 @@ impl Window {
         Arc::clone(&self.inner)
     }
 
-    /// Set window to always on top.
-    ///
+    /// Set window to always on top (and fullscreen-overlay capable on macOS).
     pub fn set_always_on_top(&self, always_on_top: bool) {
         self.inner.set_window_level(if always_on_top {
             WindowLevel::AlwaysOnTop
         } else {
             WindowLevel::Normal
         });
+        #[cfg(target_os = "macos")]
+        macos::apply_floating_mode(&self.inner, always_on_top);
+    }
+
+    /// Show and bring the window to the front, optionally floating above fullscreen
+    /// spaces and following the display that currently contains the mouse cursor.
+    pub fn present_popup(&self, always_on_top: bool, follow_cursor_screen: bool) {
+        self.set_always_on_top(always_on_top);
+        if self.is_minimized() {
+            self.set_minimized(false);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if follow_cursor_screen {
+                macos::move_to_cursor_screen(&self.inner);
+            }
+            self.inner.set_visible(true);
+            macos::activate_and_order_front(&self.inner);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = follow_cursor_screen;
+            self.inner.set_visible(true);
+            self.inner.focus_window();
+        }
+    }
+
+    /// Hide the window and return focus to the previously active application on macOS.
+    pub fn hide_to_background(&self) {
+        self.inner.set_visible(false);
+        #[cfg(target_os = "macos")]
+        macos::hide_application();
     }
 
     /// Request focus and bring the window to the front when permitted.
@@ -164,6 +297,141 @@ impl Window {
     pub fn set_size(&self, width: u32, height: u32) {
         let size = LogicalSize::new(width, height);
         let _ = self.inner.request_inner_size(size);
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod macos {
+    use super::{project_window_to_screen, ScreenRect};
+    use objc2::rc::Retained;
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{
+        NSApplication, NSApplicationActivationPolicy, NSEvent, NSFloatingWindowLevel,
+        NSNormalWindowLevel, NSScreen, NSView, NSWindow, NSWindowCollectionBehavior,
+    };
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use winit::window::Window as WinitWindow;
+
+    pub(super) fn configure_accessory_app() {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let app = NSApplication::sharedApplication(mtm);
+        app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    }
+
+    fn ns_window_for(window: &WinitWindow) -> Option<Retained<NSWindow>> {
+        let handle = window.window_handle().ok()?;
+        let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
+            return None;
+        };
+        // SAFETY: `ns_view` is a live `NSView` pointer owned by the active `WinitWindow`
+        // on the main thread for the duration of this call.
+        let view: &NSView = unsafe { &*(appkit.ns_view.as_ptr() as *const NSView) };
+        view.window()
+    }
+
+    fn to_screen_rect(rect: NSRect) -> ScreenRect {
+        ScreenRect::new(
+            rect.origin.x,
+            rect.origin.y,
+            rect.size.width,
+            rect.size.height,
+        )
+    }
+
+    fn to_ns_rect(rect: ScreenRect) -> NSRect {
+        NSRect::new(
+            NSPoint::new(rect.x, rect.y),
+            NSSize::new(rect.width, rect.height),
+        )
+    }
+
+    pub(super) fn apply_floating_mode(window: &WinitWindow, always_on_top: bool) {
+        let Some(ns_window) = ns_window_for(window) else {
+            return;
+        };
+        if always_on_top {
+            ns_window.setLevel(NSFloatingWindowLevel);
+            ns_window.setCollectionBehavior(
+                NSWindowCollectionBehavior::CanJoinAllSpaces
+                    | NSWindowCollectionBehavior::FullScreenAuxiliary
+                    | NSWindowCollectionBehavior::IgnoresCycle,
+            );
+            ns_window.setHidesOnDeactivate(false);
+        } else {
+            ns_window.setLevel(NSNormalWindowLevel);
+            ns_window.setCollectionBehavior(NSWindowCollectionBehavior::MoveToActiveSpace);
+            ns_window.setHidesOnDeactivate(false);
+        }
+    }
+
+    pub(super) fn move_to_cursor_screen(window: &WinitWindow) {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let Some(ns_window) = ns_window_for(window) else {
+            return;
+        };
+        let mouse = NSEvent::mouseLocation();
+        let screens = NSScreen::screens(mtm);
+        let mut target_screen = None;
+        for screen in &screens {
+            let frame = to_screen_rect(screen.frame());
+            if frame.contains_point(mouse.x, mouse.y) {
+                target_screen = Some(screen);
+                break;
+            }
+        }
+        let Some(target_screen) = target_screen else {
+            return;
+        };
+        let target_visible = to_screen_rect(target_screen.visibleFrame());
+        let current_frame = to_screen_rect(ns_window.frame());
+        let source_visible = ns_window
+            .screen()
+            .map(|screen| to_screen_rect(screen.visibleFrame()))
+            .or_else(|| {
+                let cx = current_frame.x + current_frame.width / 2.0;
+                let cy = current_frame.y + current_frame.height / 2.0;
+                screens.iter().find_map(|screen| {
+                    let frame = to_screen_rect(screen.frame());
+                    frame
+                        .contains_point(cx, cy)
+                        .then(|| to_screen_rect(screen.visibleFrame()))
+                })
+            });
+
+        let projected = project_window_to_screen(current_frame, source_visible, target_visible);
+        if (projected.x - current_frame.x).abs() >= 1.0
+            || (projected.y - current_frame.y).abs() >= 1.0
+            || (projected.width - current_frame.width).abs() >= 1.0
+            || (projected.height - current_frame.height).abs() >= 1.0
+        {
+            ns_window.setFrame_display(to_ns_rect(projected), false);
+        }
+    }
+
+    pub(super) fn activate_and_order_front(window: &WinitWindow) {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let app = NSApplication::sharedApplication(mtm);
+        #[allow(deprecated)]
+        app.activateIgnoringOtherApps(true);
+        if let Some(ns_window) = ns_window_for(window) {
+            ns_window.orderFrontRegardless();
+            ns_window.makeKeyAndOrderFront(None);
+        }
+    }
+
+    pub(super) fn hide_application() {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let app = NSApplication::sharedApplication(mtm);
+        app.hide(None);
     }
 }
 
@@ -200,5 +468,28 @@ mod tests {
             &monitors
         ));
         assert!(position_is_visible_on_monitors((100, 100), (900, 700), &[]));
+    }
+
+    #[test]
+    fn project_window_preserves_relative_ratio_across_different_screens() {
+        let src = ScreenRect::new(0.0, 0.0, 2000.0, 1000.0);
+        let dst = ScreenRect::new(2000.0, 100.0, 1400.0, 900.0);
+        // Window at 25% horizontally, 50% vertically within movable span of src.
+        // src movable span: x = 1000, y = 400 -> win at (250, 200), size (1000, 600).
+        let win = ScreenRect::new(250.0, 200.0, 1000.0, 600.0);
+        let projected = project_window_to_screen(win, Some(src), dst);
+        // dst movable span: x = 400 -> 2000 + 0.25 * 400 = 2100; y = 300 -> 100 + 0.5 * 300 = 250.
+        assert_eq!(projected, ScreenRect::new(2100.0, 250.0, 1000.0, 600.0));
+    }
+
+    #[test]
+    fn project_window_keeps_same_screen_position_and_clamps_oversized_window() {
+        let screen = ScreenRect::new(0.0, 0.0, 1440.0, 900.0);
+        let win = ScreenRect::new(120.0, 80.0, 800.0, 600.0);
+        assert_eq!(project_window_to_screen(win, Some(screen), screen), win);
+
+        let small = ScreenRect::new(1440.0, 0.0, 700.0, 500.0);
+        let clamped = project_window_to_screen(win, Some(screen), small);
+        assert_eq!(clamped, ScreenRect::new(1440.0, 0.0, 700.0, 500.0));
     }
 }

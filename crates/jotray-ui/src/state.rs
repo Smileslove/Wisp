@@ -12,7 +12,7 @@ use crate::renderer::{
 use crate::theme::ThemeMode;
 use crate::{
     font_catalog, EditorOptions, HitRegion, HitTarget, IndentStyle, Rect, SettingsChoice,
-    SettingsPage, ThemeMode as PublicThemeMode, UiModel, UiRenderer,
+    SettingsPage, ThemeMode as PublicThemeMode, UiModel, UiRenderer, WindowOptions,
 };
 
 /// Mouse pointer cursor shape suggested by the shell for a window coordinate.
@@ -75,6 +75,8 @@ pub(crate) struct FindState {
 pub(crate) enum SettingKind {
     Theme,
     Sidebar,
+    AlwaysOnTop,
+    FollowCursorScreen,
     UiFont,
     UiFontSize,
     EditorFont,
@@ -87,9 +89,12 @@ pub(crate) enum SettingKind {
 impl SettingKind {
     pub(crate) const fn page(self) -> SettingsPage {
         match self {
-            Self::Theme | Self::Sidebar | Self::UiFont | Self::UiFontSize => {
-                SettingsPage::Appearance
-            }
+            Self::Theme
+            | Self::Sidebar
+            | Self::AlwaysOnTop
+            | Self::FollowCursorScreen
+            | Self::UiFont
+            | Self::UiFontSize => SettingsPage::Appearance,
             Self::EditorFont
             | Self::EditorFontSize
             | Self::Indent
@@ -115,6 +120,28 @@ pub(crate) fn setting_matches_query(setting: SettingKind, query: &str) -> bool {
     let fields: &[&str] = match setting {
         SettingKind::Theme => &["外观", "主题", "浅色", "深色", "light", "dark", "theme"],
         SettingKind::Sidebar => &["外观", "侧栏", "显示侧栏", "sidebar"],
+        SettingKind::AlwaysOnTop => &[
+            "外观",
+            "窗口",
+            "始终置顶",
+            "置顶",
+            "浮窗",
+            "全屏",
+            "always on top",
+            "float",
+            "pin",
+        ],
+        SettingKind::FollowCursorScreen => &[
+            "外观",
+            "窗口",
+            "跟随鼠标屏幕",
+            "鼠标",
+            "多屏",
+            "显示器",
+            "screen",
+            "display",
+            "follow cursor",
+        ],
         SettingKind::UiFont => &["外观", "界面字体", "字体", "interface font", "ui font"],
         SettingKind::UiFontSize => &[
             "外观",
@@ -233,6 +260,8 @@ pub(crate) enum SettingsFocus {
     Page(SettingsPage),
     Theme(PublicThemeMode),
     Sidebar,
+    AlwaysOnTop,
+    FollowCursorScreen,
     UiFont,
     UiFontSizeDecrease,
     UiFontSizeIncrease,
@@ -287,6 +316,7 @@ pub(crate) struct SettingsState {
     pub(crate) choice: Option<SettingsChoice>,
     pub(crate) font_picker: FontPickerState,
     pub(crate) options: EditorOptions,
+    pub(crate) window_options: WindowOptions,
     pub(crate) editor_font_family: String,
     pub(crate) ui_font_family: String,
     pub(crate) ui_font_size: u32,
@@ -312,6 +342,7 @@ impl Default for SettingsState {
             choice: None,
             font_picker: FontPickerState::default(),
             options: EditorOptions::default(),
+            window_options: WindowOptions::default(),
             editor_font_family: String::new(),
             ui_font_family: String::new(),
             ui_font_size: 14,
@@ -569,6 +600,12 @@ impl SettingsState {
         if visible(SettingKind::Sidebar) {
             values.push(SettingsFocus::Sidebar);
         }
+        if visible(SettingKind::AlwaysOnTop) {
+            values.push(SettingsFocus::AlwaysOnTop);
+        }
+        if visible(SettingKind::FollowCursorScreen) {
+            values.push(SettingsFocus::FollowCursorScreen);
+        }
         if visible(SettingKind::UiFont) {
             values.push(SettingsFocus::UiFont);
         }
@@ -608,6 +645,12 @@ impl SettingsState {
             SettingsFocus::Page(page) => HitTarget::SelectSettingsPage(page),
             SettingsFocus::Theme(theme) => HitTarget::SetTheme(theme),
             SettingsFocus::Sidebar => HitTarget::ToggleSidebar,
+            SettingsFocus::AlwaysOnTop => {
+                HitTarget::SetAlwaysOnTop(!self.window_options.always_on_top)
+            }
+            SettingsFocus::FollowCursorScreen => {
+                HitTarget::SetFollowCursorScreen(!self.window_options.follow_cursor_screen)
+            }
             SettingsFocus::UiFont => HitTarget::ToggleSettingsChoice(SettingsChoice::UiFont),
             SettingsFocus::UiFontSizeDecrease if ui_size > 10 => {
                 HitTarget::SetUiFontSize(ui_size - 1)
@@ -678,6 +721,8 @@ impl SettingsState {
             HitTarget::SelectSettingsPage(page) => SettingsFocus::Page(page),
             HitTarget::SetTheme(theme) => SettingsFocus::Theme(theme),
             HitTarget::ToggleSidebar => SettingsFocus::Sidebar,
+            HitTarget::SetAlwaysOnTop(_) => SettingsFocus::AlwaysOnTop,
+            HitTarget::SetFollowCursorScreen(_) => SettingsFocus::FollowCursorScreen,
             HitTarget::ToggleSettingsChoice(SettingsChoice::UiFont) => SettingsFocus::UiFont,
             HitTarget::SetUiFontSize(value) if value < self.ui_font_size.clamp(10, 24) => {
                 SettingsFocus::UiFontSizeDecrease
@@ -713,6 +758,8 @@ impl SettingsState {
         match self.focused {
             SettingsFocus::Theme(_) => Some(SettingKind::Theme),
             SettingsFocus::Sidebar => Some(SettingKind::Sidebar),
+            SettingsFocus::AlwaysOnTop => Some(SettingKind::AlwaysOnTop),
+            SettingsFocus::FollowCursorScreen => Some(SettingKind::FollowCursorScreen),
             SettingsFocus::UiFont => Some(SettingKind::UiFont),
             SettingsFocus::UiFontSizeDecrease | SettingsFocus::UiFontSizeIncrease => {
                 Some(SettingKind::UiFontSize)
@@ -743,6 +790,8 @@ impl SettingsState {
                 &[
                     SettingKind::Theme,
                     SettingKind::Sidebar,
+                    SettingKind::AlwaysOnTop,
+                    SettingKind::FollowCursorScreen,
                     SettingKind::UiFont,
                     SettingKind::UiFontSize,
                 ][..],
@@ -2491,6 +2540,7 @@ impl ShellState {
             self.settings.options.clamped_font_size() != options.clamped_font_size();
         let word_wrap_changed = self.settings.options.word_wrap != options.word_wrap;
         self.settings.options = options;
+        self.settings.window_options = model.window_options();
         if options.word_wrap {
             self.scroll_x = 0.0;
             self.max_scroll_x = 0.0;

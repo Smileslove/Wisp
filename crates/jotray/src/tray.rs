@@ -2,7 +2,7 @@
 
 use anyhow::{anyhow, Result};
 use std::sync::Arc;
-use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 /// Semantic action dispatched by the tray icon or its menu.
@@ -10,12 +10,14 @@ use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, 
 pub(crate) enum TrayAction {
     ToggleWindow,
     NewNote,
+    ToggleAlwaysOnTop,
     OpenSettings,
     Quit,
 }
 
 const MENU_TOGGLE_ID: &str = "jotray.tray.toggle";
 const MENU_NEW_NOTE_ID: &str = "jotray.tray.new_note";
+const MENU_ALWAYS_ON_TOP_ID: &str = "jotray.tray.always_on_top";
 const MENU_SETTINGS_ID: &str = "jotray.tray.settings";
 const MENU_QUIT_ID: &str = "jotray.tray.quit";
 
@@ -23,11 +25,12 @@ const MENU_QUIT_ID: &str = "jotray.tray.quit";
 pub(crate) struct TrayController {
     _tray: TrayIcon,
     toggle_item: MenuItem,
+    always_on_top_item: CheckMenuItem,
 }
 
 impl TrayController {
     /// Create the native tray / menu bar icon and install its event handlers.
-    pub(crate) fn new<F>(hotkey_display: &str, on_action: F) -> Result<Self>
+    pub(crate) fn new<F>(hotkey_display: &str, always_on_top: bool, on_action: F) -> Result<Self>
     where
         F: Fn(TrayAction) + Send + Sync + Clone + 'static,
     {
@@ -39,6 +42,13 @@ impl TrayController {
         );
         let new_note_item =
             MenuItem::with_id(MenuId::new(MENU_NEW_NOTE_ID), "新建笔记", true, None);
+        let always_on_top_item = CheckMenuItem::with_id(
+            MenuId::new(MENU_ALWAYS_ON_TOP_ID),
+            "始终置顶",
+            true,
+            always_on_top,
+            None,
+        );
         let settings_item = MenuItem::with_id(MenuId::new(MENU_SETTINGS_ID), "设置…", true, None);
         let quit_item = MenuItem::with_id(MenuId::new(MENU_QUIT_ID), "退出 Jotray", true, None);
 
@@ -49,6 +59,8 @@ impl TrayController {
             .map_err(|error| anyhow!("无法添加托盘新建笔记菜单项：{error}"))?;
         menu.append(&PredefinedMenuItem::separator())
             .map_err(|error| anyhow!("无法添加托盘分隔线：{error}"))?;
+        menu.append(&always_on_top_item)
+            .map_err(|error| anyhow!("无法添加托盘置顶菜单项：{error}"))?;
         menu.append(&settings_item)
             .map_err(|error| anyhow!("无法添加托盘设置菜单项：{error}"))?;
         menu.append(&PredefinedMenuItem::separator())
@@ -76,6 +88,7 @@ impl TrayController {
             let action = match event.id.0.as_str() {
                 MENU_TOGGLE_ID => Some(TrayAction::ToggleWindow),
                 MENU_NEW_NOTE_ID => Some(TrayAction::NewNote),
+                MENU_ALWAYS_ON_TOP_ID => Some(TrayAction::ToggleAlwaysOnTop),
                 MENU_SETTINGS_ID => Some(TrayAction::OpenSettings),
                 MENU_QUIT_ID => Some(TrayAction::Quit),
                 _ => None,
@@ -101,12 +114,18 @@ impl TrayController {
         Ok(Self {
             _tray: tray,
             toggle_item,
+            always_on_top_item,
         })
     }
 
     /// Refresh the toggle menu item label when the user customizes the global hotkey.
     pub(crate) fn update_hotkey_label(&self, hotkey_display: &str) {
         self.toggle_item.set_text(toggle_menu_label(hotkey_display));
+    }
+
+    /// Keep the tray's always-on-top checkmark synchronized with settings.
+    pub(crate) fn set_always_on_top_checked(&self, checked: bool) {
+        self.always_on_top_item.set_checked(checked);
     }
 }
 

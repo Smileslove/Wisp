@@ -11,6 +11,7 @@ use jotray_editor::Editor;
 use jotray_ui::{
     BlockView, DocumentView, EditorOptions, EditorView, IndentStyle, LineEnding, SearchResultView,
     SelectionView, ShortcutView, SyntaxLine, TextLines, TextPosition, TypographyOptions, UiModel,
+    WindowOptions,
 };
 use std::borrow::Cow;
 
@@ -73,6 +74,7 @@ pub struct AppView<'a> {
     font_size: u32,
     show_line_numbers: bool,
     word_wrap: bool,
+    window_options: WindowOptions,
     typography: TypographyOptions<'a>,
     global_hotkey_display: &'a str,
     global_hotkey_status: Option<&'a str>,
@@ -94,6 +96,7 @@ impl<'a> AppView<'a> {
             font_size: EditorOptions::default().font_size,
             show_line_numbers: true,
             word_wrap: EditorOptions::default().word_wrap,
+            window_options: WindowOptions::default(),
             typography: TypographyOptions::default(),
             global_hotkey_display: "",
             global_hotkey_status: None,
@@ -114,6 +117,10 @@ impl<'a> AppView<'a> {
         view.font_size = config.font_size.clamp(10, 32);
         view.show_line_numbers = config.show_line_numbers;
         view.word_wrap = config.word_wrap;
+        view.window_options = WindowOptions {
+            always_on_top: config.always_on_top,
+            follow_cursor_screen: config.follow_cursor_screen,
+        };
         view.typography = TypographyOptions {
             editor_font_family: &config.editor_font_family,
             ui_font_family: &config.ui_font_family,
@@ -198,6 +205,10 @@ impl UiModel for AppView<'_> {
             show_line_numbers: self.show_line_numbers,
             word_wrap: self.word_wrap,
         }
+    }
+
+    fn window_options(&self) -> WindowOptions {
+        self.window_options
     }
 
     fn shortcuts(&self) -> &[ShortcutView<'static>] {

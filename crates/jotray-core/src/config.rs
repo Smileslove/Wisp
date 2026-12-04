@@ -66,6 +66,14 @@ pub struct Config {
 
     /// Last window Y position
     pub window_y: Option<i32>,
+
+    /// Whether the window floats above other applications (including fullscreen spaces on macOS)
+    #[serde(default = "default_true")]
+    pub always_on_top: bool,
+
+    /// Whether toggling the window moves it to the screen currently containing the mouse cursor
+    #[serde(default = "default_true")]
+    pub follow_cursor_screen: bool,
 }
 
 impl Default for Config {
@@ -92,6 +100,8 @@ impl Default for Config {
             remember_window_position: true,
             window_x: None,
             window_y: None,
+            always_on_top: true,
+            follow_cursor_screen: true,
         }
     }
 }
@@ -176,6 +186,8 @@ mod tests {
         assert!(config.show_line_numbers);
         assert!(config.word_wrap);
         assert!(config.sidebar_visible);
+        assert!(config.always_on_top);
+        assert!(config.follow_cursor_screen);
         assert_eq!(config.auto_save_ms, 300);
         assert_eq!(config.indent_spaces, 4);
     }
@@ -224,6 +236,8 @@ remember_window_position = false
         assert!(loaded.show_line_numbers);
         assert!(loaded.word_wrap);
         assert!(loaded.sidebar_visible);
+        assert!(loaded.always_on_top);
+        assert!(loaded.follow_cursor_screen);
 
         let serialized = toml::to_string(&loaded)?;
         let round_trip: Config = toml::from_str(&serialized)?;

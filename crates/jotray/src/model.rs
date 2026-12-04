@@ -2027,6 +2027,22 @@ impl PersistentSession {
         }
     }
 
+    /// Store whether the window stays floating above other applications.
+    pub fn set_always_on_top(&mut self, always_on_top: bool) {
+        if self.config.always_on_top != always_on_top {
+            self.config.always_on_top = always_on_top;
+            self.config_revision += 1;
+        }
+    }
+
+    /// Store whether showing the window follows the display containing the mouse cursor.
+    pub fn set_follow_cursor_screen(&mut self, follow: bool) {
+        if self.config.follow_cursor_screen != follow {
+            self.config.follow_cursor_screen = follow;
+            self.config_revision += 1;
+        }
+    }
+
     /// Configured autosave interval with a nonzero lower bound.
     pub fn auto_save_interval(&self) -> Duration {
         Duration::from_millis(u64::from(self.config.auto_save_ms.max(1)))

@@ -143,6 +143,10 @@ pub enum UiAction {
     SetLineNumbers(bool),
     /// Enable or disable soft word wrapping in the editor.
     SetWordWrap(bool),
+    /// Enable or disable floating above other applications and fullscreen spaces.
+    SetAlwaysOnTop(bool),
+    /// Enable or disable moving the window to the cursor's display on popup.
+    SetFollowCursorScreen(bool),
     /// Place the editor selection in the active document.
     EditorPosition {
         /// Block index within the active document.

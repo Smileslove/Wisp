@@ -30,5 +30,6 @@ pub use theme::ThemeMode;
 pub use view::{
     BlockView, DocumentView, EditorOptions, EditorView, IndentStyle, LineEnding, SearchResultView,
     SelectionView, ShortcutView, SyntaxLine, TextLines, TextPosition, TypographyOptions, UiModel,
+    WindowOptions,
 };
-pub use window::Window;
+pub use window::{configure_accessory_app, Window};

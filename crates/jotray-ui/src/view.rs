@@ -207,6 +207,24 @@ impl Default for IndentStyle {
     }
 }
 
+/// Floating window behavior options projected to the settings panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct WindowOptions {
+    /// Whether the window floats above other applications and fullscreen spaces.
+    pub always_on_top: bool,
+    /// Whether showing the window follows the display containing the mouse cursor.
+    pub follow_cursor_screen: bool,
+}
+
+impl Default for WindowOptions {
+    fn default() -> Self {
+        Self {
+            always_on_top: true,
+            follow_cursor_screen: true,
+        }
+    }
+}
+
 /// Active editor rendering options.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct EditorOptions {
@@ -321,6 +339,10 @@ pub trait UiModel {
     fn active_editor(&self) -> Option<EditorView<'_>>;
     /// Active editor rendering options.
     fn options(&self) -> EditorOptions;
+    /// Floating window behavior options shown in settings.
+    fn window_options(&self) -> WindowOptions {
+        WindowOptions::default()
+    }
     /// Editor and shell typography selected by the application.
     fn typography(&self) -> TypographyOptions<'_> {
         TypographyOptions::default()

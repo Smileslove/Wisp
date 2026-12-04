@@ -525,6 +525,8 @@ fn draw_body(
                     &[
                         SettingKind::Theme,
                         SettingKind::Sidebar,
+                        SettingKind::AlwaysOnTop,
+                        SettingKind::FollowCursorScreen,
                         SettingKind::UiFont,
                         SettingKind::UiFontSize,
                     ],
@@ -625,6 +627,8 @@ fn draw_search_results(
             &[
                 SettingKind::Theme,
                 SettingKind::Sidebar,
+                SettingKind::AlwaysOnTop,
+                SettingKind::FollowCursorScreen,
                 SettingKind::UiFont,
                 SettingKind::UiFontSize,
             ][..],
@@ -792,6 +796,8 @@ fn draw_setting_row(
     let (title, description) = match setting {
         SettingKind::Theme => ("主题", "选择浅色或深色外观"),
         SettingKind::Sidebar => ("显示侧栏", "显示笔记与搜索区域"),
+        SettingKind::AlwaysOnTop => ("始终置顶", "悬浮于其他应用与全屏窗口之上"),
+        SettingKind::FollowCursorScreen => ("跟随鼠标屏幕", "呼出时自动移至鼠标所在显示器"),
         SettingKind::UiFont => ("界面字体", "使用已安装的系统字体"),
         SettingKind::UiFontSize => ("界面字号", "10–24"),
         SettingKind::EditorFont => ("正文字体", "中文 Aa 0123"),
@@ -802,9 +808,11 @@ fn draw_setting_row(
     };
     let control_width = match setting {
         SettingKind::Theme => metrics.scale(112.0),
-        SettingKind::Sidebar | SettingKind::LineNumbers | SettingKind::WordWrap => {
-            metrics.scale(40.0)
-        }
+        SettingKind::Sidebar
+        | SettingKind::AlwaysOnTop
+        | SettingKind::FollowCursorScreen
+        | SettingKind::LineNumbers
+        | SettingKind::WordWrap => metrics.scale(40.0),
         SettingKind::UiFont | SettingKind::EditorFont => metrics.scale(176.0),
         SettingKind::UiFontSize | SettingKind::EditorFontSize => metrics.scale(98.0),
         SettingKind::Indent => metrics.scale(112.0),
@@ -862,6 +870,28 @@ fn draw_setting_row(
             state.sidebar_visible,
             state.settings.keyboard && state.settings.focused == SettingsFocus::Sidebar,
             HitTarget::ToggleSidebar,
+            palette,
+            clip,
+            hits,
+        ),
+        SettingKind::AlwaysOnTop => draw_toggle(
+            frame,
+            control,
+            metrics,
+            state.settings.window_options.always_on_top,
+            state.settings.keyboard && state.settings.focused == SettingsFocus::AlwaysOnTop,
+            HitTarget::SetAlwaysOnTop(!state.settings.window_options.always_on_top),
+            palette,
+            clip,
+            hits,
+        ),
+        SettingKind::FollowCursorScreen => draw_toggle(
+            frame,
+            control,
+            metrics,
+            state.settings.window_options.follow_cursor_screen,
+            state.settings.keyboard && state.settings.focused == SettingsFocus::FollowCursorScreen,
+            HitTarget::SetFollowCursorScreen(!state.settings.window_options.follow_cursor_screen),
             palette,
             clip,
             hits,
