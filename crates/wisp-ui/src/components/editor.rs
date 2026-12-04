@@ -1,0 +1,1832 @@
+// SPDX-License-Identifier: Apache-2.0
+// Adapted from Winc's workspace panel painting at commit
+// d92e169e1ad59ee0512ce444d9adfd29a1ac541d for Wisp block editors. Heynote's
+// continuous editing surface informs the block hierarchy; Wisp keeps Winc's
+// compact geometry and uses flat fills, a quiet gutter, and no card headers.
+
+//! Editor line geometry, highlighting, and pointer-region construction.
+
+use std::borrow::Cow;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
+
+use wisp_syntax::{highlight_line, Language, LineState, Token, TokenKind, MAX_LINE_CHARS};
+
+use crate::backend::{Color, Faux, FontKind, Painter, Stroke};
+use crate::cache::{LineVisual, LineVisualKey, SyntaxRun, TextSourceKey, TextSourceKind};
+use crate::icons::{self, Direction};
+use crate::layout::{
+    Layout, ShellMetrics, BLOCK_BOTTOM_PAD, BLOCK_TOP_PAD, LINE_HEIGHT_RATIO, RADIUS_ROW,
+};
+use crate::theme::{mix, Palette};
+use crate::{
+    BlockView, DocumentView, EditorOptions, EditorView, HitRegion, HitTarget, IndentStyle, Preedit,
+    Rect, SelectionView, ShellState, SyntaxLine, UiModel,
+};
+
+use super::common::{
+    centered_baseline, draw_elided, draw_hover, draw_outline, hovered, push_clipped_hit,
+};
+use super::tabs::document_is_open;
+use super::DrawOutput;
+
+const BLOCK_SIDE_PAD: f32 = 14.0;
+const NEW_BLOCK_HEIGHT: f32 = 34.0;
+const GUTTER_LEFT_PAD: f32 = 8.0;
+const NUMBER_TEXT_GAP: f32 = 11.0;
+const DIGITS: [&str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+/// Maximum number of offscreen lines whose lexical state one frame advances.
+pub(crate) const SYNTAX_STATE_BUDGET_PER_FRAME: usize = 80;
+/// Blocks with at most this many logical lines compute exact wrapped row heights
+/// for every line; larger virtual/huge blocks estimate offscreen lines as 1 row
+/// to preserve O(visible) rendering contracts.
+const MAX_EXACT_WRAP_LINES: usize = 2000;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct WrapSegment {
+    pub(super) char_start: usize,
+    pub(super) char_end: usize,
+    pub(super) start_x: f32,
+}
+
+pub(super) fn wrap_line_segments(
+    positions: &[f32],
+    max_width: f32,
+    word_wrap: bool,
+) -> Vec<WrapSegment> {
+    let char_count = positions.len().saturating_sub(1);
+    let total_width = *positions.last().unwrap_or(&0.0);
+    if !word_wrap || max_width <= 0.0 || char_count == 0 || total_width <= max_width {
+        return vec![WrapSegment {
+            char_start: 0,
+            char_end: char_count,
+            start_x: 0.0,
+        }];
+    }
+    let mut segments = Vec::new();
+    let mut start = 0;
+    while start < char_count {
+        let base_x = positions[start];
+        let remaining = &positions[start + 1..=char_count];
+        let fit = remaining.partition_point(|&x| x - base_x <= max_width);
+        let end = (start + fit.max(1)).min(char_count);
+        segments.push(WrapSegment {
+            char_start: start,
+            char_end: end,
+            start_x: base_x,
+        });
+        start = end;
+    }
+    segments
+}
+
+fn wrapped_row_count(
+    frame: &mut Painter<'_, '_>,
+    line: &str,
+    indent: IndentStyle,
+    font_size: f32,
+    wrap_width: f32,
+) -> usize {
+    if line.is_empty() || wrap_width <= 0.0 {
+        return 1;
+    }
+    // Fast conservative upper bound: each UTF-8 byte is at most one glyph of
+    // width `font_size * 2.0` (covers wide CJK/emoji). Lines without tabs that
+    // fit within this bound cannot wrap, avoiding glyph shaping offscreen.
+    if !line.contains('\t') && (line.len() as f32) * (font_size * 2.0) <= wrap_width {
+        return 1;
+    }
+    let positions = line_positions(frame, line, indent, font_size);
+    wrap_line_segments(&positions, wrap_width, true)
+        .len()
+        .max(1)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct EditorColumns {
+    number_right: f32,
+    text_left: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct EditorMetrics {
+    font_size: f32,
+    line_height: f32,
+    number_font_size: f32,
+}
+
+impl EditorMetrics {
+    pub(super) fn new(options: EditorOptions) -> Self {
+        let font_size = options.clamped_font_size() as f32;
+        Self {
+            font_size,
+            line_height: font_size * LINE_HEIGHT_RATIO,
+            number_font_size: (font_size - 1.0).max(9.0),
+        }
+    }
+}
+
+fn new_block_height(metrics: ShellMetrics) -> f32 {
+    metrics.small_button_size + (NEW_BLOCK_HEIGHT - crate::layout::BUTTON_SMALL)
+}
+
+pub(super) fn block_height(lines: usize, metrics: EditorMetrics) -> f32 {
+    BLOCK_TOP_PAD + lines.max(1) as f32 * metrics.line_height + BLOCK_BOTTOM_PAD
+}
+
+pub(super) fn syntax_language(hint: &str) -> Language {
+    Language::from_hint(hint)
+}
+
+fn editor_columns(
+    frame: &mut Painter<'_, '_>,
+    editor: Rect,
+    line_counts: &[usize],
+    metrics: EditorMetrics,
+    show_line_numbers: bool,
+) -> EditorColumns {
+    if !show_line_numbers {
+        return EditorColumns {
+            number_right: editor.x,
+            text_left: editor.x + GUTTER_LEFT_PAD,
+        };
+    }
+    let max_line_count = line_counts.iter().copied().max().unwrap_or(1).max(1);
+    let digit_columns = decimal_digits(max_line_count).max(2);
+    let max_digit_width = DIGITS
+        .iter()
+        .map(|digit| frame.measure(FontKind::Ui, metrics.number_font_size, digit))
+        .fold(0.0f32, f32::max);
+    let number_right = (editor.x + GUTTER_LEFT_PAD + max_digit_width * digit_columns as f32).ceil();
+    EditorColumns {
+        number_right,
+        text_left: number_right + NUMBER_TEXT_GAP,
+    }
+}
+
+fn decimal_digits(mut value: usize) -> usize {
+    let mut digits = 1;
+    while value >= 10 {
+        value /= 10;
+        digits += 1;
+    }
+    digits
+}
+
+fn line_top(top: f32, line: usize, line_height: f32) -> f32 {
+    top + line as f32 * line_height
+}
+
+fn line_bottom(top: f32, line: usize, line_height: f32) -> f32 {
+    line_top(top, line, line_height) + line_height
+}
+
+fn first_visible_line(top: f32, clip_top: f32, line_height: f32, line_count: usize) -> usize {
+    let mut line = (((clip_top - top) / line_height).floor().max(0.0) as usize).min(line_count);
+    // Division can round to either side of the row geometry. Correct both
+    // directions using the exact operation order shared by the paint loop.
+    while line > 0 && line_bottom(top, line - 1, line_height) > clip_top {
+        line -= 1;
+    }
+    while line < line_count && line_bottom(top, line, line_height) <= clip_top {
+        line += 1;
+    }
+    line
+}
+
+fn last_visible_line(top: f32, clip_bottom: f32, line_height: f32, line_count: usize) -> usize {
+    let mut line = (((clip_bottom - top) / line_height).ceil().max(0.0) as usize).min(line_count);
+    while line > 0 && line_top(top, line - 1, line_height) >= clip_bottom {
+        line -= 1;
+    }
+    while line < line_count && line_top(top, line, line_height) < clip_bottom {
+        line += 1;
+    }
+    line
+}
+
+fn block_fill(palette: &Palette, block_index: usize) -> Color {
+    if block_index.is_multiple_of(2) {
+        palette.editor_bg
+    } else {
+        palette.block_alt_bg
+    }
+}
+
+fn block_gutter_rects(
+    block: Rect,
+    columns: EditorColumns,
+    show_line_numbers: bool,
+) -> Option<(Rect, Rect)> {
+    if !show_line_numbers {
+        return None;
+    }
+    let gutter_right = (columns.text_left - NUMBER_TEXT_GAP / 2.0).clamp(block.x, block.right());
+    Some((
+        Rect::new(block.x, block.y, (gutter_right - block.x).max(0.0), block.h),
+        Rect::new(gutter_right, block.y, 1.0, block.h),
+    ))
+}
+
+pub(super) fn line_positions(
+    frame: &mut Painter<'_, '_>,
+    line: &str,
+    indent: IndentStyle,
+    font_size: f32,
+) -> Vec<f32> {
+    let chars: Vec<char> = line.chars().collect();
+    let raw = frame.advances_faux(FontKind::Mono, Faux::default(), font_size, &chars);
+    let space = frame.measure(FontKind::Mono, font_size, " ").max(1.0);
+    let tab = space * indent.columns() as f32;
+    let mut positions = Vec::with_capacity(chars.len() + 1);
+    positions.push(0.0);
+    let mut x = 0.0;
+    for (index, character) in chars.iter().enumerate() {
+        let advance = if *character == '\t' {
+            ((x / tab).floor() + 1.0) * tab - x
+        } else {
+            raw.get(index).copied().unwrap_or(space).max(0.0)
+        };
+        x += advance;
+        positions.push(x);
+    }
+    positions
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn cached_line_visual(
+    frame: &mut Painter<'_, '_>,
+    state: &ShellState,
+    source: &TextSourceKey,
+    source_revision: u64,
+    line_index: usize,
+    line: &str,
+    language: Language,
+    input_state: LineState,
+    indent: IndentStyle,
+    font_size: u32,
+) -> Arc<LineVisual> {
+    let key = LineVisualKey {
+        source: source.clone(),
+        source_revision,
+        line: line_index,
+        line_hash: hash_value(&line),
+        language,
+        input_state,
+        indent,
+        font_size,
+        font_revision: frame.font_revision(),
+        scale: frame.scale().to_bits(),
+    };
+    state
+        .render_caches
+        .borrow_mut()
+        .visuals
+        .get_or_insert_with(key, || {
+            build_line_visual(frame, line, language, input_state, indent, font_size as f32)
+        })
+}
+
+pub(super) fn build_line_visual(
+    frame: &mut Painter<'_, '_>,
+    line: &str,
+    language: Language,
+    input_state: LineState,
+    indent: IndentStyle,
+    font_size: f32,
+) -> LineVisual {
+    let positions = line_positions(frame, line, indent, font_size);
+    let highlighted = highlight_line(language, line, input_state);
+    let runs = syntax_runs(line, &highlighted.tokens);
+    LineVisual {
+        positions,
+        runs,
+        next_state: highlighted.next_state,
+    }
+}
+
+fn syntax_runs(line: &str, tokens: &[Token]) -> Vec<SyntaxRun> {
+    let chars: Vec<(usize, char)> = line.char_indices().collect();
+    let mut kinds = vec![TokenKind::Text; chars.len()];
+    for token in tokens {
+        let start = token.start.min(kinds.len());
+        let end = token.end.min(kinds.len());
+        if start < end {
+            kinds[start..end].fill(token.kind);
+        }
+    }
+    let mut boundaries = chars.iter().map(|(byte, _)| *byte).collect::<Vec<_>>();
+    boundaries.push(line.len());
+    let mut runs = Vec::new();
+    let mut index = 0;
+    while index < chars.len() {
+        if chars[index].1 == '\t' {
+            index += 1;
+            continue;
+        }
+        let kind = kinds[index];
+        let mut end = index + 1;
+        while end < chars.len() && chars[end].1 != '\t' && kinds[end] == kind {
+            end += 1;
+        }
+        runs.push(SyntaxRun {
+            char_start: index,
+            char_end: end,
+            byte_start: boundaries[index],
+            byte_end: boundaries[end],
+            kind,
+        });
+        index = end;
+    }
+    runs
+}
+
+fn hash_value<T: Hash + ?Sized>(value: &T) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish()
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn push_editor_hits(
+    hits: &mut Vec<HitRegion>,
+    clip: Rect,
+    text_clip: Rect,
+    row: Rect,
+    text_origin: f32,
+    positions: &[f32],
+    segment: WrapSegment,
+    block_index: usize,
+    line: usize,
+    show_line_numbers: bool,
+) {
+    let line_clip = row.intersect(clip);
+    if line_clip.w <= 0.0 || line_clip.h <= 0.0 {
+        return;
+    }
+    if show_line_numbers {
+        let gutter = Rect::new(row.x, row.y, (text_clip.x - row.x).max(0.0), row.h);
+        push_clipped_hit(
+            hits,
+            gutter,
+            clip,
+            HitTarget::EditorGutter { block_index, line },
+        );
+    }
+    let seg_x = |column: usize| text_origin + (positions[column] - segment.start_x);
+    for column in segment.char_start..=segment.char_end {
+        let left = if column == segment.char_start {
+            text_origin
+        } else {
+            (seg_x(column - 1) + seg_x(column)) / 2.0
+        };
+        let right = if column < segment.char_end {
+            (seg_x(column) + seg_x(column + 1)) / 2.0
+        } else {
+            text_clip.right()
+        };
+        if left >= text_clip.right() {
+            break;
+        }
+        if right <= text_clip.x || right <= left {
+            continue;
+        }
+        push_clipped_hit(
+            hits,
+            Rect::new(left, row.y, right - left, row.h),
+            text_clip,
+            HitTarget::EditorPosition {
+                block_index,
+                line,
+                column,
+            },
+        );
+    }
+}
+
+pub(super) fn byte_to_char_index(text: &str, byte: usize) -> usize {
+    let mut byte = byte.min(text.len());
+    while byte > 0 && !text.is_char_boundary(byte) {
+        byte -= 1;
+    }
+    text[..byte].chars().count()
+}
+
+struct BlockWrapLayout {
+    visual_rows: usize,
+    /// Prefix sums of visual rows per logical line when exact wrapping is active
+    /// (`len() == line_count + 1`). `None` means 1 visual row per logical line.
+    row_offsets: Option<Vec<usize>>,
+}
+
+fn compute_block_wrap_layout(
+    frame: &mut Painter<'_, '_>,
+    block: BlockView<'_>,
+    active: bool,
+    line_count: usize,
+    editor: Option<EditorView<'_>>,
+    state: &ShellState,
+    options: EditorOptions,
+    metrics: EditorMetrics,
+    wrap_width: f32,
+) -> BlockWrapLayout {
+    if !options.word_wrap || line_count > MAX_EXACT_WRAP_LINES || wrap_width <= 0.0 {
+        return BlockWrapLayout {
+            visual_rows: line_count.max(1),
+            row_offsets: None,
+        };
+    }
+    let live = active && editor.is_some();
+    if !live {
+        state.render_caches.borrow_mut().offsets.ensure(block);
+    }
+    let mut offsets = Vec::with_capacity(line_count + 1);
+    offsets.push(0);
+    let mut total = 0usize;
+    for line_index in 0..line_count {
+        let rows = if let Some(editor) = editor.filter(|_| live) {
+            let line = editor.text.line(line_index).unwrap_or(Cow::Borrowed(""));
+            wrapped_row_count(
+                frame,
+                line.as_ref(),
+                options.indent,
+                metrics.font_size,
+                wrap_width,
+            )
+        } else {
+            let line = {
+                let caches = state.render_caches.borrow();
+                caches.offsets.line(block, line_index)
+            };
+            wrapped_row_count(frame, line, options.indent, metrics.font_size, wrap_width)
+        };
+        total += rows;
+        offsets.push(total);
+    }
+    BlockWrapLayout {
+        visual_rows: total.max(1),
+        row_offsets: Some(offsets),
+    }
+}
+
+pub(super) fn draw_blocks(
+    frame: &mut Painter<'_, '_>,
+    layout: &Layout,
+    model: &dyn UiModel,
+    state: &ShellState,
+    palette: &Palette,
+    output: &mut DrawOutput,
+) {
+    let Some(document_index) = model.active_document_index() else {
+        output.max_scroll_y = 0.0;
+        output.max_scroll_x = 0.0;
+        draw_empty_editor(frame, layout, model, state, palette, output);
+        return;
+    };
+    let Some(document) = model.document(document_index) else {
+        output.max_scroll_y = 0.0;
+        output.max_scroll_x = 0.0;
+        draw_empty_editor(frame, layout, model, state, palette, output);
+        return;
+    };
+    if !document_is_open(model, document_index) {
+        output.max_scroll_y = 0.0;
+        output.max_scroll_x = 0.0;
+        draw_empty_editor(frame, layout, model, state, palette, output);
+        return;
+    }
+
+    let editor = model.active_editor();
+    let options = model.options();
+    let metrics = EditorMetrics::new(options);
+    let line_counts = block_line_counts(model, document_index, document, editor, state);
+    let columns = editor_columns(
+        frame,
+        layout.editor,
+        &line_counts,
+        metrics,
+        options.show_line_numbers,
+    );
+    let viewport = layout.editor_viewport;
+    let text_clip = Rect::new(
+        columns.text_left,
+        viewport.y,
+        (viewport.right() - columns.text_left).max(0.0),
+        viewport.h,
+    );
+    output.text_clip = text_clip;
+    let wrap_width = (text_clip.w - BLOCK_SIDE_PAD).max(1.0);
+
+    let mut block_layouts = Vec::with_capacity(line_counts.len());
+    for (block_index, &line_count) in line_counts.iter().enumerate() {
+        let active = block_index == document.current_block_index;
+        let wrap_layout = if let Some(block) = model.block(document_index, block_index) {
+            if state.is_block_collapsed(block.id) {
+                BlockWrapLayout {
+                    visual_rows: 1,
+                    row_offsets: None,
+                }
+            } else {
+                compute_block_wrap_layout(
+                    frame, block, active, line_count, editor, state, options, metrics, wrap_width,
+                )
+            }
+        } else {
+            BlockWrapLayout {
+                visual_rows: line_count.max(1),
+                row_offsets: None,
+            }
+        };
+        block_layouts.push(wrap_layout);
+    }
+
+    let new_block_height = new_block_height(layout.metrics);
+    let content_height = block_layouts
+        .iter()
+        .map(|wrap| block_height(wrap.visual_rows, metrics))
+        .sum::<f32>()
+        + new_block_height;
+    output.max_scroll_y = (content_height - viewport.h).max(0.0);
+    let scroll = state.scroll_y.min(output.max_scroll_y).max(0.0);
+    let scroll_x = if options.word_wrap {
+        0.0
+    } else {
+        state.scroll_x.max(0.0)
+    };
+    let mut content_y = 0.0f32;
+    let mut block_y = viewport.y - scroll;
+    let mut syntax_budget = SYNTAX_STATE_BUDGET_PER_FRAME;
+    let mut max_line_width = 0.0f32;
+
+    frame.within(viewport, |frame| {
+        for (block_index, (&line_count, wrap_layout)) in
+            line_counts.iter().zip(block_layouts.iter()).enumerate()
+        {
+            let Some(block) = model.block(document_index, block_index) else {
+                continue;
+            };
+            let active = block_index == document.current_block_index;
+            let collapsed = state.is_block_collapsed(block.id);
+            let block_height = block_height(wrap_layout.visual_rows, metrics);
+            let block_rect = Rect::new(viewport.x, block_y, viewport.w, block_height);
+
+            // Compute exact active caret content Y even if currently scrolled offscreen.
+            if active && !collapsed {
+                if let Some(editor) = editor {
+                    let caret_line = editor.selection.end.line.min(line_count.saturating_sub(1));
+                    let base_visual_row = wrap_layout
+                        .row_offsets
+                        .as_ref()
+                        .and_then(|offsets| offsets.get(caret_line).copied())
+                        .unwrap_or(caret_line);
+                    let line = editor.text.line(caret_line).unwrap_or(Cow::Borrowed(""));
+                    let positions =
+                        line_positions(frame, line.as_ref(), options.indent, metrics.font_size);
+                    let col = editor
+                        .selection
+                        .end
+                        .column
+                        .min(positions.len().saturating_sub(1));
+                    output.active_caret_x = Some(positions[col]);
+                    let seg_offset = if options.word_wrap {
+                        let segments = wrap_line_segments(&positions, wrap_width, true);
+                        caret_segment_index(&segments, col)
+                    } else {
+                        0
+                    };
+                    let caret_y = content_y
+                        + BLOCK_TOP_PAD
+                        + (base_visual_row + seg_offset) as f32 * metrics.line_height;
+                    output.active_caret_content_y = Some((caret_y, metrics.line_height));
+                }
+            }
+
+            if block_rect.bottom() > viewport.y && block_rect.y < viewport.bottom() {
+                let block_background = block_fill(palette, block_index);
+                frame.rect_clipped(block_rect, block_background, 0.0, viewport);
+                if let Some((gutter, gutter_separator)) =
+                    block_gutter_rects(block_rect, columns, options.show_line_numbers)
+                {
+                    frame.rect_clipped(gutter, palette.gutter_tint, 0.0, viewport);
+                    frame.rect_clipped(gutter_separator, palette.gutter_separator, 0.0, viewport);
+                }
+                if collapsed {
+                    draw_collapsed_block_summary(
+                        frame,
+                        layout,
+                        block,
+                        block_index,
+                        active,
+                        line_count,
+                        editor,
+                        block_rect,
+                        columns,
+                        metrics,
+                        palette,
+                        viewport,
+                        &mut output.hits,
+                    );
+                } else {
+                    push_clipped_hit(
+                        &mut output.hits,
+                        block_rect,
+                        viewport,
+                        HitTarget::SelectBlock(block_index),
+                    );
+                    if !active || editor.is_none() {
+                        state.render_caches.borrow_mut().offsets.ensure(block);
+                    }
+                    draw_block_lines(
+                        frame,
+                        layout,
+                        model,
+                        block,
+                        block_index,
+                        active,
+                        line_count,
+                        wrap_layout,
+                        block_y + BLOCK_TOP_PAD,
+                        wrap_width,
+                        scroll_x,
+                        editor,
+                        state,
+                        options,
+                        metrics,
+                        columns,
+                        block_background,
+                        palette,
+                        viewport,
+                        text_clip,
+                        &mut output.hits,
+                        &mut output.caret_rect,
+                        &mut syntax_budget,
+                        &mut output.syntax_pending,
+                        &mut max_line_width,
+                    );
+                }
+                frame.rect_clipped(
+                    Rect::new(
+                        block_rect.x,
+                        (block_rect.bottom() - 1.0).max(block_rect.y),
+                        block_rect.w,
+                        1.0,
+                    ),
+                    palette.block_separator,
+                    0.0,
+                    viewport,
+                );
+                if hovered(state, block_rect.intersect(viewport)) {
+                    draw_block_quick_actions(
+                        frame,
+                        layout,
+                        block_rect,
+                        viewport,
+                        columns,
+                        block_index,
+                        document.block_count,
+                        collapsed,
+                        state,
+                        palette,
+                        &mut output.hits,
+                    );
+                }
+            }
+            content_y += block_height;
+            block_y += block_height;
+        }
+
+        let new_block = Rect::new(
+            viewport.x + BLOCK_SIDE_PAD,
+            block_y,
+            (viewport.w - BLOCK_SIDE_PAD * 2.0).max(0.0),
+            new_block_height,
+        );
+        draw_hover(frame, new_block, state, palette, RADIUS_ROW);
+        icons::plus(
+            frame,
+            (
+                new_block.x + layout.metrics.scale(12.0),
+                new_block.y + new_block.h / 2.0,
+            ),
+            layout.metrics.scale(9.0),
+            palette.text_dim,
+            viewport,
+        );
+        let new_block_baseline =
+            centered_baseline(frame, FontKind::Ui, layout.metrics.ui_font_small, new_block);
+        frame.text(
+            FontKind::Ui,
+            layout.metrics.ui_font_small,
+            new_block.x + layout.metrics.scale(24.0),
+            new_block_baseline,
+            "New block",
+            palette.text_dim,
+            viewport,
+        );
+        push_clipped_hit(&mut output.hits, new_block, viewport, HitTarget::NewBlock);
+    });
+
+    output.max_scroll_x = if options.word_wrap {
+        0.0
+    } else {
+        (max_line_width + BLOCK_SIDE_PAD - text_clip.w).max(0.0)
+    };
+}
+
+fn draw_collapsed_block_summary(
+    frame: &mut Painter<'_, '_>,
+    layout: &Layout,
+    block: BlockView<'_>,
+    block_index: usize,
+    active: bool,
+    line_count: usize,
+    editor: Option<EditorView<'_>>,
+    block_rect: Rect,
+    columns: EditorColumns,
+    metrics: EditorMetrics,
+    palette: &Palette,
+    viewport: Rect,
+    hits: &mut Vec<HitRegion>,
+) {
+    let row = Rect::new(
+        columns.text_left,
+        block_rect.y + BLOCK_TOP_PAD,
+        (viewport.right() - columns.text_left - BLOCK_SIDE_PAD).max(0.0),
+        metrics.line_height,
+    );
+    let mut x = row.x;
+
+    // Expand chevron
+    let chevron_size = layout.metrics.scale(8.0);
+    icons::chevron(
+        frame,
+        (x + chevron_size * 0.5, row.y + row.h * 0.5),
+        chevron_size,
+        Direction::Right,
+        palette.text_muted,
+        viewport,
+    );
+    x += chevron_size + layout.metrics.scale(8.0);
+
+    // Language badge pill
+    let lang = language_label(block);
+    let badge_font = layout.metrics.ui_font_small;
+    let badge_text_w = frame.measure(FontKind::Ui, badge_font, lang.as_ref());
+    let badge_w = badge_text_w + layout.metrics.scale(10.0);
+    let badge_h = (row.h - 2.0).min(layout.metrics.scale(20.0)).max(14.0);
+    let badge = Rect::new(x, row.y + (row.h - badge_h) * 0.5, badge_w, badge_h);
+    frame.rect_clipped(badge, palette.group_bg, 4.0, viewport);
+    let badge_base = centered_baseline(frame, FontKind::Ui, badge_font, badge);
+    frame.text(
+        FontKind::Ui,
+        badge_font,
+        badge.x + layout.metrics.scale(5.0),
+        badge_base,
+        lang.as_ref(),
+        palette.text_muted,
+        viewport,
+    );
+    x = badge.right() + layout.metrics.scale(8.0);
+
+    // Line count indicator
+    let count_label = format!("{line_count} 行");
+    let count_w = frame.measure(FontKind::Ui, badge_font, &count_label);
+    let count_base = centered_baseline(frame, FontKind::Ui, badge_font, row);
+    frame.text(
+        FontKind::Ui,
+        badge_font,
+        x,
+        count_base,
+        &count_label,
+        palette.text_dim,
+        viewport,
+    );
+    x += count_w + layout.metrics.scale(10.0);
+
+    // First non-empty line preview
+    let preview = collapsed_preview_line(block, active, editor);
+    if !preview.is_empty() && x < row.right() {
+        let preview_base = centered_baseline(frame, FontKind::Mono, metrics.font_size, row);
+        draw_elided(
+            frame,
+            FontKind::Mono,
+            metrics.font_size,
+            x,
+            preview_base,
+            &preview,
+            (row.right() - x).max(0.0),
+            palette.text_dim,
+            viewport,
+        );
+    }
+
+    push_clipped_hit(
+        hits,
+        block_rect,
+        viewport,
+        HitTarget::ToggleCollapseBlock(block_index),
+    );
+}
+
+fn collapsed_preview_line(
+    block: BlockView<'_>,
+    active: bool,
+    editor: Option<EditorView<'_>>,
+) -> String {
+    if let Some(editor) = editor.filter(|_| active) {
+        let limit = editor.text.line_count().min(16);
+        for idx in 0..limit {
+            if let Some(line) = editor.text.line(idx) {
+                let trimmed = line.trim();
+                if !trimmed.is_empty() {
+                    return trimmed.chars().take(120).collect();
+                }
+            }
+        }
+        return String::new();
+    }
+    block
+        .stored_text
+        .lines()
+        .take(16)
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(|line| line.chars().take(120).collect())
+        .unwrap_or_default()
+}
+
+fn draw_block_quick_actions(
+    frame: &mut Painter<'_, '_>,
+    layout: &Layout,
+    block_rect: Rect,
+    viewport: Rect,
+    columns: EditorColumns,
+    block_index: usize,
+    block_count: usize,
+    collapsed: bool,
+    state: &ShellState,
+    palette: &Palette,
+    hits: &mut Vec<HitRegion>,
+) {
+    #[derive(Clone, Copy)]
+    enum QuickIcon {
+        Collapse,
+        Expand,
+        Copy,
+        MoveUp,
+        MoveDown,
+        Delete,
+    }
+
+    let mut buttons: Vec<(QuickIcon, HitTarget)> = Vec::with_capacity(5);
+    buttons.push((
+        if collapsed {
+            QuickIcon::Expand
+        } else {
+            QuickIcon::Collapse
+        },
+        HitTarget::ToggleCollapseBlock(block_index),
+    ));
+    buttons.push((QuickIcon::Copy, HitTarget::CopyBlock(block_index)));
+    if block_count > 1 && block_index > 0 {
+        buttons.push((QuickIcon::MoveUp, HitTarget::MoveBlockUp(block_index)));
+    }
+    if block_count > 1 && block_index + 1 < block_count {
+        buttons.push((QuickIcon::MoveDown, HitTarget::MoveBlockDown(block_index)));
+    }
+    if block_count > 1 {
+        buttons.push((QuickIcon::Delete, HitTarget::DeleteBlock(block_index)));
+    }
+
+    let btn_size = layout.metrics.scale(20.0);
+    let gap = layout.metrics.scale(2.0);
+    let pad = layout.metrics.scale(3.0);
+    let bar_w =
+        pad * 2.0 + buttons.len() as f32 * btn_size + buttons.len().saturating_sub(1) as f32 * gap;
+    let bar_h = pad * 2.0 + btn_size;
+    let visible_top = block_rect.y.max(viewport.y);
+    let bar = Rect::new(
+        viewport.right() - bar_w - layout.metrics.scale(8.0),
+        visible_top + layout.metrics.scale(4.0),
+        bar_w,
+        bar_h,
+    );
+    if bar.bottom() > block_rect.bottom() + 2.0 || bar.x <= columns.text_left {
+        return;
+    }
+
+    let bar_radius = layout.metrics.scale(6.0);
+    frame.rect_clipped(bar, palette.group_bg, bar_radius, viewport);
+    draw_outline(frame, bar, palette.border, bar_radius, viewport);
+
+    let icon_size = layout.metrics.scale(9.0);
+    for (idx, (icon, target)) in buttons.into_iter().enumerate() {
+        let btn = Rect::new(
+            bar.x + pad + idx as f32 * (btn_size + gap),
+            bar.y + pad,
+            btn_size,
+            btn_size,
+        );
+        let is_hovered = hovered(state, btn.intersect(viewport));
+        if is_hovered {
+            frame.rect_clipped(btn, palette.hover, RADIUS_ROW, viewport);
+        }
+        let color = if is_hovered {
+            palette.text
+        } else {
+            palette.text_muted
+        };
+        let center_pt = super::common::center(btn);
+        match icon {
+            QuickIcon::Collapse => icons::chevron(
+                frame,
+                center_pt,
+                icon_size,
+                Direction::Down,
+                color,
+                viewport,
+            ),
+            QuickIcon::Expand => icons::chevron(
+                frame,
+                center_pt,
+                icon_size,
+                Direction::Right,
+                color,
+                viewport,
+            ),
+            QuickIcon::Copy => icons::copy(frame, center_pt, icon_size, color, viewport),
+            QuickIcon::MoveUp => {
+                icons::arrow_vertical(frame, center_pt, icon_size, true, color, viewport)
+            }
+            QuickIcon::MoveDown => {
+                icons::arrow_vertical(frame, center_pt, icon_size, false, color, viewport)
+            }
+            QuickIcon::Delete => {
+                icons::close(frame, center_pt, layout.metrics.scale(8.0), color, viewport)
+            }
+        }
+        push_clipped_hit(hits, btn, viewport, target);
+    }
+}
+
+fn caret_segment_index(segments: &[WrapSegment], column: usize) -> usize {
+    for (index, segment) in segments.iter().enumerate() {
+        if column < segment.char_end || index + 1 == segments.len() {
+            return index;
+        }
+    }
+    0
+}
+
+fn draw_block_lines(
+    frame: &mut Painter<'_, '_>,
+    layout: &Layout,
+    model: &dyn UiModel,
+    block: BlockView<'_>,
+    block_index: usize,
+    active: bool,
+    line_count: usize,
+    wrap_layout: &BlockWrapLayout,
+    top: f32,
+    wrap_width: f32,
+    scroll_x: f32,
+    editor: Option<EditorView<'_>>,
+    state: &ShellState,
+    options: EditorOptions,
+    metrics: EditorMetrics,
+    columns: EditorColumns,
+    block_background: Color,
+    palette: &Palette,
+    clip: Rect,
+    text_clip: Rect,
+    hits: &mut Vec<HitRegion>,
+    caret_rect: &mut Option<Rect>,
+    syntax_budget: &mut usize,
+    syntax_pending: &mut bool,
+    max_line_width: &mut f32,
+) {
+    let text_origin = columns.text_left - scroll_x;
+    let caret_line = editor.map_or(usize::MAX, |editor| editor.selection.end.line);
+    let first_visual =
+        first_visible_line(top, clip.y, metrics.line_height, wrap_layout.visual_rows);
+    let last_visual = last_visible_line(
+        top,
+        clip.bottom(),
+        metrics.line_height,
+        wrap_layout.visual_rows,
+    );
+
+    if first_visual >= last_visual {
+        return;
+    }
+
+    let (first_line, last_line) = if let Some(offsets) = wrap_layout.row_offsets.as_ref() {
+        // Find the first logical line whose visual end row > first_visual.
+        let first = offsets
+            .partition_point(|&row_start| row_start <= first_visual)
+            .saturating_sub(1)
+            .min(line_count);
+        // Find the first logical line whose visual start row >= last_visual.
+        let last = offsets
+            .partition_point(|&row_start| row_start < last_visual)
+            .min(line_count);
+        (first, last)
+    } else {
+        (first_visual.min(line_count), last_visual.min(line_count))
+    };
+
+    if first_line >= last_line {
+        return;
+    }
+
+    let live = active && editor.is_some();
+    let source = TextSourceKey::new(
+        block.id,
+        if live {
+            TextSourceKind::ActiveEditor
+        } else {
+            TextSourceKind::StoredBlock
+        },
+    );
+    let source_revision = editor
+        .filter(|_| live)
+        .map_or(block.revision, |editor| editor.revision);
+    let language = syntax_language(block.language);
+    let resolved = {
+        let mut caches = state.render_caches.borrow_mut();
+        if let Some(editor) = editor.filter(|_| live) {
+            caches.states.resolve_state(
+                &source,
+                source_revision,
+                language,
+                first_line,
+                syntax_budget,
+                |index| editor.text.syntax_line(index, MAX_LINE_CHARS),
+            )
+        } else {
+            caches.offsets.ensure(block);
+            let crate::cache::RenderCaches {
+                offsets,
+                states: line_states,
+                ..
+            } = &mut *caches;
+            line_states.resolve_state(
+                &source,
+                source_revision,
+                language,
+                first_line,
+                syntax_budget,
+                |index| {
+                    Some(SyntaxLine::bounded(
+                        Cow::Borrowed(offsets.line(block, index)),
+                        MAX_LINE_CHARS,
+                    ))
+                },
+            )
+        }
+    };
+    *syntax_pending |= !resolved.exact;
+    let mut input_state = resolved.state;
+
+    for line_index in first_line..last_line {
+        let line = if let Some(editor) = editor.filter(|_| active) {
+            editor.text.line(line_index).unwrap_or(Cow::Borrowed(""))
+        } else {
+            let caches = state.render_caches.borrow();
+            Cow::Borrowed(caches.offsets.line(block, line_index))
+        };
+        let visual = cached_line_visual(
+            frame,
+            state,
+            &source,
+            source_revision,
+            line_index,
+            line.as_ref(),
+            language,
+            input_state,
+            options.indent,
+            options.clamped_font_size(),
+        );
+        input_state = visual.next_state;
+        if resolved.exact {
+            state.render_caches.borrow_mut().states.remember_state(
+                &source,
+                source_revision,
+                language,
+                line_index + 1,
+                input_state,
+            );
+        }
+        let positions = &visual.positions;
+        if !options.word_wrap {
+            *max_line_width = max_line_width.max(*positions.last().unwrap_or(&0.0));
+        }
+
+        let segments = wrap_line_segments(positions, wrap_width, options.word_wrap);
+        let base_visual_row = wrap_layout
+            .row_offsets
+            .as_ref()
+            .and_then(|offsets| offsets.get(line_index).copied())
+            .unwrap_or(line_index);
+        let current = active && line_index == caret_line;
+        let caret_col = editor
+            .map(|editor| editor.selection.end.column)
+            .unwrap_or(0)
+            .min(positions.len().saturating_sub(1));
+        let active_seg_index = if current {
+            Some(caret_segment_index(&segments, caret_col))
+        } else {
+            None
+        };
+
+        for (seg_index, &segment) in segments.iter().enumerate() {
+            let seg_top = line_top(top, base_visual_row + seg_index, metrics.line_height);
+            let row = Rect::new(
+                layout.editor.x,
+                seg_top,
+                layout.editor.w,
+                metrics.line_height,
+            );
+            if row.bottom() <= clip.y || row.y >= clip.bottom() {
+                continue;
+            }
+            if current {
+                frame.rect_clipped(row, palette.current_line, 0.0, clip);
+            }
+
+            let is_last_segment = seg_index + 1 == segments.len();
+            if let Some(editor) = editor.filter(|_| active) {
+                draw_selection(
+                    frame,
+                    row,
+                    text_origin,
+                    positions,
+                    segment,
+                    is_last_segment,
+                    line_index,
+                    positions.len().saturating_sub(1),
+                    editor.selection,
+                    state.editor_focused,
+                    palette,
+                    text_clip,
+                );
+            }
+
+            if options.show_line_numbers && seg_index == 0 {
+                let number = (line_index + 1).to_string();
+                let number_width = frame.measure(FontKind::Ui, metrics.number_font_size, &number);
+                let number_baseline =
+                    centered_baseline(frame, FontKind::Ui, metrics.number_font_size, row);
+                frame.text(
+                    FontKind::Ui,
+                    metrics.number_font_size,
+                    columns.number_right - number_width,
+                    number_baseline,
+                    &number,
+                    if current {
+                        palette.gutter_text_current
+                    } else {
+                        palette.gutter_text
+                    },
+                    clip,
+                );
+            }
+
+            let baseline = centered_baseline(frame, FontKind::Mono, metrics.font_size, row);
+            draw_syntax_line(
+                frame,
+                line.as_ref(),
+                &visual,
+                text_origin,
+                segment,
+                baseline,
+                metrics.font_size,
+                palette,
+                text_clip,
+            );
+
+            push_editor_hits(
+                hits,
+                clip,
+                text_clip,
+                row,
+                text_origin,
+                positions,
+                segment,
+                block_index,
+                line_index,
+                options.show_line_numbers,
+            );
+
+            if seg_index + 1 == segments.len() {
+                if let Some(annotation) = model.block_line_annotation(block_index, line_index) {
+                    let line_end_x = text_origin + (positions[segment.char_end] - segment.start_x);
+                    let pad_x = 6.0_f32;
+                    let pill_x = (line_end_x + 16.0).max(text_origin + 24.0);
+                    let text_w = frame.measure(FontKind::Mono, metrics.font_size, annotation);
+                    let pill_h = (row.h - 4.0).max(metrics.font_size + 4.0);
+                    let pill_rect = Rect::new(
+                        pill_x - pad_x,
+                        row.y + (row.h - pill_h) * 0.5,
+                        text_w + pad_x * 2.0,
+                        pill_h,
+                    );
+                    let is_hovered = hovered(state, pill_rect.intersect(text_clip));
+                    if is_hovered {
+                        frame.rect_clipped(pill_rect, palette.hover, 4.0, text_clip);
+                    }
+                    let color = if is_hovered {
+                        palette.accent
+                    } else {
+                        palette.text_dim
+                    };
+                    frame.text(
+                        FontKind::Mono,
+                        metrics.font_size,
+                        pill_x,
+                        baseline,
+                        annotation,
+                        color,
+                        text_clip,
+                    );
+                    *max_line_width =
+                        max_line_width.max((pill_rect.right() - columns.text_left).max(0.0));
+                    push_clipped_hit(
+                        hits,
+                        pill_rect,
+                        text_clip,
+                        HitTarget::CopyLineAnnotation {
+                            block_index,
+                            line: line_index,
+                        },
+                    );
+                }
+            }
+
+            if current && state.editor_focused && active_seg_index == Some(seg_index) {
+                let caret_x = text_origin + (positions[caret_col] - segment.start_x);
+                if caret_x >= text_clip.x - 1.0 && caret_x <= text_clip.right() + 1.0 {
+                    *caret_rect =
+                        Some(Rect::new(caret_x, row.y + 2.0, 1.5, (row.h - 4.0).max(1.0)));
+                    if let Some(preedit) = state
+                        .preedit
+                        .as_ref()
+                        .filter(|value| !value.text.is_empty())
+                    {
+                        let current_background = mix(
+                            palette.current_line,
+                            block_background,
+                            palette.current_line.a,
+                        );
+                        draw_preedit(
+                            frame,
+                            preedit,
+                            caret_x,
+                            baseline,
+                            row,
+                            options.indent,
+                            metrics.font_size,
+                            current_background,
+                            palette,
+                            text_clip,
+                        );
+                    } else if state.caret_visible {
+                        frame.rect_clipped(
+                            Rect::new(caret_x, row.y + 2.0, 1.5, (row.h - 4.0).max(1.0)),
+                            palette.caret,
+                            0.75,
+                            text_clip,
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn draw_selection(
+    frame: &mut Painter<'_, '_>,
+    row: Rect,
+    text_origin: f32,
+    positions: &[f32],
+    segment: WrapSegment,
+    is_last_segment: bool,
+    line_index: usize,
+    line_len: usize,
+    selection: SelectionView,
+    focused: bool,
+    palette: &Palette,
+    text_clip: Rect,
+) {
+    if selection.is_cursor() {
+        return;
+    }
+    let (start, end) = selection.range();
+    if line_index < start.line || line_index > end.line {
+        return;
+    }
+    let from = if line_index == start.line {
+        start.column
+    } else {
+        0
+    }
+    .min(line_len);
+    let to = if line_index == end.line {
+        end.column
+    } else {
+        line_len
+    }
+    .min(line_len);
+    if from > segment.char_end || (line_index == end.line && to < segment.char_start) {
+        return;
+    }
+    let seg_from = from.max(segment.char_start);
+    let seg_to = to.min(segment.char_end);
+    let extends_past_line = line_index < end.line && is_last_segment;
+    if seg_from == seg_to && !extends_past_line {
+        return;
+    }
+    let x0 = text_origin + (positions[seg_from] - segment.start_x);
+    let mut x1 = text_origin + (positions[seg_to] - segment.start_x);
+    if extends_past_line {
+        x1 += 5.0;
+    }
+    let color = if focused {
+        palette.selection
+    } else {
+        palette.selection_inactive
+    };
+    frame.rect_clipped(
+        Rect::new(x0, row.y + 2.0, (x1 - x0).max(2.0), (row.h - 4.0).max(1.0)),
+        color,
+        4.0,
+        text_clip,
+    );
+}
+
+fn slice_chars(text: &str, start_char: usize, end_char: usize) -> &str {
+    let mut byte_start = text.len();
+    let mut byte_end = text.len();
+    for (index, (byte, _)) in text.char_indices().enumerate() {
+        if index == start_char {
+            byte_start = byte;
+        }
+        if index == end_char {
+            byte_end = byte;
+            break;
+        }
+    }
+    if start_char >= end_char || byte_start >= byte_end {
+        ""
+    } else {
+        &text[byte_start..byte_end]
+    }
+}
+
+fn draw_syntax_line(
+    frame: &mut Painter<'_, '_>,
+    line: &str,
+    visual: &LineVisual,
+    text_origin: f32,
+    segment: WrapSegment,
+    baseline: f32,
+    font_size: f32,
+    palette: &Palette,
+    text_clip: Rect,
+) {
+    for run in &visual.runs {
+        if run.char_end <= segment.char_start || run.char_start >= segment.char_end {
+            continue;
+        }
+        let sub_start = run.char_start.max(segment.char_start);
+        let sub_end = run.char_end.min(segment.char_end);
+        let text = if sub_start == run.char_start && sub_end == run.char_end {
+            &line[run.byte_start..run.byte_end]
+        } else {
+            slice_chars(
+                &line[run.byte_start..run.byte_end],
+                sub_start - run.char_start,
+                sub_end - run.char_start,
+            )
+        };
+        if text.is_empty() {
+            continue;
+        }
+        frame.text(
+            FontKind::Mono,
+            font_size,
+            text_origin + (visual.positions[sub_start] - segment.start_x),
+            baseline,
+            text,
+            palette.token_color(run.kind),
+            text_clip,
+        );
+    }
+}
+
+fn draw_preedit(
+    frame: &mut Painter<'_, '_>,
+    preedit: &Preedit,
+    x: f32,
+    baseline: f32,
+    row: Rect,
+    indent: IndentStyle,
+    font_size: f32,
+    background: Color,
+    palette: &Palette,
+    clip: Rect,
+) {
+    let text = preedit.text.replace(['\n', '\r'], " ");
+    let positions = line_positions(frame, &text, indent, font_size);
+    let width = *positions.last().unwrap_or(&0.0);
+    // Composition is an insertion preview. Clear the same span first so the
+    // uncommitted glyphs never overprint the original text after the caret.
+    frame.rect_clipped(
+        Rect::new(x, row.y, width.max(2.0), row.h),
+        background,
+        0.0,
+        clip,
+    );
+    if let Some((start, end)) = preedit.cursor {
+        let start = byte_to_char_index(&text, start).min(positions.len().saturating_sub(1));
+        let end = byte_to_char_index(&text, end).min(positions.len().saturating_sub(1));
+        let (start, end) = if start <= end {
+            (start, end)
+        } else {
+            (end, start)
+        };
+        if start != end {
+            frame.rect_clipped(
+                Rect::new(
+                    x + positions[start],
+                    row.y + 2.0,
+                    (positions[end] - positions[start]).max(2.0),
+                    (row.h - 4.0).max(1.0),
+                ),
+                palette.selection,
+                3.0,
+                clip,
+            );
+        }
+    }
+    frame.text(
+        FontKind::Mono,
+        font_size,
+        x,
+        baseline,
+        &text,
+        palette.text,
+        clip,
+    );
+    frame.stroke(
+        &[Stroke::Line(x, baseline + 2.0, x + width, baseline + 2.0)],
+        1.25,
+        palette.accent,
+        clip,
+    );
+    // Winit uses `None` to explicitly request a hidden composition cursor.
+    if let Some((_, cursor_byte)) = preedit.cursor {
+        let cursor = byte_to_char_index(&text, cursor_byte).min(positions.len().saturating_sub(1));
+        frame.rect_clipped(
+            Rect::new(
+                x + positions[cursor],
+                row.y + 2.0,
+                1.5,
+                (row.h - 4.0).max(1.0),
+            ),
+            palette.caret,
+            0.75,
+            clip,
+        );
+    }
+}
+
+fn draw_empty_editor(
+    frame: &mut Painter<'_, '_>,
+    layout: &Layout,
+    model: &dyn UiModel,
+    state: &ShellState,
+    palette: &Palette,
+    output: &mut DrawOutput,
+) {
+    let area = layout.editor_viewport;
+    let metrics = layout.metrics;
+    if area.w <= 0.0 || area.h <= 0.0 {
+        return;
+    }
+    let title = if model.document_count() == 0 {
+        "No notes yet"
+    } else {
+        "All notes are closed"
+    };
+    let title_row = Rect::new(
+        area.x + 12.0,
+        (area.y + area.h * 0.42).round(),
+        (area.w - 24.0).max(0.0),
+        metrics.small_button_size + 4.0,
+    );
+    let title_width = frame.measure(FontKind::Ui, metrics.ui_font_size, title);
+    frame.text(
+        FontKind::Ui,
+        metrics.ui_font_size,
+        (title_row.x + (title_row.w - title_width) / 2.0).max(title_row.x),
+        centered_baseline(frame, FontKind::Ui, metrics.ui_font_size, title_row),
+        title,
+        palette.text_muted,
+        area,
+    );
+
+    let choices: &[(&str, HitTarget)] = if model.document_count() == 0 {
+        &[("New note", HitTarget::NewDocument)]
+    } else {
+        &[
+            ("Reopen closed tab", HitTarget::ReopenClosedDocument),
+            ("Show all notes", HitTarget::ShowAllDocuments),
+        ]
+    };
+    let total_width = choices
+        .iter()
+        .map(|(label, _)| {
+            frame.measure(FontKind::Ui, metrics.ui_font_small, label) + metrics.scale(24.0)
+        })
+        .sum::<f32>()
+        + choices.len().saturating_sub(1) as f32 * metrics.scale(8.0);
+    let mut x = (area.x + (area.w - total_width) / 2.0).max(area.x + metrics.scale(8.0));
+    for &(label, action) in choices {
+        let width = frame.measure(FontKind::Ui, metrics.ui_font_small, label) + metrics.scale(24.0);
+        let button = Rect::new(
+            x,
+            title_row.bottom() + metrics.scale(9.0),
+            width,
+            metrics.small_button_size + 4.0,
+        );
+        if hovered(state, button) {
+            frame.rect_clipped(button, palette.hover, RADIUS_ROW, area);
+        } else {
+            frame.rect_clipped(button, palette.selected_unfocused, RADIUS_ROW, area);
+        }
+        frame.text(
+            FontKind::Ui,
+            metrics.ui_font_small,
+            button.x + metrics.scale(12.0),
+            centered_baseline(frame, FontKind::Ui, metrics.ui_font_small, button),
+            label,
+            palette.text,
+            area,
+        );
+        push_clipped_hit(&mut output.hits, button, area, action);
+        x += width + metrics.scale(8.0);
+    }
+}
+
+pub(crate) fn document_content_height(model: &dyn UiModel, state: &ShellState) -> f32 {
+    let shell_metrics = ShellMetrics::new(model.typography().clamped_ui_font_size());
+    let Some(document_index) = model.active_document_index() else {
+        return new_block_height(shell_metrics);
+    };
+    let Some(document) = model.document(document_index) else {
+        return new_block_height(shell_metrics);
+    };
+    let metrics = EditorMetrics::new(model.options());
+    block_line_counts(
+        model,
+        document_index,
+        document,
+        model.active_editor(),
+        state,
+    )
+    .into_iter()
+    .map(|lines| block_height(lines, metrics))
+    .sum::<f32>()
+        + new_block_height(shell_metrics)
+}
+
+/// Active caret row in editor-content coordinates, before viewport scrolling.
+pub(crate) fn active_caret_content_rect(model: &dyn UiModel, state: &ShellState) -> Option<Rect> {
+    let document_index = model.active_document_index()?;
+    let document = model.document(document_index)?;
+    let editor = model.active_editor()?;
+    let active = document.current_block_index;
+    model.block(document_index, active)?;
+    let metrics = EditorMetrics::new(model.options());
+    let preceding = block_line_counts(model, document_index, document, Some(editor), state)
+        .into_iter()
+        .take(active)
+        .map(|lines| block_height(lines, metrics))
+        .sum::<f32>();
+    let line = editor
+        .selection
+        .end
+        .line
+        .min(editor.text.line_count().saturating_sub(1));
+    Some(Rect::new(
+        0.0,
+        preceding + BLOCK_TOP_PAD + line as f32 * metrics.line_height + 2.0,
+        1.5,
+        (metrics.line_height - 4.0).max(1.0),
+    ))
+}
+
+fn block_line_counts(
+    model: &dyn UiModel,
+    document_index: usize,
+    document: DocumentView<'_>,
+    editor: Option<EditorView<'_>>,
+    state: &ShellState,
+) -> Vec<usize> {
+    let mut caches = state.render_caches.borrow_mut();
+    (0..document.block_count)
+        .map(|index| {
+            if index == document.current_block_index && editor.is_some() {
+                editor.map_or(1, |editor| editor.text.line_count().max(1))
+            } else {
+                model
+                    .block(document_index, index)
+                    .map_or(1, |block| caches.counts.line_count(block))
+            }
+        })
+        .collect()
+}
+
+pub(super) fn language_label(block: BlockView<'_>) -> Cow<'_, str> {
+    if block.language.trim().eq_ignore_ascii_case("math") {
+        return Cow::Borrowed("Math");
+    }
+    let detected = Language::from_hint(block.language);
+    let effective = if detected == Language::Unknown && !block.language.trim().is_empty() {
+        Cow::Borrowed(block.language)
+    } else {
+        Cow::Borrowed(detected.display_name())
+    };
+    if block.language_auto {
+        Cow::Owned(format!("Auto · {effective}"))
+    } else {
+        effective
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn block_fill_follows_absolute_block_index_parity() {
+        let palette = crate::ThemeMode::Light.palette();
+
+        assert_eq!(block_fill(palette, 0), palette.editor_bg);
+        assert_eq!(block_fill(palette, 1), palette.block_alt_bg);
+        assert_eq!(block_fill(palette, 2), palette.editor_bg);
+        assert_eq!(block_fill(palette, 101), palette.block_alt_bg);
+    }
+
+    #[test]
+    fn gutter_chrome_follows_line_number_visibility() {
+        let block = Rect::new(10.0, 20.0, 300.0, 80.0);
+        let columns = EditorColumns {
+            number_right: 40.0,
+            text_left: 51.0,
+        };
+
+        let (tint, separator) = block_gutter_rects(block, columns, true)
+            .expect("visible line numbers must paint gutter chrome");
+        assert_eq!(tint, Rect::new(10.0, 20.0, 35.5, 80.0));
+        assert_eq!(separator, Rect::new(45.5, 20.0, 1.0, 80.0));
+        assert_eq!(block_gutter_rects(block, columns, false), None);
+    }
+
+    #[test]
+    fn semantic_runs_convert_unicode_character_offsets_to_safe_bytes() {
+        let line = "a界🙂z";
+        let runs = syntax_runs(
+            line,
+            &[Token {
+                start: 1,
+                end: 3,
+                kind: TokenKind::String,
+            }],
+        );
+
+        assert!(runs.iter().all(|run| {
+            line.is_char_boundary(run.byte_start) && line.is_char_boundary(run.byte_end)
+        }));
+        let unicode = runs
+            .iter()
+            .find(|run| run.kind == TokenKind::String)
+            .expect("Unicode token run is missing");
+        assert_eq!(&line[unicode.byte_start..unicode.byte_end], "界🙂");
+        assert_eq!(unicode.char_start, 1);
+    }
+
+    #[test]
+    fn semantic_runs_skip_tabs_and_clamp_invalid_token_offsets() {
+        let line = "界\t🙂z";
+        let runs = syntax_runs(
+            line,
+            &[
+                Token {
+                    start: 0,
+                    end: usize::MAX,
+                    kind: TokenKind::Comment,
+                },
+                Token {
+                    start: 4,
+                    end: 2,
+                    kind: TokenKind::String,
+                },
+            ],
+        );
+
+        assert_eq!(runs.len(), 2);
+        assert_eq!(&line[runs[0].byte_start..runs[0].byte_end], "界");
+        assert_eq!(&line[runs[1].byte_start..runs[1].byte_end], "🙂z");
+        assert!(runs.iter().all(|run| run.kind == TokenKind::Comment));
+    }
+
+    #[test]
+    fn stateful_runs_cover_block_comments_multiline_strings_and_markdown_fences() {
+        let rust_start = wisp_syntax::start_state(Language::Rust);
+        let rust_open = highlight_line(Language::Rust, "/* open", rust_start);
+        assert!(rust_open.next_state.is_quoted());
+        let rust_body = highlight_line(Language::Rust, "still comment", rust_open.next_state);
+        assert!(syntax_runs("still comment", &rust_body.tokens)
+            .iter()
+            .all(|run| run.kind == TokenKind::Comment));
+
+        let python_start = wisp_syntax::start_state(Language::Python);
+        let python_open = highlight_line(Language::Python, "\"\"\"doc", python_start);
+        assert!(python_open.next_state.is_quoted());
+        let python_body = highlight_line(Language::Python, "still doc", python_open.next_state);
+        assert!(syntax_runs("still doc", &python_body.tokens)
+            .iter()
+            .all(|run| run.kind == TokenKind::String));
+
+        let markdown_start = wisp_syntax::start_state(Language::Markdown);
+        let fence = highlight_line(Language::Markdown, "```rust", markdown_start);
+        assert!(fence.next_state.is_quoted());
+        let code = highlight_line(Language::Markdown, "fn main() {}", fence.next_state);
+        assert!(syntax_runs("fn main() {}", &code.tokens)
+            .iter()
+            .any(|run| run.kind == TokenKind::Keyword));
+    }
+
+    #[test]
+    fn truncated_lines_render_as_plain_text_and_preserve_input_state() {
+        let line = "x".repeat(wisp_syntax::MAX_LINE_CHARS + 1);
+        let input = wisp_syntax::start_state(Language::Rust);
+        let highlighted = highlight_line(Language::Rust, &line, input);
+        let runs = syntax_runs(&line, &highlighted.tokens);
+
+        assert!(highlighted.truncated);
+        assert_eq!(highlighted.next_state, input);
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].kind, TokenKind::Text);
+        assert_eq!(runs[0].byte_end, line.len());
+    }
+
+    #[test]
+    fn exact_boundary_rounding_advances_the_first_visible_line() {
+        let clip_top = 46.0_f32;
+        let line_height = 12.0_f32 * LINE_HEIGHT_RATIO;
+        let top = clip_top - 561.846_1_f32 + BLOCK_TOP_PAD;
+
+        assert_eq!(
+            (((clip_top - top) / line_height).floor() as usize),
+            29,
+            "the regression requires the quotient to round just below 30"
+        );
+        assert_eq!(first_visible_line(top, clip_top, line_height, 100), 30);
+
+        let clip_top = 54.0_f32;
+        let line_height = 14.0_f32 * LINE_HEIGHT_RATIO;
+        let top = clip_top - 51.076_92_f32 + BLOCK_TOP_PAD;
+        assert_eq!(
+            (((clip_top - top) / line_height).floor() as usize),
+            1,
+            "the second regression requires the quotient to round just below 2"
+        );
+        assert_eq!(line_bottom(top, 1, line_height), clip_top);
+        assert_eq!(first_visible_line(top, clip_top, line_height, 100), 2);
+    }
+
+    #[test]
+    fn wrap_line_segments_splits_long_lines_and_respects_toggle() {
+        let positions = vec![0.0, 10.0, 20.0, 30.0, 40.0, 50.0];
+        let unwrapped = wrap_line_segments(&positions, 25.0, false);
+        assert_eq!(unwrapped.len(), 1);
+        assert_eq!((unwrapped[0].char_start, unwrapped[0].char_end), (0, 5));
+
+        let wrapped = wrap_line_segments(&positions, 25.0, true);
+        assert_eq!(wrapped.len(), 3);
+        assert_eq!((wrapped[0].char_start, wrapped[0].char_end), (0, 2));
+        assert_eq!((wrapped[1].char_start, wrapped[1].char_end), (2, 4));
+        assert_eq!((wrapped[2].char_start, wrapped[2].char_end), (4, 5));
+
+        // Narrower than a single glyph must still advance by at least 1 char.
+        let narrow = wrap_line_segments(&positions, 4.0, true);
+        assert_eq!(narrow.len(), 5);
+        for (index, segment) in narrow.iter().enumerate() {
+            assert_eq!((segment.char_start, segment.char_end), (index, index + 1));
+        }
+    }
+}

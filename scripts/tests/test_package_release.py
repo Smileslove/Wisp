@@ -39,7 +39,7 @@ class PackageReleaseTests(unittest.TestCase):
         repo_root = SCRIPTS_DIR.parent
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            fake_exe = root / "jotray.exe"
+            fake_exe = root / "wisp.exe"
             fake_exe.write_bytes(b"MZ-fake-pe")
             out_dir = root / "dist"
 
@@ -61,7 +61,7 @@ class PackageReleaseTests(unittest.TestCase):
         repo_root = SCRIPTS_DIR.parent
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            fake_bin = root / "jotray"
+            fake_bin = root / "wisp"
             fake_bin.write_bytes(b"#!/bin/sh\necho ok\n")
             out_dir = root / "dist"
 

@@ -103,13 +103,13 @@
 ```sh
 git clone https://github.com/smileslove/wisp.git
 cd wisp
-cargo run -p jotray
+cargo run -p wisp
 ```
 
 开发调试时可指定隔离数据目录（不影响日常笔记）：
 
 ```sh
-cargo run -p jotray -- --data-dir /tmp/wisp-demo
+cargo run -p wisp -- --data-dir /tmp/wisp-demo
 ```
 
 ### macOS 一键打包并安装 `Wisp.app`
@@ -125,10 +125,10 @@ python3 scripts/package_macos.py --install
 内置基于真实原生渲染器的 2× Retina 离屏截图模式，不读写本地笔记：
 
 ```sh
-cargo run -p jotray -- --preview target/preview-dark.png
-cargo run -p jotray -- --preview target/preview-light.png --light
-cargo run -p jotray -- --preview target/preview-diff.png --scene tools-diff --light
-cargo run -p jotray -- --preview target/preview-palette.png --scene palette
+cargo run -p wisp -- --preview target/preview-dark.png
+cargo run -p wisp -- --preview target/preview-light.png --light
+cargo run -p wisp -- --preview target/preview-diff.png --scene tools-diff --light
+cargo run -p wisp -- --preview target/preview-palette.png --scene palette
 ```
 
 ---
@@ -169,12 +169,12 @@ cargo run -p jotray -- --preview target/preview-palette.png --scene palette
 
 ```text
 crates/
-├── jotray/           桌面主入口、事件循环、托盘常驻、全局快捷键、Diff/Math/命令面板集成
-├── jotray-core/      Block / Document / Workspace 数据模型、原子持久化与配置管理
-├── jotray-editor/    基于 Ropey 的编辑引擎、选区、撤销栈与窄 Diff 适配层
-├── jotray-syntax/    70+ 语言定义、Auto 自动检测与主题无关语义 Token 适配层
-├── jotray-format/    离线格式化注册表（WinC 严格 JSON + dprint 原生 Rust provider）
-└── jotray-ui/        原生 CPU 渲染外壳、双岛布局、主题系统、控件与工具箱视图
+├── wisp/           桌面主入口、事件循环、托盘常驻、全局快捷键、Diff/Math/命令面板集成
+├── wisp-core/      Block / Document / Workspace 数据模型、原子持久化与配置管理
+├── wisp-editor/    基于 Ropey 的编辑引擎、选区、撤销栈与窄 Diff 适配层
+├── wisp-syntax/    70+ 语言定义、Auto 自动检测与主题无关语义 Token 适配层
+├── wisp-format/    离线格式化注册表（WinC 严格 JSON + dprint 原生 Rust provider）
+└── wisp-ui/        原生 CPU 渲染外壳、双岛布局、主题系统、控件与工具箱视图
 assets/               纯 SVG 1.1 品牌矢量源文件、macOS .icns 与预览截图
 scripts/              SVG 图标生成、macOS 打包、上游校验与架构边界检查脚本
 vendor/winc/          按快照校验引入的 WinC 上游核心 crate（保留原始 LICENSE 与 NOTICE）

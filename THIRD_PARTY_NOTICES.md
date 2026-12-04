@@ -12,15 +12,15 @@ Licensed under the Apache License, Version 2.0.
   `vendor/winc/crates/winc-render/`, and `vendor/winc/crates/winc-emoji/`
   retain the original source files and crate manifests without modification.
 - `vendor/winc/Cargo.toml` is a reduced workspace manifest written for Wisp.
-- `crates/jotray-syntax/` is Wisp's host adapter around the unmodified
+- `crates/wisp-syntax/` is Wisp's host adapter around the unmodified
   `winc-syntax` API. It supplies stable language identities, bounded Auto
   detection, and theme-independent semantic tokens; it is not a copied fork of
   the upstream lexer.
-- `crates/jotray-format/` contains Wisp's dual-licensed provider boundary and
+- `crates/wisp-format/` contains Wisp's dual-licensed provider boundary and
   a thin adapter that calls the unmodified Apache-2.0 `winc-core` strict JSON
   formatter. WinC transaction types remain private to that adapter.
 - The themes, dimensions, icon drawing functions, shell layout, and settings panel in
-  `crates/jotray-ui/` adapt the corresponding Winc application code for a
+  `crates/wisp-ui/` adapt the corresponding Winc application code for a
   block-based notepad. Source and modification notices appear in those files.
 
 The original [LICENSE](vendor/winc/LICENSE) and [NOTICE](vendor/winc/NOTICE)

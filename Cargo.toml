@@ -1,14 +1,14 @@
 [workspace]
 resolver = "2"
-default-members = ["crates/jotray"]
+default-members = ["crates/wisp"]
 exclude = ["vendor/winc"]
 members = [
-    "crates/jotray-core",
-    "crates/jotray-syntax",
-    "crates/jotray-format",
-    "crates/jotray-editor",
-    "crates/jotray-ui",
-    "crates/jotray",
+    "crates/wisp-core",
+    "crates/wisp-syntax",
+    "crates/wisp-format",
+    "crates/wisp-editor",
+    "crates/wisp-ui",
+    "crates/wisp",
 ]
 
 [workspace.package]

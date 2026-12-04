@@ -25,17 +25,17 @@ class PackageMacosTests(unittest.TestCase):
         root = Path("/repo")
         self.assertEqual(
             package_macos.resolve_binary_path(root, "release"),
-            root / "target" / "release" / "jotray",
+            root / "target" / "release" / "wisp",
         )
         self.assertEqual(
             package_macos.resolve_binary_path(root, "release", "x86_64-apple-darwin"),
-            root / "target" / "x86_64-apple-darwin" / "release" / "jotray",
+            root / "target" / "x86_64-apple-darwin" / "release" / "wisp",
         )
 
     def test_info_plist_enables_lsuielement_and_high_dpi(self) -> None:
         plist = package_macos.build_info_plist("0.1.0")
         self.assertEqual(plist["CFBundleName"], "Wisp")
-        self.assertEqual(plist["CFBundleExecutable"], "jotray")
+        self.assertEqual(plist["CFBundleExecutable"], "wisp")
         self.assertEqual(plist["CFBundleIdentifier"], "io.github.smileslove.wisp")
         self.assertEqual(plist["CFBundleShortVersionString"], "0.1.0")
         self.assertIs(plist["LSUIElement"], True)
@@ -44,7 +44,7 @@ class PackageMacosTests(unittest.TestCase):
     def test_assemble_and_install_bundle_layout(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            fake_bin = root / "jotray"
+            fake_bin = root / "wisp"
             fake_bin.write_bytes(b"#!/bin/sh\necho ok\n")
             fake_icns = root / "AppIcon.icns"
             fake_icns.write_bytes(b"icns-placeholder")
@@ -58,13 +58,13 @@ class PackageMacosTests(unittest.TestCase):
             self.assertEqual(parsed["CFBundleShortVersionString"], "0.2.3")
             self.assertIs(parsed["LSUIElement"], True)
             self.assertEqual((bundle / "Contents" / "PkgInfo").read_bytes(), b"APPL????")
-            self.assertTrue((bundle / "Contents" / "MacOS" / "jotray").is_file())
+            self.assertTrue((bundle / "Contents" / "MacOS" / "wisp").is_file())
             self.assertTrue((bundle / "Contents" / "Resources" / "AppIcon.icns").is_file())
 
             install_dir = root / "Applications"
             installed = package_macos.install_bundle(bundle, install_dir)
             self.assertEqual(installed, install_dir / "Wisp.app")
-            self.assertTrue((installed / "Contents" / "MacOS" / "jotray").is_file())
+            self.assertTrue((installed / "Contents" / "MacOS" / "wisp").is_file())
 
 
 if __name__ == "__main__":

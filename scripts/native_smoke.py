@@ -21,7 +21,7 @@ def main():
     args = parser.parse_args()
     results = []
     for _ in range(args.runs):
-        with tempfile.TemporaryDirectory(prefix="jotray-native-probe-") as directory:
+        with tempfile.TemporaryDirectory(prefix="wisp-native-probe-") as directory:
             root = Path(directory)
             log_path = root / "startup.log"
             with log_path.open("w") as log:

@@ -20,7 +20,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 import package_macos  # noqa: E402
 
 APP_NAME = "Wisp"
-CARGO_BIN_NAME = "jotray"
+CARGO_BIN_NAME = "wisp"
 
 TARGET_PLATFORM_LABELS: dict[str, str] = {
     "aarch64-apple-darwin": "macos-arm64",
@@ -200,7 +200,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "--binary",
         type=Path,
         default=None,
-        help="Path to the compiled release binary (default: target/<target>/release/jotray[.exe]).",
+        help="Path to the compiled release binary (default: target/<target>/release/wisp[.exe]).",
     )
     parser.add_argument(
         "--output-dir",

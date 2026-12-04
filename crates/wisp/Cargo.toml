@@ -1,0 +1,36 @@
+[package]
+name = "wisp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Wisp - A lightweight, keyboard-first floating notepad for developers"
+
+[[bin]]
+name = "wisp"
+path = "src/main.rs"
+
+[dependencies]
+wisp-core.path = "../wisp-core"
+wisp-editor.path = "../wisp-editor"
+wisp-format.path = "../wisp-format"
+wisp-syntax.path = "../wisp-syntax"
+wisp-ui.path = "../wisp-ui"
+winit.workspace = true
+
+tracing.workspace = true
+tracing-subscriber.workspace = true
+chrono.workspace = true
+dirs.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+anyhow = "1.0"
+arboard = { version = "3", default-features = false }
+global-hotkey = "0.11"
+tray-icon = "0.28"
+png = "0.18"
+
+[dev-dependencies]
+tempfile.workspace = true

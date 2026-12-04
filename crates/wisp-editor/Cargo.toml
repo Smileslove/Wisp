@@ -1,0 +1,19 @@
+[package]
+name = "wisp-editor"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Editing engine for Wisp - handles text operations, undo/redo, and selection"
+
+[dependencies]
+wisp-core.path = "../wisp-core"
+
+ropey.workspace = true
+winc-core.workspace = true
+
+[lib]
+name = "wisp_editor"
+path = "src/lib.rs"

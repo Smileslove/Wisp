@@ -15,7 +15,7 @@ from pathlib import Path
 
 APP_NAME = "Wisp"
 BUNDLE_IDENTIFIER = "io.github.smileslove.wisp"
-EXECUTABLE_NAME = "jotray"
+EXECUTABLE_NAME = "wisp"
 MIN_MACOS_VERSION = "13.0"
 COPYRIGHT = "Copyright © 2026 smileslove"
 

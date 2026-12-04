@@ -19,10 +19,10 @@ def check_dependencies(metadata: dict) -> list[str]:
     errors = []
     members = set(metadata["workspace_members"])
     allowed_winc = {
-        "jotray-ui": {"winc-render"},
-        "jotray-syntax": {"winc-syntax"},
-        "jotray-format": {"winc-core"},
-        "jotray-editor": {"winc-core"},
+        "wisp-ui": {"winc-render"},
+        "wisp-syntax": {"winc-syntax"},
+        "wisp-format": {"winc-core"},
+        "wisp-editor": {"winc-core"},
     }
     for package in metadata["packages"]:
         if package["id"] not in members:
@@ -35,9 +35,9 @@ def check_dependencies(metadata: dict) -> list[str]:
             errors.append(
                 f"{name}: unexpected direct WinC dependencies: {', '.join(sorted(unexpected_winc))}"
             )
-        if name == "jotray-ui" and dependencies & {"jotray", "jotray-core", "jotray-editor"}:
-            errors.append("jotray-ui: rendering must depend on view contracts, not application/core/editor crates")
-        if name in {"jotray-core", "jotray-editor", "jotray-syntax", "jotray-format"} and dependencies & {"jotray", "jotray-ui"}:
+        if name == "wisp-ui" and dependencies & {"wisp", "wisp-core", "wisp-editor"}:
+            errors.append("wisp-ui: rendering must depend on view contracts, not application/core/editor crates")
+        if name in {"wisp-core", "wisp-editor", "wisp-syntax", "wisp-format"} and dependencies & {"wisp", "wisp-ui"}:
             errors.append(f"{name}: domain code must not depend on application or UI crates")
     return errors
 
@@ -120,26 +120,26 @@ def check_sources(root: Path) -> list[str]:
         if "target" in path.relative_to(root).parts:
             continue
         code = source_code(path.read_text())
-        backend = relative.startswith("crates/jotray-ui/src/backend/")
-        ui = relative.startswith("crates/jotray-ui/")
-        syntax_adapter = relative.startswith("crates/jotray-syntax/")
-        format_adapter = relative.startswith("crates/jotray-format/")
-        editor_adapter = relative.startswith("crates/jotray-editor/")
-        model = relative == "crates/jotray/src/model.rs" or relative.startswith("crates/jotray/src/model/")
+        backend = relative.startswith("crates/wisp-ui/src/backend/")
+        ui = relative.startswith("crates/wisp-ui/")
+        syntax_adapter = relative.startswith("crates/wisp-syntax/")
+        format_adapter = relative.startswith("crates/wisp-format/")
+        editor_adapter = relative.startswith("crates/wisp-editor/")
+        model = relative == "crates/wisp/src/model.rs" or relative.startswith("crates/wisp/src/model/")
         for line_number, line in enumerate(code.splitlines(), 1):
             if re.search(r"\bwinc_(?:render|emoji)\b", line) and not backend:
                 errors.append(f"{relative}:{line_number}: WinC types/calls belong only in the UI backend")
             if re.search(r"\bwinc_syntax\b", line) and not syntax_adapter:
                 errors.append(
-                    f"{relative}:{line_number}: WinC syntax types/calls belong only in jotray-syntax"
+                    f"{relative}:{line_number}: WinC syntax types/calls belong only in wisp-syntax"
                 )
             if re.search(r"\bwinc_core\b", line) and not (format_adapter or editor_adapter):
                 errors.append(
-                    f"{relative}:{line_number}: WinC core types/calls belong only in jotray-format or jotray-editor"
+                    f"{relative}:{line_number}: WinC core types/calls belong only in wisp-format or wisp-editor"
                 )
-            if ui and re.search(r"\bjotray_(?:core|editor)\b", line):
+            if ui and re.search(r"\bwisp_(?:core|editor)\b", line):
                 errors.append(f"{relative}:{line_number}: UI must use its own read-only view contracts")
-            if model and re.search(r"\bjotray_ui\b", line):
+            if model and re.search(r"\bwisp_ui\b", line):
                 errors.append(f"{relative}:{line_number}: AppModel must not import UI projection types")
         if ui and re.search(r"\bpub(?:\s*\([^)]*\))?\s+(?:use|type)\b[^;]*\bwinc_(?:render|emoji)\b", code):
             errors.append(f"{relative}: upstream WinC types must not be re-exported across the backend boundary")
@@ -154,7 +154,7 @@ def check_sources(root: Path) -> list[str]:
         if syntax_adapter:
             for offset in forbidden_winc_detection_references(code):
                 errors.append(
-                    f"{relative}:{source_line(code, offset)}: jotray-syntax host code must not "
+                    f"{relative}:{source_line(code, offset)}: wisp-syntax host code must not "
                     "reference winc_syntax::detect or winc_syntax::detect_with_first_line"
                 )
     return errors

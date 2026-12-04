@@ -1,0 +1,33 @@
+[package]
+name = "wisp-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+# This crate adapts Apache-2.0 Winc UI code; keep its licensing unambiguous.
+license = "Apache-2.0"
+repository.workspace = true
+authors.workspace = true
+description = "Winc-derived desktop shell for Wisp quick notes"
+
+[dependencies]
+wisp-syntax.path = "../wisp-syntax"
+
+winit.workspace = true
+winc-render.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSArray", "NSGeometry"] }
+objc2-app-kit = { version = "0.3", features = [
+    "NSApplication",
+    "NSEvent",
+    "NSRunningApplication",
+    "NSScreen",
+    "NSView",
+    "NSWindow",
+] }
+raw-window-handle = "0.6"
+
+[lib]
+name = "wisp_ui"
+path = "src/lib.rs"
