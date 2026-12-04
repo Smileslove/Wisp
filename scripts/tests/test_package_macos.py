@@ -23,9 +23,9 @@ class PackageMacosTests(unittest.TestCase):
 
     def test_info_plist_enables_lsuielement_and_high_dpi(self) -> None:
         plist = package_macos.build_info_plist("0.1.0")
-        self.assertEqual(plist["CFBundleName"], "Jotray")
+        self.assertEqual(plist["CFBundleName"], "Wisp")
         self.assertEqual(plist["CFBundleExecutable"], "jotray")
-        self.assertEqual(plist["CFBundleIdentifier"], "app.jotray.desktop")
+        self.assertEqual(plist["CFBundleIdentifier"], "io.github.smileslove.wisp")
         self.assertEqual(plist["CFBundleShortVersionString"], "0.1.0")
         self.assertIs(plist["LSUIElement"], True)
         self.assertIs(plist["NSHighResolutionCapable"], True)
@@ -38,7 +38,7 @@ class PackageMacosTests(unittest.TestCase):
             fake_icns = root / "AppIcon.icns"
             fake_icns.write_bytes(b"icns-placeholder")
 
-            bundle = root / "Jotray.app"
+            bundle = root / "Wisp.app"
             package_macos.assemble_bundle(fake_bin, fake_icns, "0.2.3", bundle)
 
             info_plist = bundle / "Contents" / "Info.plist"
@@ -52,7 +52,7 @@ class PackageMacosTests(unittest.TestCase):
 
             install_dir = root / "Applications"
             installed = package_macos.install_bundle(bundle, install_dir)
-            self.assertEqual(installed, install_dir / "Jotray.app")
+            self.assertEqual(installed, install_dir / "Wisp.app")
             self.assertTrue((installed / "Contents" / "MacOS" / "jotray").is_file())
 
 

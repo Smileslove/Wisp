@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 #[cfg(target_os = "macos")]
 const MACOS_AGENT_LABEL: &str = "app.jotray.desktop";
 #[cfg(target_os = "macos")]
-const MACOS_APPLICATIONS_BIN: &str = "/Applications/Jotray.app/Contents/MacOS/jotray";
+const MACOS_APPLICATIONS_BIN: &str = "/Applications/Wisp.app/Contents/MacOS/jotray";
 
 /// Check whether Launch at Login is currently registered in the OS user profile.
 pub(crate) fn is_enabled() -> bool {
@@ -54,7 +54,7 @@ fn resolve_launch_executable() -> Result<PathBuf> {
     #[cfg(target_os = "macos")]
     {
         // If running from an installed `.app` bundle, keep its exact executable;
-        // otherwise prefer `/Applications/Jotray.app` if installed.
+        // otherwise prefer `/Applications/Wisp.app` if installed.
         let current_str = current.to_string_lossy();
         if current_str.contains(".app/Contents/MacOS/") {
             return Ok(current);
@@ -120,7 +120,7 @@ fn render_entry_contents(executable: &Path) -> String {
     format!(
         "[Desktop Entry]\n\
          Type=Application\n\
-         Name=Jotray\n\
+         Name=Wisp\n\
          Exec=\"{exe}\"\n\
          X-GNOME-Autostart-enabled=true\n"
     )
@@ -152,12 +152,12 @@ mod tests {
             .path()
             .join("LaunchAgents")
             .join("app.jotray.desktop.plist");
-        let exe = Path::new("/Applications/Jotray.app/Contents/MacOS/jotray");
+        let exe = Path::new("/Applications/Wisp.app/Contents/MacOS/jotray");
 
         write_entry_at(&entry, exe).expect("write autostart entry");
         assert!(entry.is_file());
         let body = fs::read_to_string(&entry).expect("read entry");
-        assert!(body.contains("/Applications/Jotray.app/Contents/MacOS/jotray"));
+        assert!(body.contains("/Applications/Wisp.app/Contents/MacOS/jotray"));
         #[cfg(target_os = "macos")]
         {
             assert!(body.contains("<key>RunAtLoad</key>"));

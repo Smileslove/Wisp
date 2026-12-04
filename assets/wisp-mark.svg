@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 480" width="720" height="480">
+  <defs>
+    <!-- Pure SVG 1.1 Blue-to-Pink Wisp mark (local coordinates, zero filters, zero transforms) -->
+    <!-- Offset from 1024x1024 icon: dx = -152, dy = -277 -->
+    <linearGradient id="leg2Grad" x1="210" y1="441" x2="368" y2="29" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1D63ED"/>
+      <stop offset="35%" stop-color="#2B74F8"/>
+      <stop offset="72%" stop-color="#587CFA"/>
+      <stop offset="100%" stop-color="#8FA4FF"/>
+    </linearGradient>
+
+    <linearGradient id="leg3Grad" x1="352" y1="29" x2="508" y2="441" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8EA5FF"/>
+      <stop offset="28%" stop-color="#8A76FA"/>
+      <stop offset="65%" stop-color="#B96DF5"/>
+      <stop offset="100%" stop-color="#DF6AD4"/>
+    </linearGradient>
+
+    <linearGradient id="leg1Grad" x1="44" y1="29" x2="266" y2="445" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#BAE6FD"/>
+      <stop offset="24%" stop-color="#60C8FF"/>
+      <stop offset="62%" stop-color="#3B93FF"/>
+      <stop offset="100%" stop-color="#58B0FF"/>
+    </linearGradient>
+
+    <linearGradient id="leg4Grad" x1="454" y1="445" x2="676" y2="29" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#DC74E6"/>
+      <stop offset="32%" stop-color="#EE72C7"/>
+      <stop offset="68%" stop-color="#F88EC3"/>
+      <stop offset="100%" stop-color="#FFD4E8"/>
+    </linearGradient>
+
+    <radialGradient id="bendDepthL" cx="284" cy="271" r="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0A1A4F" stop-opacity="0.24"/>
+      <stop offset="60%" stop-color="#0A1A4F" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#0A1A4F" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="bendDepthM" cx="360" cy="185" r="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E1148" stop-opacity="0.22"/>
+      <stop offset="60%" stop-color="#1E1148" stop-opacity="0.05"/>
+      <stop offset="100%" stop-color="#1E1148" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="bendDepthR" cx="436" cy="271" r="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3B0A35" stop-opacity="0.22"/>
+      <stop offset="60%" stop-color="#3B0A35" stop-opacity="0.05"/>
+      <stop offset="100%" stop-color="#3B0A35" stop-opacity="0"/>
+    </radialGradient>
+
+    <clipPath id="leg2Clip">
+      <path d="M 171.3 363.9 L 303.3 65.9 A 62 62 0 0 1 416.7 116.1 L 284.7 414.1 A 62 62 0 0 1 171.3 363.9 Z"/>
+    </clipPath>
+    <clipPath id="leg3Clip">
+      <path d="M 416.7 65.9 L 548.7 363.9 A 62 62 0 0 1 435.3 414.1 L 303.3 116.1 A 62 62 0 0 1 416.7 65.9 Z"/>
+    </clipPath>
+  </defs>
+
+  <!-- Leg 2 -->
+  <path d="M 171.3 363.9 L 303.3 65.9 A 62 62 0 0 1 416.7 116.1 L 284.7 414.1 A 62 62 0 0 1 171.3 363.9 Z"
+        fill="url(#leg2Grad)"/>
+  <g clip-path="url(#leg2Clip)">
+    <circle cx="284" cy="271" r="128" fill="url(#bendDepthL)"/>
+    <circle cx="360" cy="185" r="120" fill="url(#bendDepthM)"/>
+  </g>
+
+  <!-- Leg 3 -->
+  <path d="M 416.7 65.9 L 548.7 363.9 A 62 62 0 0 1 435.3 414.1 L 303.3 116.1 A 62 62 0 0 1 416.7 65.9 Z"
+        fill="url(#leg3Grad)"
+        opacity="0.95"/>
+  <g clip-path="url(#leg3Clip)">
+    <circle cx="436" cy="271" r="128" fill="url(#bendDepthR)"/>
+  </g>
+
+  <!-- Leg 1 -->
+  <path d="M 40 29 L 110 29 C 142 29, 164 47, 178 79 L 284.7 363.9 A 62 62 0 0 1 171.3 414.1 L 50 85 C 38 53, 32 29, 40 29 Z"
+        fill="url(#leg1Grad)"
+        opacity="0.96"/>
+
+  <!-- Leg 4 -->
+  <path d="M 435.3 363.9 L 542 79 C 556 47, 578 29, 610 29 L 680 29 C 688 29, 682 53, 670 85 L 548.7 414.1 A 62 62 0 0 1 435.3 363.9 Z"
+        fill="url(#leg4Grad)"
+        opacity="0.96"/>
+</svg>

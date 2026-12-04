@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build, bundle, sign, and optionally install macOS Jotray.app."""
+"""Build, bundle, sign, and optionally install macOS Wisp.app."""
 
 from __future__ import annotations
 
@@ -13,10 +13,11 @@ import sys
 import tomllib
 from pathlib import Path
 
-APP_NAME = "Jotray"
-BUNDLE_IDENTIFIER = "app.jotray.desktop"
+APP_NAME = "Wisp"
+BUNDLE_IDENTIFIER = "io.github.smileslove.wisp"
 EXECUTABLE_NAME = "jotray"
 MIN_MACOS_VERSION = "13.0"
+COPYRIGHT = "Copyright © 2026 smileslove"
 
 
 def read_workspace_version(cargo_toml: Path) -> str:
@@ -43,6 +44,7 @@ def build_info_plist(version: str) -> dict[str, object]:
         "LSMinimumSystemVersion": MIN_MACOS_VERSION,
         "LSUIElement": True,
         "NSHighResolutionCapable": True,
+        "NSHumanReadableCopyright": COPYRIGHT,
         "NSSupportsAutomaticGraphicsSwitching": True,
     }
 

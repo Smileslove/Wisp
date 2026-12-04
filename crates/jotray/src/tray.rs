@@ -50,7 +50,7 @@ impl TrayController {
             None,
         );
         let settings_item = MenuItem::with_id(MenuId::new(MENU_SETTINGS_ID), "设置…", true, None);
-        let quit_item = MenuItem::with_id(MenuId::new(MENU_QUIT_ID), "退出 Jotray", true, None);
+        let quit_item = MenuItem::with_id(MenuId::new(MENU_QUIT_ID), "退出 Wisp", true, None);
 
         let menu = Menu::new();
         menu.append(&toggle_item)
@@ -71,7 +71,7 @@ impl TrayController {
         let icon = build_tray_icon()?;
         let builder = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
-            .with_tooltip("Jotray")
+            .with_tooltip("Wisp")
             .with_menu_on_left_click(cfg!(target_os = "macos"));
 
         #[cfg(target_os = "macos")]
@@ -132,50 +132,68 @@ impl TrayController {
 fn toggle_menu_label(hotkey_display: &str) -> String {
     let trimmed = hotkey_display.trim();
     if trimmed.is_empty() || trimmed == "未设置" {
-        "显示 / 隐藏 Jotray".to_owned()
+        "显示 / 隐藏 Wisp".to_owned()
     } else {
-        format!("显示 / 隐藏 Jotray ({trimmed})")
+        format!("显示 / 隐藏 Wisp ({trimmed})")
     }
 }
 
-/// Generate a crisp 32×32 monochrome template notepad icon (no external asset files required).
+/// Generate a crisp 32×32 anti-aliased monochrome Wisp ribbon-"W" template icon.
 fn build_tray_icon() -> Result<Icon> {
     const SIZE: usize = 32;
+    const RADIUS: f32 = 1.85;
+    const AA: f32 = 0.85;
+    const SEGMENTS: [((f32, f32), (f32, f32)); 4] = [
+        ((4.8, 9.2), (10.4, 22.8)),
+        ((10.4, 22.8), (16.0, 12.2)),
+        ((16.0, 12.2), (21.6, 22.8)),
+        ((21.6, 22.8), (27.2, 9.2)),
+    ];
+
     let mut rgba = vec![0_u8; SIZE * SIZE * 4];
-    let mut set_px = |x: usize, y: usize, alpha: u8| {
-        if x < SIZE && y < SIZE {
-            let idx = (y * SIZE + x) * 4;
-            rgba[idx] = 0;
-            rgba[idx + 1] = 0;
-            rgba[idx + 2] = 0;
-            rgba[idx + 3] = alpha;
-        }
-    };
-
-    // Rounded notepad frame: x in [5..=26], y in [4..=27], stroke thickness 2px.
-    for y in 4..=27 {
-        for x in 5..=26 {
-            let corner = (x <= 6 || x >= 25) && (y <= 5 || y >= 26);
-            if corner {
-                continue;
+    for y in 0..SIZE {
+        let py = y as f32 + 0.5;
+        for x in 0..SIZE {
+            let px = x as f32 + 0.5;
+            let mut min_dist = f32::MAX;
+            for &(a, b) in &SEGMENTS {
+                let d = distance_to_segment(px, py, a.0, a.1, b.0, b.1);
+                if d < min_dist {
+                    min_dist = d;
+                }
             }
-            let border = x <= 6 || x >= 25 || y <= 5 || y >= 26;
-            if border {
-                set_px(x, y, 255);
+            let cov = smoothstep(RADIUS + AA, RADIUS - AA, min_dist);
+            if cov > 0.0 {
+                let idx = (y * SIZE + x) * 4;
+                rgba[idx] = 0;
+                rgba[idx + 1] = 0;
+                rgba[idx + 2] = 0;
+                rgba[idx + 3] = (cov * 255.0).round().clamp(0.0, 255.0) as u8;
             }
-        }
-    }
-
-    // Three horizontal note lines inside the frame.
-    for &(line_y, end_x) in &[(11_usize, 21_usize), (16, 21), (21, 17)] {
-        for x in 10..=end_x {
-            set_px(x, line_y, 235);
-            set_px(x, line_y + 1, 235);
         }
     }
 
     Icon::from_rgba(rgba, SIZE as u32, SIZE as u32)
         .map_err(|error| anyhow!("无法构建托盘图标：{error}"))
+}
+
+fn distance_to_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let abx = bx - ax;
+    let aby = by - ay;
+    let denom = abx * abx + aby * aby;
+    let t = if denom > 1e-6 {
+        (((px - ax) * abx + (py - ay) * aby) / denom).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let cx = ax + abx * t;
+    let cy = ay + aby * t;
+    (px - cx).hypot(py - cy)
+}
+
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 #[cfg(test)]
@@ -185,9 +203,9 @@ mod tests {
     #[test]
     fn tray_icon_builds_and_label_reflects_hotkey() -> Result<()> {
         let _icon = build_tray_icon()?;
-        assert_eq!(toggle_menu_label(""), "显示 / 隐藏 Jotray");
-        assert_eq!(toggle_menu_label("未设置"), "显示 / 隐藏 Jotray");
-        assert_eq!(toggle_menu_label("⌘⇧D"), "显示 / 隐藏 Jotray (⌘⇧D)");
+        assert_eq!(toggle_menu_label(""), "显示 / 隐藏 Wisp");
+        assert_eq!(toggle_menu_label("未设置"), "显示 / 隐藏 Wisp");
+        assert_eq!(toggle_menu_label("⌘⇧D"), "显示 / 隐藏 Wisp (⌘⇧D)");
         Ok(())
     }
 }

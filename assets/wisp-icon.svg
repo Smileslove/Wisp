@@ -1,0 +1,213 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <!-- Pure SVG 1.1 icon (zero <filter>, zero <g transform>, 100% cross-engine fidelity) -->
+    <clipPath id="tileClip">
+      <rect x="100" y="100" width="824" height="824" rx="186" ry="186"/>
+    </clipPath>
+
+    <!-- Deep midnight obsidian-navy tile background -->
+    <linearGradient id="bgGrad" x1="512" y1="100" x2="512" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#171E34"/>
+      <stop offset="50%" stop-color="#0E1322"/>
+      <stop offset="100%" stop-color="#080B14"/>
+    </linearGradient>
+
+    <!-- Subtle top sheen on tile -->
+    <radialGradient id="topSheen" cx="512" cy="120" r="560" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#485E94" stop-opacity="0.30"/>
+      <stop offset="55%" stop-color="#1D2742" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#080B14" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Whisper-thin top bevel rim -->
+    <linearGradient id="rimGrad" x1="512" y1="100" x2="512" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#9CB4E8" stop-opacity="0.40"/>
+      <stop offset="18%" stop-color="#5E73A3" stop-opacity="0.14"/>
+      <stop offset="76%" stop-color="#1F283D" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#04060B" stop-opacity="0.48"/>
+    </linearGradient>
+
+    <!-- Blue-to-Pink ambient aurora backlights -->
+    <radialGradient id="glowBlue" cx="356" cy="586" r="290" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.34"/>
+      <stop offset="45%" stop-color="#2563EB" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#1D4ED8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowViolet" cx="512" cy="444" r="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8B5CF6" stop-opacity="0.24"/>
+      <stop offset="55%" stop-color="#6366F1" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#6366F1" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowPink" cx="672" cy="572" r="295" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F472B6" stop-opacity="0.34"/>
+      <stop offset="45%" stop-color="#EC4899" stop-opacity="0.13"/>
+      <stop offset="100%" stop-color="#DB2777" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Blue -> Pink seamless satin-ribbon gradients -->
+    <!-- Leg 2 (back-left ascending: deep royal blue -> vibrant cobalt -> periwinkle blue) -->
+    <linearGradient id="leg2Grad" x1="362" y1="718" x2="520" y2="306" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1D63ED"/>
+      <stop offset="35%" stop-color="#2B74F8"/>
+      <stop offset="72%" stop-color="#587CFA"/>
+      <stop offset="100%" stop-color="#8FA4FF"/>
+    </linearGradient>
+
+    <!-- Leg 3 (inner-right descending: periwinkle blue -> lavender -> orchid -> rose pink) -->
+    <linearGradient id="leg3Grad" x1="504" y1="306" x2="660" y2="718" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8EA5FF"/>
+      <stop offset="28%" stop-color="#8A76FA"/>
+      <stop offset="65%" stop-color="#B96DF5"/>
+      <stop offset="100%" stop-color="#DF6AD4"/>
+    </linearGradient>
+
+    <!-- Leg 1 (front-left descending: airy sky blue -> electric azure -> luminous blue) -->
+    <linearGradient id="leg1Grad" x1="196" y1="306" x2="418" y2="722" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#BAE6FD"/>
+      <stop offset="24%" stop-color="#60C8FF"/>
+      <stop offset="62%" stop-color="#3B93FF"/>
+      <stop offset="100%" stop-color="#58B0FF"/>
+    </linearGradient>
+
+    <!-- Leg 4 (front-right uplifting: orchid pink -> sakura rose -> warm blush pink) -->
+    <linearGradient id="leg4Grad" x1="606" y1="722" x2="828" y2="306" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#DC74E6"/>
+      <stop offset="32%" stop-color="#EE72C7"/>
+      <stop offset="68%" stop-color="#F88EC3"/>
+      <stop offset="100%" stop-color="#FFD4E8"/>
+    </linearGradient>
+
+    <!-- Soft organic depth gradients at fold transitions (radial, zero hard edges) -->
+    <radialGradient id="bendDepthL" cx="436" cy="548" r="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0A1A4F" stop-opacity="0.30"/>
+      <stop offset="60%" stop-color="#0A1A4F" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#0A1A4F" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="bendDepthM" cx="512" cy="462" r="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E1148" stop-opacity="0.26"/>
+      <stop offset="60%" stop-color="#1E1148" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#1E1148" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="bendDepthR" cx="588" cy="548" r="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3B0A35" stop-opacity="0.28"/>
+      <stop offset="60%" stop-color="#3B0A35" stop-opacity="0.07"/>
+      <stop offset="100%" stop-color="#3B0A35" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Subtle outer specular sheen (open curves only, never boxing the bends) -->
+    <linearGradient id="edgeGlowL" x1="196" y1="306" x2="360" y2="710" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.50"/>
+      <stop offset="55%" stop-color="#FFFFFF" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="edgeGlowR" x1="828" y1="306" x2="664" y2="710" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFF5FA" stop-opacity="0.52"/>
+      <stop offset="55%" stop-color="#FFF5FA" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#FFF5FA" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Clip paths for organic bend shading so shadows stay strictly inside lower legs -->
+    <clipPath id="leg2Clip">
+      <path d="M 323.3 640.9 L 455.3 342.9 A 62 62 0 0 1 568.7 393.1 L 436.7 691.1 A 62 62 0 0 1 323.3 640.9 Z"/>
+    </clipPath>
+    <clipPath id="leg3Clip">
+      <path d="M 568.7 342.9 L 700.7 640.9 A 62 62 0 0 1 587.3 691.1 L 455.3 393.1 A 62 62 0 0 1 568.7 342.9 Z"/>
+    </clipPath>
+  </defs>
+
+  <!-- Squircle Tile (macOS standard 824x824 centered, clean transparent margin) -->
+  <rect x="100" y="100" width="824" height="824" rx="186" ry="186" fill="url(#bgGrad)"/>
+
+  <!-- Clipped interior of tile -->
+  <g clip-path="url(#tileClip)">
+    <!-- Subtle top sheen -->
+    <rect x="100" y="100" width="824" height="824" fill="url(#topSheen)"/>
+
+    <!-- Blue-to-Pink ambient aurora backlights -->
+    <circle cx="356" cy="586" r="290" fill="url(#glowBlue)"/>
+    <circle cx="512" cy="444" r="240" fill="url(#glowViolet)"/>
+    <circle cx="672" cy="572" r="295" fill="url(#glowPink)"/>
+
+    <!--
+      Bold Proportional "W" Satin Ribbon (79% tile width, 51% tile height, r=62):
+      - Left valley center:  (380, 666) -> bottom y = 728
+      - Center peak center:  (512, 368) -> top    y = 306
+      - Right valley center: (644, 666) -> bottom y = 728
+      - Symmetric leg angle: +/- 23.89 deg
+    -->
+
+    <!-- Leg 2: Inner-left ascending ribbon -->
+    <path d="M 323.3 640.9
+             L 455.3 342.9
+             A 62 62 0 0 1 568.7 393.1
+             L 436.7 691.1
+             A 62 62 0 0 1 323.3 640.9 Z"
+          fill="url(#leg2Grad)"/>
+
+    <!-- Smooth radial fold shadows strictly clipped inside Leg 2 -->
+    <g clip-path="url(#leg2Clip)">
+      <circle cx="436" cy="548" r="128" fill="url(#bendDepthL)"/>
+      <circle cx="512" cy="462" r="120" fill="url(#bendDepthM)"/>
+    </g>
+
+    <!-- Leg 3: Inner-right descending ribbon -->
+    <path d="M 568.7 342.9
+             L 700.7 640.9
+             A 62 62 0 0 1 587.3 691.1
+             L 455.3 393.1
+             A 62 62 0 0 1 568.7 342.9 Z"
+          fill="url(#leg3Grad)"
+          opacity="0.95"/>
+
+    <!-- Smooth radial fold shadow strictly clipped inside Leg 3 -->
+    <g clip-path="url(#leg3Clip)">
+      <circle cx="588" cy="548" r="128" fill="url(#bendDepthR)"/>
+    </g>
+
+    <!-- Leg 1: Front-left sweeping ribbon (top-left flat entry -> left valley) -->
+    <path d="M 192 306
+             L 262 306
+             C 294 306, 316 324, 330 356
+             L 436.7 640.9
+             A 62 62 0 0 1 323.3 691.1
+             L 202 362
+             C 190 330, 184 306, 192 306 Z"
+          fill="url(#leg1Grad)"
+          opacity="0.96"/>
+
+    <!-- Soft open-edge highlight on Leg 1 upper rim -->
+    <path d="M 195 308
+             L 262 308
+             C 292 308, 314 326, 328 358
+             L 394 532"
+          fill="none"
+          stroke="url(#edgeGlowL)"
+          stroke-width="2.5"
+          stroke-linecap="round"/>
+
+    <!-- Leg 4: Front-right uplifting ribbon (right valley -> top-right blush pink tip) -->
+    <path d="M 587.3 640.9
+             L 694 356
+             C 708 324, 730 306, 762 306
+             L 832 306
+             C 840 306, 834 330, 822 362
+             L 700.7 691.1
+             A 62 62 0 0 1 587.3 640.9 Z"
+          fill="url(#leg4Grad)"
+          opacity="0.96"/>
+
+    <!-- Soft open-edge highlight on Leg 4 upper rim -->
+    <path d="M 829 308
+             L 762 308
+             C 732 308, 710 326, 696 358
+             L 630 532"
+          fill="none"
+          stroke="url(#edgeGlowR)"
+          stroke-width="2.5"
+          stroke-linecap="round"/>
+
+    <!-- Inner bevel rim stroke -->
+    <rect x="102" y="102" width="820" height="820" rx="184" ry="184"
+          fill="none" stroke="url(#rimGrad)" stroke-width="4"/>
+  </g>
+</svg>

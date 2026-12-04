@@ -91,7 +91,7 @@ bindings! {
     (DeleteLine, KeyK, true, true, false, "编辑", "删除当前行", "⌘⇧K", "Ctrl+Shift+K"),
     (Format, KeyF, false, true, true, "编辑", "格式化选区 / 当前块", "⇧⌥F", "Shift+Alt+F"),
     (ToggleWordWrap, KeyZ, false, false, true, "编辑", "切换自动换行", "⌥Z", "Alt+Z"),
-    (Quit, KeyQ, true, false, false, "界面", "退出 Jotray", "⌘Q", "Ctrl+Q"),
+    (Quit, KeyQ, true, false, false, "界面", "退出 Wisp", "⌘Q", "Ctrl+Q"),
 }
 
 pub(crate) fn primary_pressed(modifiers: ModifiersState) -> bool {

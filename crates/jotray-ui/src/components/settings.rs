@@ -1977,7 +1977,7 @@ fn draw_global_hotkey_section(
         metrics.font(),
         top.x,
         centered_baseline(frame, FontKind::Ui, metrics.font(), top),
-        "呼出 / 隐藏 Jotray",
+        "呼出 / 隐藏 Wisp",
         top.w,
         palette.text,
         clip,

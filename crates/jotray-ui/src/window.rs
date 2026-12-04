@@ -172,7 +172,7 @@ impl Window {
         let attributes = WindowAttributes::default()
             .with_inner_size(LogicalSize::new(width, height))
             .with_min_inner_size(LogicalSize::new(640_u32, 420_u32))
-            .with_title("Jotray")
+            .with_title("Wisp")
             .with_resizable(true);
         #[cfg(target_os = "macos")]
         let attributes = {
