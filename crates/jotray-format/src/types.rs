@@ -270,7 +270,7 @@ pub struct FormatterDescriptor {
     pub selection: bool,
     /// Whether an automatic language may route to this provider.
     pub auto_safe: bool,
-    /// Whether the provider runs inside the Jotray process.
+    /// Whether the provider runs inside the Wisp process.
     pub built_in: bool,
 }
 

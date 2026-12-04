@@ -57,7 +57,7 @@ const SIDEBAR_GRAB: f32 = 6.0;
 pub fn run_desktop(data_dir: Option<PathBuf>) -> Result<()> {
     let instance_dir = match &data_dir {
         Some(path) => path.clone(),
-        None => Storage::default_path().context("failed to resolve Jotray data directory")?,
+        None => Storage::default_path().context("failed to resolve Wisp data directory")?,
     };
     let pending_instance = match PendingSingleInstance::acquire(&instance_dir)? {
         InstanceAcquire::Primary(pending) => pending,
@@ -65,7 +65,7 @@ pub fn run_desktop(data_dir: Option<PathBuf>) -> Result<()> {
             tracing::info!(
                 notified,
                 data_dir = %instance_dir.display(),
-                "Jotray is already running; activated existing instance and exiting"
+                "Wisp is already running; activated existing instance and exiting"
             );
             return Ok(());
         }
@@ -94,7 +94,7 @@ pub fn run_desktop(data_dir: Option<PathBuf>) -> Result<()> {
     hotkey::install_event_handler(Arc::clone(&hotkey_dispatch), move || {
         let _ = hotkey_proxy.send_event(AppEvent::GlobalHotkeyToggle);
     });
-    let mut app = JotrayApp::new(session, worker, format_worker);
+    let mut app = WispApp::new(session, worker, format_worker);
     app.hotkey_dispatch = Some(hotkey_dispatch);
     app.event_proxy = Some(proxy);
     let event_result = event_loop.run_app(&mut app);
@@ -121,10 +121,10 @@ pub fn run_desktop(data_dir: Option<PathBuf>) -> Result<()> {
     if app.session.needs_save() {
         app.session
             .save()
-            .context("failed to save Jotray state after the event loop stopped")?;
+            .context("failed to save Wisp state after the event loop stopped")?;
     }
     if let Some(error) = app.fatal_error.take() {
-        bail!("failed to run Jotray: {error}");
+        bail!("failed to run Wisp: {error}");
     }
     if let Some(error) = worker_error {
         return Err(error).context("background writer stopped unexpectedly");
@@ -160,7 +160,7 @@ enum EditorDrag {
     },
 }
 
-struct JotrayApp {
+struct WispApp {
     session: PersistentSession,
     worker: SaveWorker,
     format_worker: FormatWorker,
@@ -209,7 +209,7 @@ struct JotrayApp {
     fatal_error: Option<String>,
 }
 
-impl JotrayApp {
+impl WispApp {
     fn new(session: PersistentSession, worker: SaveWorker, format_worker: FormatWorker) -> Self {
         let theme = theme_from_config(&session.config.theme);
         let mut shell = ShellState::new(theme);
@@ -273,7 +273,7 @@ impl JotrayApp {
 
     fn fail(&mut self, event_loop: &ActiveEventLoop, error: impl std::fmt::Display) {
         let error = error.to_string();
-        tracing::error!(%error, "Fatal Jotray runtime error");
+        tracing::error!(%error, "Fatal Wisp runtime error");
         self.fatal_error = Some(error);
         event_loop.exit();
     }
@@ -358,7 +358,7 @@ impl JotrayApp {
         self.editor_drag = None;
         self.drag_scrolled_at = None;
         if let Err(error) = self.save_now() {
-            tracing::error!(%error, "Background save failed while hiding Jotray");
+            tracing::error!(%error, "Background save failed while hiding Wisp");
         }
         if let Some(window) = &self.window {
             if deactivate_app {
@@ -430,7 +430,7 @@ impl JotrayApp {
             Err(error) => {
                 self.closing = false;
                 // A failed save deliberately prevents exit and retains dirty state.
-                tracing::error!(%error, "Could not save notes; keeping Jotray open");
+                tracing::error!(%error, "Could not save notes; keeping Wisp open");
                 self.request_redraw();
             }
         }
@@ -3158,7 +3158,7 @@ impl JotrayApp {
     }
 }
 
-impl ApplicationHandler<AppEvent> for JotrayApp {
+impl ApplicationHandler<AppEvent> for WispApp {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: AppEvent) {
         match event {
             AppEvent::FontsLoaded => self.request_redraw(),
@@ -3288,7 +3288,7 @@ impl ApplicationHandler<AppEvent> for JotrayApp {
         }
         self.shell.request_reveal_caret();
         self.request_redraw();
-        tracing::info!("Native Jotray window and WinC renderer are ready");
+        tracing::info!("Native Wisp window and WinC renderer are ready");
     }
 
     fn window_event(
@@ -3525,7 +3525,7 @@ impl ApplicationHandler<AppEvent> for JotrayApp {
         if let Err(error) = result {
             // Stale hit regions or another recoverable controller error must not close the
             // window and discard unsaved edits. Surface it and keep the event loop alive.
-            tracing::error!(%error, "Jotray interaction failed");
+            tracing::error!(%error, "Wisp interaction failed");
             self.action_error = Some(concise_error(&error));
             self.request_redraw();
         }
@@ -3662,9 +3662,9 @@ mod tests {
     use std::time::{Duration, Instant};
     use winit::keyboard::KeyCode;
 
-    fn offscreen_app(directory: &std::path::Path) -> Result<JotrayApp> {
+    fn offscreen_app(directory: &std::path::Path) -> Result<WispApp> {
         let session = PersistentSession::load(Some(directory))?;
-        let mut app = JotrayApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+        let mut app = WispApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
         app.renderer = Some(
             UiRenderer::offscreen(1100.0, 740.0, 1.0, app.shell.theme)
                 .map_err(anyhow::Error::msg)?,
@@ -3672,7 +3672,7 @@ mod tests {
         Ok(app)
     }
 
-    fn click_painted_action(app: &mut JotrayApp, action: UiAction) -> Result<()> {
+    fn click_painted_action(app: &mut WispApp, action: UiAction) -> Result<()> {
         app.redraw()?;
         let (rect, _) = app
             .shell
@@ -3684,7 +3684,7 @@ mod tests {
         app.handle_pointer_down()
     }
 
-    fn painted_action_count(app: &mut JotrayApp, action: UiAction) -> Result<usize> {
+    fn painted_action_count(app: &mut WispApp, action: UiAction) -> Result<usize> {
         app.redraw()?;
         Ok(app
             .shell
@@ -3694,7 +3694,7 @@ mod tests {
             .count())
     }
 
-    fn wait_for_format(app: &mut JotrayApp) -> Result<()> {
+    fn wait_for_format(app: &mut WispApp) -> Result<()> {
         let deadline = Instant::now() + Duration::from_secs(2);
         while app.active_format_request.is_some() {
             app.finish_format()?;
@@ -3735,14 +3735,14 @@ mod tests {
     fn bundled_javascript_formatter_uses_the_same_undoable_runtime_path() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let mut app = offscreen_app(directory.path())?;
-        let compact = "const note={title:'Jotray',local:true};";
+        let compact = "const note={title:'Wisp',local:true};";
         app.session.model.set_language("javascript")?;
         app.session.model.insert(compact)?;
 
         app.run_command(Command::Format)?;
         wait_for_format(&mut app)?;
 
-        let formatted = "const note = { title: \"Jotray\", local: true };";
+        let formatted = "const note = { title: \"Wisp\", local: true };";
         assert_eq!(app.session.model.editor()?.get_content(), formatted);
         assert!(app.session.model.undo()?);
         assert_eq!(app.session.model.editor()?.get_content(), compact);
@@ -4174,7 +4174,7 @@ mod tests {
         }
     }
 
-    fn key(app: &mut JotrayApp, code: KeyCode, logical: Key, text: Option<&str>) -> Result<()> {
+    fn key(app: &mut WispApp, code: KeyCode, logical: Key, text: Option<&str>) -> Result<()> {
         app.handle_key_input(&logical, PhysicalKey::Code(code), text)
     }
 
@@ -4508,7 +4508,7 @@ mod tests {
     fn hiding_search_returns_input_to_a_visible_editor() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let session = PersistentSession::load(Some(directory.path()))?;
-        let mut app = JotrayApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+        let mut app = WispApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
         app.apply_ui_action(UiAction::ShowSearch)?;
         app.shell.set_preedit("输入中".to_owned(), Some((0, 3)));
         assert!(app.shell.search_focused);
@@ -4537,7 +4537,7 @@ mod tests {
             .insert("alpha beta gamma\nsecond line\nthird line")?;
         app.redraw()?;
 
-        let pos_rect = |app: &JotrayApp, line: usize, column: usize| -> (f32, f32) {
+        let pos_rect = |app: &WispApp, line: usize, column: usize| -> (f32, f32) {
             app.shell
                 .hit_regions()
                 .iter()
@@ -4772,7 +4772,7 @@ mod tests {
     fn command_palette_transforms_selection_and_supports_undo() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let session = PersistentSession::load(Some(directory.path()))?;
-        let mut app = JotrayApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+        let mut app = WispApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
 
         // 1. Transform an entire JSON block via Command Palette (minify) and undo cleanly.
         app.session.model.insert("{\n  \"b\": 2,\n  \"a\": 1\n}")?;
@@ -4871,7 +4871,7 @@ mod tests {
     fn math_block_mode_evaluates_live_annotations_and_supports_palette_creation() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let session = PersistentSession::load(Some(directory.path()))?;
-        let mut app = JotrayApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+        let mut app = WispApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
 
         // Create a Math block via Command Palette
         app.run_command(Command::Palette)?;
@@ -4923,7 +4923,7 @@ mod tests {
     fn block_quick_actions_copy_collapse_and_reorder_blocks() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let session = PersistentSession::load(Some(directory.path()))?;
-        let mut app = JotrayApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+        let mut app = WispApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
 
         app.session.model.insert("first block\nline 2")?;
         app.apply_ui_action(UiAction::NewBlock)?;
@@ -4979,7 +4979,7 @@ mod tests {
     fn tools_workspace_diff_compares_blocks_and_saves_to_note() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let session = PersistentSession::load(Some(directory.path()))?;
-        let mut app = JotrayApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+        let mut app = WispApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
 
         // Send block 0 to Diff left, block 1 to Diff right via Command Palette
         app.session.model.insert("line a\nport = 3000\nline c")?;
@@ -5051,8 +5051,7 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let (reordered_tabs, collapsed_id) = {
             let session = PersistentSession::load(Some(directory.path()))?;
-            let mut app =
-                JotrayApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+            let mut app = WispApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
 
             app.session
                 .model
@@ -5085,7 +5084,7 @@ mod tests {
 
         // Reload in a brand-new session and verify full restoration
         let reloaded = PersistentSession::load(Some(directory.path()))?;
-        let app2 = JotrayApp::new(reloaded, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+        let app2 = WispApp::new(reloaded, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
         assert_eq!(
             app2.session.model.open_document_ids(),
             reordered_tabs.as_slice()
@@ -5099,7 +5098,7 @@ mod tests {
     fn unpinned_window_hides_on_blur_and_pinned_window_stays_visible() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let session = PersistentSession::load(Some(directory.path()))?;
-        let mut app = JotrayApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+        let mut app = WispApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
 
         // Default is unpinned: losing focus hides the popup automatically.
         assert!(!app.session.config.always_on_top);
@@ -5128,7 +5127,7 @@ mod tests {
     {
         let directory = tempfile::tempdir()?;
         let session = PersistentSession::load(Some(directory.path()))?;
-        let mut app = JotrayApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+        let mut app = WispApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
 
         app.apply_ui_action(UiAction::SelectTool(ToolKind::Diff))?;
         app.set_diff_pane_text(DiffPane::Left, "alpha\nport = 3000\nomega".to_owned());

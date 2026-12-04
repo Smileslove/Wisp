@@ -1,4 +1,4 @@
-//! Myers line-level and word-level diff engine for Jotray's Diff tool.
+//! Myers line-level and word-level diff engine for Wisp's Diff tool.
 //!
 //! Powered by WinC's `winc-core` Myers diff (`line_hunks` + `inline_changes`) via
 //! `jotray-editor::diff`, adding hunk navigation indices, 3-line context folding,
@@ -450,10 +450,10 @@ mod tests {
 
     #[test]
     fn handles_unicode_word_inline_diff_safely() {
-        let res = compute_diff("你好 世界！", "你好 Jotray！", DiffOptions::default());
+        let res = compute_diff("你好 世界！", "你好 Wisp！", DiffOptions::default());
         assert_eq!(res.rows.len(), 1);
         assert_eq!(res.rows[0].kind, DiffRowKind::Modified);
         assert_eq!(res.rows[0].left_highlights, vec![(3, 5)]);
-        assert_eq!(res.rows[0].right_highlights, vec![(3, 9)]);
+        assert_eq!(res.rows[0].right_highlights, vec![(3, 7)]);
     }
 }

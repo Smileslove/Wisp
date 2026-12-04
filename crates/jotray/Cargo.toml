@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "Jotray - A lightweight, keyboard-first floating notepad for developers"
+description = "Wisp - A lightweight, keyboard-first floating notepad for developers"
 
 [[bin]]
 name = "jotray"

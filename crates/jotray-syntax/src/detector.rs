@@ -637,7 +637,7 @@ mod tests {
     #[test]
     fn detects_markup_and_structured_data() {
         assert_eq!(
-            detected(r#"{"name":"Jotray","enabled":true}"#),
+            detected(r#"{"name":"Wisp","enabled":true}"#),
             Language::Json
         );
         assert_eq!(

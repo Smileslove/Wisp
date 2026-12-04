@@ -3,11 +3,11 @@
 // Layout and tab behavior are adapted from Winc at commit
 // d92e169e1ad59ee0512ce444d9adfd29a1ac541d, principally
 // crates/winc-app/src/view/workspace/{top_bar,sidebar,panel,search_dialog}.rs.
-// Modifications: Winc's file editor/project search were replaced with Jotray's
+// Modifications: Winc's file editor/project search were replaced with Wisp's
 // document/block model while retaining the segmented sidebar, badge/menu,
 // capsule tabs, clipped result rows, status menus, and font-metric geometry.
 
-//! Painting components for the Winc-derived Jotray workspace shell.
+//! Painting components for the Winc-derived Wisp workspace shell.
 
 #![allow(clippy::too_many_arguments)]
 

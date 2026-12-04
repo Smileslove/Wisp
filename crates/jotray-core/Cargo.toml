@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "Core data models and storage for Jotray - block-based document management and persistence"
+description = "Core data models and storage for Wisp - block-based document management and persistence"
 
 [dependencies]
 serde.workspace = true

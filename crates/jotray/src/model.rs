@@ -1942,7 +1942,7 @@ pub struct PersistentSession {
 }
 
 impl PersistentSession {
-    /// Load from an explicit directory, or Jotray's default directory when `None`.
+    /// Load from an explicit directory, or Wisp's default directory when `None`.
     ///
     /// A missing config is a first run. Any other config or workspace error is returned;
     /// the caller must not replace unreadable user data with a fresh workspace.
@@ -2209,7 +2209,7 @@ impl PersistentSession {
         }
     }
 
-    /// Persist whether Jotray launches automatically at OS login.
+    /// Persist whether Wisp launches automatically at OS login.
     pub fn set_launch_at_login(&mut self, enabled: bool) {
         if self.config.launch_at_login != enabled {
             self.config.launch_at_login = enabled;

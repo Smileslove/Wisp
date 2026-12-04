@@ -1,4 +1,4 @@
-//! Jotray desktop integration: persistence, native lifecycle, and offscreen QA.
+//! Wisp desktop integration: persistence, native lifecycle, and offscreen QA.
 
 mod autostart;
 pub mod cli;
@@ -36,7 +36,7 @@ pub fn run_with_args(args: impl IntoIterator<Item = OsString>) -> Result<()> {
     let _ = tracing_subscriber::fmt()
         .with_max_level(tracing::Level::INFO)
         .try_init();
-    tracing::info!("Starting Jotray with the native WinC shell");
+    tracing::info!("Starting Wisp with the native WinC shell");
     runtime::run_desktop(options.data_dir)
 }
 

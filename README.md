@@ -147,9 +147,9 @@ cargo run -p jotray -- --preview target/preview-palette.png --scene palette
 
 | 平台 | 默认目录 |
 | :--- | :--- |
-| macOS | `~/Library/Application Support/Jotray/` |
-| Windows | `%LOCALAPPDATA%\Jotray\` |
-| Linux | `$XDG_DATA_HOME/jotray/`（未设置时为 `~/.local/share/jotray/`） |
+| macOS | `~/Library/Application Support/Wisp/` |
+| Windows | `%LOCALAPPDATA%\Wisp\` |
+| Linux | `$XDG_DATA_HOME/wisp/`（未设置时为 `~/.local/share/wisp/`） |
 
 ---
 
@@ -200,7 +200,7 @@ Wisp 的诞生深度受益于以下优秀的开源项目，特此诚挚致谢并
 
 ## 许可证
 
-本项目自有代码采用 **MIT OR Apache-2.0** 双许可协议。所包含的第三方开源代码与依赖分别遵循其各自原始许可协议，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+本项目自有代码采用 **[MIT](LICENSE-MIT) OR [Apache-2.0](LICENSE-APACHE)** 双许可协议。所包含的第三方开源代码与依赖分别遵循其各自原始许可协议，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 <p align="center">
   <sub>Crafted with ♥ by <a href="https://github.com/smileslove">smileslove</a></sub>

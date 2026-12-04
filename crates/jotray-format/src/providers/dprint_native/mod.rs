@@ -2,7 +2,7 @@
 
 //! Offline, in-process formatters built from dprint's native Rust libraries.
 //!
-//! Jotray links the formatter crates directly. It does not ship the dprint CLI,
+//! Wisp links the formatter crates directly. It does not ship the dprint CLI,
 //! execute a shell, load Wasm, read project configuration, or access the network.
 
 mod common;

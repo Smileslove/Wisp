@@ -1,4 +1,4 @@
-//! Stable Jotray language identities backed by WinC's pinned rule catalog.
+//! Stable Wisp language identities backed by WinC's pinned rule catalog.
 //!
 //! The public enum is intentionally small (`Copy`) and contains no upstream
 //! references, which makes it suitable for retained UI and syntax caches. The
@@ -116,7 +116,7 @@ language_catalog! {
     Tsv => "tsv",
 }
 
-/// Published Jotray compatibility hints grouped by their target language.
+/// Published Wisp compatibility hints grouped by their target language.
 ///
 /// These strings are persisted/manual language hints, not filename extensions.
 /// Keep this as the single source used by both [`Language::from_hint`] and

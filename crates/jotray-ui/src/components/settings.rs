@@ -4,7 +4,7 @@
 // crates/winc-app/src/layout/settings.rs,
 // crates/winc-app/src/layout/settings/{controls,keys,pages}.rs, and
 // crates/winc-app/src/view/settings.rs.
-// Modifications: reduced Winc's full preferences catalog to Jotray's three
+// Modifications: reduced Winc's full preferences catalog to Wisp's three
 // functional pages and projected application-owned shortcuts through UiModel.
 
 //! Winc-style modal settings panel.

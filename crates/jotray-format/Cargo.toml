@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "Code-formatting providers and WinC formatting adapters for Jotray"
+description = "Code-formatting providers and WinC formatting adapters for Wisp"
 
 [dependencies]
 dprint-core.workspace = true

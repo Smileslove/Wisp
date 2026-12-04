@@ -26,7 +26,7 @@ fn preview_cli_uses_actual_offscreen_path_without_touching_data_dir() -> Result<
         OsString::from("--ui-size"),
         OsString::from("24"),
         OsString::from("--editor-font"),
-        OsString::from("Jotray nonexistent font QA"),
+        OsString::from("Wisp nonexistent font QA"),
     ];
 
     jotray::run_with_args(arguments)?;

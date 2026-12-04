@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Adapted from Winc's workspace sidebar/search views at commit
-// d92e169e1ad59ee0512ce444d9adfd29a1ac541d for Jotray documents and blocks.
+// d92e169e1ad59ee0512ce444d9adfd29a1ac541d for Wisp documents and blocks.
 
 //! Flat note navigation and workspace search.
 

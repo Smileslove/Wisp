@@ -2,7 +2,7 @@
 //
 // Window attributes are adapted from Winc at commit
 // d92e169e1ad59ee0512ce444d9adfd29a1ac541d,
-// crates/winc-app/src/app/lifecycle/events.rs. Modifications: Jotray title and
+// crates/winc-app/src/app/lifecycle/events.rs. Modifications: Wisp title and
 // minimum size, with the native lifecycle kept in the executable crate.
 
 //! Native window creation for the Winc-rendered shell.
@@ -144,7 +144,7 @@ pub fn position_is_visible_on_monitors(
     })
 }
 
-/// Jotray-owned wrapper around the native Winit window.
+/// Wisp-owned wrapper around the native Winit window.
 pub struct Window {
     inner: Arc<WinitWindow>,
 }

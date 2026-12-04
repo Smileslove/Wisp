@@ -1,4 +1,4 @@
-//! Single-instance process guard and wake-up IPC scoped by Jotray data directory.
+//! Single-instance process guard and wake-up IPC scoped by Wisp data directory.
 //!
 //! Uses an OS-managed exclusive file lock (`File::try_lock`) so crashes or `SIGKILL`
 //! never leave stale locks behind, paired with a local IPC endpoint (Unix domain socket
@@ -23,7 +23,7 @@ const IPC_IO_TIMEOUT: Duration = Duration::from_millis(500);
 pub(crate) enum InstanceAcquire {
     /// This process owns the single-instance lock and may start the IPC listener.
     Primary(PendingSingleInstance),
-    /// Another Jotray process already owns this data directory.
+    /// Another Wisp process already owns this data directory.
     AlreadyRunning {
         /// Whether the existing instance acknowledged the wake-up signal.
         notified: bool,

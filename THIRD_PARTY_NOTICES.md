@@ -2,7 +2,7 @@
 
 ## Winc
 
-Jotray includes code from [Winc](https://github.com/DEEIX-AI/Winc),
+Wisp includes code from [Winc](https://github.com/DEEIX-AI/Winc),
 revision `d92e169e1ad59ee0512ce444d9adfd29a1ac541d`.
 
 Copyright 2026 Chenyme and DEEIX AI.
@@ -11,12 +11,12 @@ Licensed under the Apache License, Version 2.0.
 - `vendor/winc/crates/winc-core/`, `vendor/winc/crates/winc-syntax/`,
   `vendor/winc/crates/winc-render/`, and `vendor/winc/crates/winc-emoji/`
   retain the original source files and crate manifests without modification.
-- `vendor/winc/Cargo.toml` is a reduced workspace manifest written for Jotray.
-- `crates/jotray-syntax/` is Jotray's host adapter around the unmodified
+- `vendor/winc/Cargo.toml` is a reduced workspace manifest written for Wisp.
+- `crates/jotray-syntax/` is Wisp's host adapter around the unmodified
   `winc-syntax` API. It supplies stable language identities, bounded Auto
   detection, and theme-independent semantic tokens; it is not a copied fork of
   the upstream lexer.
-- `crates/jotray-format/` contains Jotray's dual-licensed provider boundary and
+- `crates/jotray-format/` contains Wisp's dual-licensed provider boundary and
   a thin adapter that calls the unmodified Apache-2.0 `winc-core` strict JSON
   formatter. WinC transaction types remain private to that adapter.
 - The themes, dimensions, icon drawing functions, shell layout, and settings panel in
@@ -33,7 +33,7 @@ and release infrastructure are not included in this import.
 
 ## dprint formatter libraries
 
-Jotray links the following unmodified dprint Rust crates as Cargo dependencies:
+Wisp links the following unmodified dprint Rust crates as Cargo dependencies:
 
 - `dprint-core` 0.67.4
 - `dprint-plugin-typescript` 0.95.15
@@ -42,10 +42,10 @@ Jotray links the following unmodified dprint Rust crates as Cargo dependencies:
 
 Copyright the dprint contributors. Licensed under the MIT License.
 
-Only the native formatting APIs are used. Jotray does not bundle the dprint CLI,
+Only the native formatting APIs are used. Wisp does not bundle the dprint CLI,
 Wasm plugins, network installer, project configuration loader, or dprint branding.
 These dependencies provide offline formatting for JavaScript/TypeScript, Markdown,
-and TOML blocks behind Jotray's own provider and transaction boundaries.
+and TOML blocks behind Wisp's own provider and transaction boundaries.
 Their transitive Cargo dependency graph contains additional permissively licensed
 libraries (including Apache-2.0 components in the SWC parser stack). Release
 packaging must generate and include a complete dependency license inventory;

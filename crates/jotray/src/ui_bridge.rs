@@ -1,4 +1,4 @@
-//! Read-only projection from Jotray's application model into the UI contract.
+//! Read-only projection from Wisp's application model into the UI contract.
 //!
 //! The bridge borrows core metadata and the active Rope. Painting requests only
 //! visible lines through [`TextLines`], so a frame never clones the workspace or

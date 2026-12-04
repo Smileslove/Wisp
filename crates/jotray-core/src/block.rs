@@ -1,4 +1,4 @@
-//! Block data model - the smallest unit of content in Jotray
+//! Block data model - the smallest unit of content in Wisp
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};

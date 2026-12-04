@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Formatting contracts and provider registry for Jotray blocks.
+//! Formatting contracts and provider registry for Wisp blocks.
 //!
 //! WinC types remain private to the provider implementation. Public edits use
 //! Unicode-scalar offsets so the application can translate them into its own

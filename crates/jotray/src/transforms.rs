@@ -915,10 +915,10 @@ mod tests {
 
     #[test]
     fn base64_handles_unicode_url_safe_and_missing_padding() {
-        let encoded = base64_encode("你好 Jotray!".as_bytes());
+        let encoded = base64_encode("你好 Wisp!".as_bytes());
         assert_eq!(
             base64_decode_utf8(&encoded).expect("decode standard"),
-            "你好 Jotray!"
+            "你好 Wisp!"
         );
         // URL-safe JWT segment without padding
         let jwt_payload = "eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIn0";

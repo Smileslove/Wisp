@@ -1,4 +1,4 @@
-//! Winc-derived desktop UI for Jotray's document/block quick-note model.
+//! Winc-derived desktop UI for Wisp's document/block quick-note model.
 //!
 //! Native lifecycle and domain mutation stay in the `jotray` executable. This
 //! crate owns logical layout, Winc rendering, pointer hit testing, theme state,

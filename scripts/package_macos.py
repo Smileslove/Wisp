@@ -127,7 +127,7 @@ def install_bundle(bundle_path: Path, install_dir: Path) -> Path:
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
     repo_root = Path(__file__).resolve().parent.parent
-    parser = argparse.ArgumentParser(description="Package Jotray as a macOS .app bundle.")
+    parser = argparse.ArgumentParser(description="Package Wisp as a macOS .app bundle.")
     parser.add_argument(
         "--profile",
         choices=("release", "debug"),
@@ -148,7 +148,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "--output",
         type=Path,
         default=repo_root / "target" / "bundle" / f"{APP_NAME}.app",
-        help="Output .app bundle path (default: target/bundle/Jotray.app).",
+        help="Output .app bundle path (default: target/bundle/Wisp.app).",
     )
     parser.add_argument(
         "--sign-identity",
@@ -163,7 +163,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument(
         "--install",
         action="store_true",
-        help="Install the packaged Jotray.app into --install-dir (default: /Applications).",
+        help="Install the packaged Wisp.app into --install-dir (default: /Applications).",
     )
     parser.add_argument(
         "--install-dir",
@@ -207,7 +207,7 @@ def main(argv: list[str]) -> int:
     if args.install:
         installed = install_bundle(args.output, args.install_dir)
         print(f"Installed {installed}")
-        print("Launch with: open -a Jotray")
+        print("Launch with: open -a Wisp")
     else:
         print(f"Ready: open {args.output}")
         print(f"To install into /Applications, run: python3 scripts/package_macos.py --install")

@@ -1,6 +1,6 @@
-//! # Jotray Editor
+//! # Wisp Editor
 //!
-//! Text editing engine for Jotray - handles all editing operations.
+//! Text editing engine for Wisp - handles all editing operations.
 //!
 //! ## Architecture
 //!

@@ -3,8 +3,8 @@
 // Adapted from Winc at commit d92e169e1ad59ee0512ce444d9adfd29a1ac541d:
 // crates/winc-app/src/theme/winc.rs and the palette derivation in theme.rs.
 // Modifications: reduced four Winc palettes to the default Night/Day pair and
-// materialized only the color roles used by Jotray. Heynote's continuous block
-// editor informs the hierarchy; Jotray uses quieter, theme-specific fills and
+// materialized only the color roles used by Wisp. Heynote's continuous block
+// editor informs the hierarchy; Wisp uses quieter, theme-specific fills and
 // separators without card chrome or language headers.
 
 //! Default Winc Night and Winc Day color tokens.

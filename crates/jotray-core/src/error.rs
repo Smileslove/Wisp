@@ -1,4 +1,4 @@
-//! Error types for Jotray Core
+//! Error types for Wisp Core
 
 use std::fmt;
 use std::io;

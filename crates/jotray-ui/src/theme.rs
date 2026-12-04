@@ -2,11 +2,11 @@
 //
 // Adapted from Winc at commit d92e169e1ad59ee0512ce444d9adfd29a1ac541d:
 // crates/winc-app/src/theme.rs. Modifications: retained only the color roles
-// needed by Jotray's quick-note shell and renamed the modes Dark/Light. The
-// continuous-block hierarchy is visually informed by Heynote; Jotray keeps it
+// needed by Wisp's quick-note shell and renamed the modes Dark/Light. The
+// continuous-block hierarchy is visually informed by Heynote; Wisp keeps it
 // flat and compact with explicit alternating, gutter, and separator roles.
 
-//! Winc Night/Day theme roles used by the Jotray shell.
+//! Winc Night/Day theme roles used by the Wisp shell.
 
 mod winc;
 
@@ -15,7 +15,7 @@ use jotray_syntax::TokenKind;
 
 pub(crate) use winc::{WINC_DAY, WINC_NIGHT};
 
-/// A compact Winc-derived palette extended for Jotray's continuous editor.
+/// A compact Winc-derived palette extended for Wisp's continuous editor.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Palette {
     /// Whether this palette is dark.

@@ -1,4 +1,4 @@
-//! Pure-Rust line-by-line Math Block evaluator for Jotray (`language = "math"`).
+//! Pure-Rust line-by-line Math Block evaluator for Wisp (`language = "math"`).
 //!
 //! Supports:
 //! - Arithmetic with precedence (`+`, `-`, `*`, `/`, `%`, `^`/`**`, parentheses, unary `-`)

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Adapted from Winc's workspace panel painting at commit
-// d92e169e1ad59ee0512ce444d9adfd29a1ac541d for Jotray block editors. Heynote's
-// continuous editing surface informs the block hierarchy; Jotray keeps Winc's
+// d92e169e1ad59ee0512ce444d9adfd29a1ac541d for Wisp block editors. Heynote's
+// continuous editing surface informs the block hierarchy; Wisp keeps Winc's
 // compact geometry and uses flat fills, a quiet gutter, and no card headers.
 
 //! Editor line geometry, highlighting, and pointer-region construction.

@@ -1,5 +1,5 @@
 //! Narrow adapter wrapping WinC's Myers line and word-level diff engine
-//! behind Jotray's own domain types.
+//! behind Wisp's own domain types.
 
 use std::ops::Range;
 

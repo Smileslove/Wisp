@@ -7,7 +7,7 @@ rust-version.workspace = true
 license = "Apache-2.0"
 repository.workspace = true
 authors.workspace = true
-description = "Winc-derived desktop shell for Jotray quick notes"
+description = "Winc-derived desktop shell for Wisp quick notes"
 
 [dependencies]
 jotray-syntax.path = "../jotray-syntax"

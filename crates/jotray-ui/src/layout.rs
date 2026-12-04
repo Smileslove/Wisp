@@ -2,7 +2,7 @@
 //
 // Adapted from Winc at commit d92e169e1ad59ee0512ce444d9adfd29a1ac541d:
 // crates/winc-app/src/layout.rs and crates/winc-app/src/theme.rs.
-// Modifications: reduced Winc's workspace geometry to Jotray's two-island
+// Modifications: reduced Winc's workspace geometry to Wisp's two-island
 // notes shell and changed the domain-specific regions to documents/blocks.
 
 //! Logical-pixel geometry shared by painting and pointer hit testing.

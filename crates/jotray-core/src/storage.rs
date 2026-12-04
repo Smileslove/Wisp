@@ -73,7 +73,7 @@ pub struct SaveStats {
     pub bytes_written: usize,
 }
 
-/// Storage handler for Jotray data
+/// Storage handler for Wisp data
 #[derive(Debug, Clone)]
 pub struct Storage {
     base_path: PathBuf,
@@ -122,7 +122,7 @@ impl Storage {
         Ok(Self { base_path: path })
     }
 
-    /// Get Jotray's platform-local default storage path without creating it.
+    /// Get Wisp's platform-local default storage path without creating it.
     pub fn default_path() -> Result<PathBuf> {
         location::default_path()
     }
@@ -136,7 +136,11 @@ impl Storage {
     pub fn default() -> Result<Self> {
         let path = Self::default_path()?;
         let legacy_paths = location::legacy_paths()?;
-        let legacy_paths = [legacy_paths[0].as_path(), legacy_paths[1].as_path()];
+        let legacy_paths = [
+            legacy_paths[0].as_path(),
+            legacy_paths[1].as_path(),
+            legacy_paths[2].as_path(),
+        ];
         Self::default_from_candidates(&path, &legacy_paths)
     }
 

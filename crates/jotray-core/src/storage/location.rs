@@ -8,12 +8,17 @@ use std::path::{Component, Path, PathBuf};
 use tempfile::{Builder, TempDir};
 
 const LEGACY_HOME_DIRECTORY_NAME: &str = ".fleek";
-const STAGING_PREFIX: &str = ".jotray-migration-";
+const STAGING_PREFIX: &str = ".wisp-migration-";
 
 #[cfg(target_os = "linux")]
-const DATA_DIRECTORY_NAME: &str = "jotray";
+const DATA_DIRECTORY_NAME: &str = "wisp";
 #[cfg(not(target_os = "linux"))]
-const DATA_DIRECTORY_NAME: &str = "Jotray";
+const DATA_DIRECTORY_NAME: &str = "Wisp";
+
+#[cfg(target_os = "linux")]
+const LEGACY_JOTRAY_DIRECTORY_NAME: &str = "jotray";
+#[cfg(not(target_os = "linux"))]
+const LEGACY_JOTRAY_DIRECTORY_NAME: &str = "Jotray";
 
 #[cfg(target_os = "linux")]
 const LEGACY_SYSTEM_DIRECTORY_NAME: &str = "fleek";
@@ -42,36 +47,33 @@ fn default_path_from(data_local_dir: Option<PathBuf>) -> Result<PathBuf> {
     data_local_dir
         .map(|directory| directory.join(DATA_DIRECTORY_NAME))
         .ok_or_else(|| {
-            Error::Other(
-                "cannot determine the platform-local data directory for Jotray".to_string(),
-            )
+            Error::Other("cannot determine the platform-local data directory for Wisp".to_string())
         })
 }
 
-pub(super) fn legacy_paths() -> Result<[PathBuf; 2]> {
+pub(super) fn legacy_paths() -> Result<[PathBuf; 3]> {
     legacy_paths_from(dirs::data_local_dir(), dirs::home_dir())
 }
 
 fn legacy_paths_from(
     data_local_dir: Option<PathBuf>,
     home_dir: Option<PathBuf>,
-) -> Result<[PathBuf; 2]> {
+) -> Result<[PathBuf; 3]> {
     let data_local_dir = data_local_dir.ok_or_else(|| {
-        Error::Other(
-            "cannot determine the platform-local directory for legacy Fleek data".to_string(),
-        )
+        Error::Other("cannot determine the platform-local directory for legacy data".to_string())
     })?;
     let home_dir = home_dir.ok_or_else(|| {
-        Error::Other("cannot determine the home directory for legacy Fleek data".to_string())
+        Error::Other("cannot determine the home directory for legacy data".to_string())
     })?;
     Ok([
+        data_local_dir.join(LEGACY_JOTRAY_DIRECTORY_NAME),
         data_local_dir.join(LEGACY_SYSTEM_DIRECTORY_NAME),
         home_dir.join(LEGACY_HOME_DIRECTORY_NAME),
     ])
 }
 
 /// Run default-directory selection, optional migration, and initialization while
-/// holding one OS file lock. The lock coordinates new Jotray versions only; it is
+/// holding one OS file lock. The lock coordinates new Wisp versions only; it is
 /// not a transaction lock for normal workspace writes or an older running Fleek.
 pub(super) fn initialize_default<T, F>(
     target: &Path,
@@ -118,7 +120,7 @@ where
     let parent = storage_parent(target)?;
     fs::create_dir_all(parent).map_err(|error| {
         contextual_io(
-            "create the parent of Jotray's default data directory",
+            "create the parent of Wisp's default data directory",
             parent,
             error,
         )
@@ -157,7 +159,7 @@ fn storage_parent(target: &Path) -> Result<&Path> {
         .filter(|parent| !parent.as_os_str().is_empty())
         .ok_or_else(|| {
             Error::Other(format!(
-                "Jotray's default data directory has no usable parent: {}",
+                "Wisp's default data directory has no usable parent: {}",
                 target.display()
             ))
         })
@@ -167,7 +169,7 @@ fn lock_path(target: &Path) -> Result<PathBuf> {
     let parent = storage_parent(target)?;
     let name = target.file_name().ok_or_else(|| {
         Error::Other(format!(
-            "Jotray's default data directory has no final component: {}",
+            "Wisp's default data directory has no final component: {}",
             target.display()
         ))
     })?;
@@ -191,7 +193,7 @@ fn acquire_lock(lock: &File, path: &Path) -> Result<()> {
     match lock.try_lock() {
         Ok(()) => Ok(()),
         Err(TryLockError::WouldBlock) => Err(Error::Other(format!(
-            "Jotray's default data directory is being initialized by another process; retry after the lock is released: {}",
+            "Wisp's default data directory is being initialized by another process; retry after the lock is released: {}",
             path.display()
         ))),
         Err(TryLockError::Error(error)) => Err(contextual_io(
@@ -208,7 +210,7 @@ fn target_state(path: &Path) -> Result<TargetState> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(TargetState::Missing),
         Err(error) => {
             return Err(contextual_io(
-                "inspect Jotray's default data directory",
+                "inspect Wisp's default data directory",
                 path,
                 error,
             ));
@@ -218,24 +220,24 @@ fn target_state(path: &Path) -> Result<TargetState> {
     let file_type = metadata.file_type();
     if file_type.is_symlink() {
         return Err(Error::Other(format!(
-            "Jotray's default data directory must not be a symbolic link: {}",
+            "Wisp's default data directory must not be a symbolic link: {}",
             path.display()
         )));
     }
     if !file_type.is_dir() {
         return Err(Error::Other(format!(
-            "Jotray's default data directory is not a directory: {}",
+            "Wisp's default data directory is not a directory: {}",
             path.display()
         )));
     }
 
     let mut entries = fs::read_dir(path)
-        .map_err(|error| contextual_io("read Jotray's default data directory", path, error))?;
+        .map_err(|error| contextual_io("read Wisp's default data directory", path, error))?;
     match entries.next() {
         None => Ok(TargetState::Empty),
         Some(Ok(_)) => Ok(TargetState::Populated),
         Some(Err(error)) => Err(contextual_io(
-            "read an entry in Jotray's default data directory",
+            "read an entry in Wisp's default data directory",
             path,
             error,
         )),
@@ -385,7 +387,7 @@ fn reject_overlapping_paths(legacy: &Path, target: &Path) -> Result<()> {
         || resolved_target.starts_with(&resolved_legacy)
     {
         return Err(Error::Other(format!(
-            "legacy Fleek and default Jotray data directories overlap and cannot be migrated safely: {} and {}",
+            "legacy Fleek and default Wisp data directories overlap and cannot be migrated safely: {} and {}",
             legacy.display(),
             target.display()
         )));
@@ -591,8 +593,9 @@ mod tests {
         let local = directory.path().join("local");
         let home = directory.path().join("home");
         let legacy = legacy_paths_from(Some(local.clone()), Some(home.clone()))?;
-        assert_eq!(legacy[0], local.join(LEGACY_SYSTEM_DIRECTORY_NAME));
-        assert_eq!(legacy[1], home.join(LEGACY_HOME_DIRECTORY_NAME));
+        assert_eq!(legacy[0], local.join(LEGACY_JOTRAY_DIRECTORY_NAME));
+        assert_eq!(legacy[1], local.join(LEGACY_SYSTEM_DIRECTORY_NAME));
+        assert_eq!(legacy[2], home.join(LEGACY_HOME_DIRECTORY_NAME));
         assert!(default_path_from(None).is_err());
         assert!(legacy_paths_from(None, Some(home.clone())).is_err());
         assert!(legacy_paths_from(Some(local), None).is_err());
@@ -606,10 +609,14 @@ mod tests {
         let resolved_legacy = legacy_paths()?;
         assert_eq!(
             resolved_legacy[0].file_name(),
-            Some(LEGACY_SYSTEM_DIRECTORY_NAME.as_ref())
+            Some(LEGACY_JOTRAY_DIRECTORY_NAME.as_ref())
         );
         assert_eq!(
             resolved_legacy[1].file_name(),
+            Some(LEGACY_SYSTEM_DIRECTORY_NAME.as_ref())
+        );
+        assert_eq!(
+            resolved_legacy[2].file_name(),
             Some(LEGACY_HOME_DIRECTORY_NAME.as_ref())
         );
         Ok(())
@@ -654,7 +661,7 @@ mod tests {
     #[test]
     fn system_legacy_candidate_has_priority_over_home_legacy() -> Result<()> {
         let directory = TempDir::new()?;
-        let target = directory.path().join("Jotray");
+        let target = directory.path().join("Wisp");
         let system_legacy = directory.path().join("Fleek");
         let home_legacy = directory.path().join("home-fleek");
         fs::create_dir(&system_legacy)?;
@@ -675,7 +682,7 @@ mod tests {
     #[test]
     fn missing_system_candidate_falls_back_to_home_legacy() -> Result<()> {
         let directory = TempDir::new()?;
-        let target = directory.path().join("Jotray");
+        let target = directory.path().join("Wisp");
         let system_legacy = directory.path().join("missing-Fleek");
         let home_legacy = directory.path().join("home-fleek");
         fs::create_dir(&home_legacy)?;
@@ -692,7 +699,7 @@ mod tests {
     #[test]
     fn completely_empty_system_candidate_falls_back_to_home_legacy() -> Result<()> {
         let directory = TempDir::new()?;
-        let target = directory.path().join("Jotray");
+        let target = directory.path().join("Wisp");
         let system_legacy = directory.path().join("Fleek");
         let home_legacy = directory.path().join("home-fleek");
         fs::create_dir(&system_legacy)?;
@@ -709,7 +716,7 @@ mod tests {
     #[test]
     fn empty_workspaces_in_system_candidate_still_blocks_home_fallback() -> Result<()> {
         let directory = TempDir::new()?;
-        let target = directory.path().join("Jotray");
+        let target = directory.path().join("Wisp");
         let system_legacy = directory.path().join("Fleek");
         let home_legacy = directory.path().join("home-fleek");
         fs::create_dir_all(system_legacy.join("workspaces"))?;
@@ -730,7 +737,7 @@ mod tests {
     #[test]
     fn invalid_system_candidate_does_not_fall_back_to_home_legacy() -> Result<()> {
         let directory = TempDir::new()?;
-        let target = directory.path().join("Jotray");
+        let target = directory.path().join("Wisp");
         let system_legacy = directory.path().join("Fleek-file");
         let home_legacy = directory.path().join("home-fleek");
         fs::write(&system_legacy, b"invalid legacy root")?;
@@ -753,7 +760,7 @@ mod tests {
     #[test]
     fn populated_system_candidate_does_not_inspect_invalid_home_candidate() -> Result<()> {
         let directory = TempDir::new()?;
-        let target = directory.path().join("Jotray");
+        let target = directory.path().join("Wisp");
         let system_legacy = directory.path().join("Fleek");
         let home_legacy = directory.path().join("home-fleek-file");
         fs::create_dir(&system_legacy)?;
@@ -770,7 +777,7 @@ mod tests {
     #[test]
     fn lock_protected_rescan_can_promote_newly_populated_system_candidate() -> Result<()> {
         let directory = TempDir::new()?;
-        let target = directory.path().join("Jotray");
+        let target = directory.path().join("Wisp");
         let system_legacy = directory.path().join("Fleek");
         let home_legacy = directory.path().join("home-fleek");
         fs::create_dir(&system_legacy)?;
@@ -803,7 +810,7 @@ mod tests {
         use std::os::unix::fs::symlink;
 
         let directory = TempDir::new()?;
-        let target = directory.path().join("Jotray");
+        let target = directory.path().join("Wisp");
         let system_legacy = directory.path().join("Fleek");
         let home_legacy = directory.path().join("home-fleek");
         fs::create_dir(&system_legacy)?;

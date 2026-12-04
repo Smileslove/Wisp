@@ -2,7 +2,7 @@
 //
 // Adapted from Winc at commit d92e169e1ad59ee0512ce444d9adfd29a1ac541d:
 // crates/winc-app/src/icons.rs, src/icons/files.rs, and src/icons/settings.rs.
-// Modifications: retained the small icon subset used by Jotray, removed Winc
+// Modifications: retained the small icon subset used by Wisp, removed Winc
 // business-domain icons, and split compound strokes into cacheable groups.
 
 //! Winc line icons used by the notes shell.

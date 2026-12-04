@@ -1,6 +1,6 @@
-//! # Jotray Syntax
+//! # Wisp Syntax
 //!
-//! Bounded language detection and pinned WinC syntax adaptation for Jotray.
+//! Bounded language detection and pinned WinC syntax adaptation for Wisp.
 //!
 //! ## Architecture
 //!

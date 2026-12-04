@@ -2,7 +2,7 @@
 
 //! Read-only application model consumed by the UI.
 //!
-//! These borrowed views deliberately contain no Jotray domain types. The
+//! These borrowed views deliberately contain no Wisp domain types. The
 //! executable owns persistence, editing, tab state, and search; `jotray-ui`
 //! only asks for the small slices needed by the current frame.
 
@@ -214,7 +214,7 @@ pub struct WindowOptions {
     pub always_on_top: bool,
     /// Whether showing the window follows the display containing the mouse cursor.
     pub follow_cursor_screen: bool,
-    /// Whether Jotray launches automatically at OS login.
+    /// Whether Wisp launches automatically at OS login.
     pub launch_at_login: bool,
 }
 
@@ -264,7 +264,7 @@ impl EditorOptions {
 
 /// Font families and interface size selected by the application.
 ///
-/// Empty family names preserve Jotray's platform defaults. The renderer owns
+/// Empty family names preserve Wisp's platform defaults. The renderer owns
 /// family resolution while layout consumes only the clamped interface size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TypographyOptions<'a> {

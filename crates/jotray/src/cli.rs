@@ -62,7 +62,7 @@ pub struct PreviewOptions {
     pub ui_size: u32,
 }
 
-/// Parsed Jotray process options.
+/// Parsed Wisp process options.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CliOptions {
     /// Optional isolated storage root for the desktop application.

@@ -1,7 +1,7 @@
 //! Launch-at-login integration without external dependencies.
 //!
-//! - macOS: writes/removes `~/Library/LaunchAgents/app.jotray.desktop.plist`
-//! - Linux: writes/removes `~/.config/autostart/jotray.desktop`
+//! - macOS: writes/removes `~/Library/LaunchAgents/io.github.smileslove.wisp.plist`
+//! - Linux: writes/removes `~/.config/autostart/wisp.desktop`
 //! - Other platforms: returns a descriptive unsupported error.
 
 use anyhow::{Context, Result};
@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "macos")]
-const MACOS_AGENT_LABEL: &str = "app.jotray.desktop";
+const MACOS_AGENT_LABEL: &str = "io.github.smileslove.wisp";
 #[cfg(target_os = "macos")]
 const MACOS_APPLICATIONS_BIN: &str = "/Applications/Wisp.app/Contents/MacOS/jotray";
 
@@ -50,7 +50,7 @@ fn entry_path() -> Result<PathBuf> {
 }
 
 fn resolve_launch_executable() -> Result<PathBuf> {
-    let current = std::env::current_exe().context("无法获取 Jotray 可执行文件路径")?;
+    let current = std::env::current_exe().context("无法获取 Wisp 可执行文件路径")?;
     #[cfg(target_os = "macos")]
     {
         // If running from an installed `.app` bundle, keep its exact executable;
@@ -151,7 +151,7 @@ mod tests {
         let entry = dir
             .path()
             .join("LaunchAgents")
-            .join("app.jotray.desktop.plist");
+            .join("io.github.smileslove.wisp.plist");
         let exe = Path::new("/Applications/Wisp.app/Contents/MacOS/jotray");
 
         write_entry_at(&entry, exe).expect("write autostart entry");
@@ -161,7 +161,7 @@ mod tests {
         #[cfg(target_os = "macos")]
         {
             assert!(body.contains("<key>RunAtLoad</key>"));
-            assert!(body.contains("<string>app.jotray.desktop</string>"));
+            assert!(body.contains("<string>io.github.smileslove.wisp</string>"));
         }
 
         remove_entry_at(&entry).expect("remove autostart entry");

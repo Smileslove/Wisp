@@ -2,9 +2,9 @@
 //
 // Thin adaptation boundary for Winc render at commit
 // d92e169e1ad59ee0512ce444d9adfd29a1ac541d. No Winc type crosses the public
-// Jotray UI API; upgrading the vendored renderer should be localized here.
+// Wisp UI API; upgrading the vendored renderer should be localized here.
 
-//! Concrete Winc renderer adapter used by Jotray's retained shell.
+//! Concrete Winc renderer adapter used by Wisp's retained shell.
 
 use std::f32::consts::{FRAC_PI_2, PI};
 use std::sync::OnceLock;
@@ -14,7 +14,7 @@ use winc_render::{FontSpec, FontWeights, Frame, Renderer};
 
 use crate::{Rect, ThemeMode, TypographyOptions, Window};
 
-/// One installed font family exposed to the Jotray settings UI.
+/// One installed font family exposed to the Wisp settings UI.
 ///
 /// This deliberately mirrors only the stable information the UI needs and
 /// keeps the vendored renderer's font-file details behind the adapter.
@@ -202,7 +202,7 @@ pub struct ImageView<'a> {
     pub argb: &'a [u32],
 }
 
-/// Jotray-owned concrete renderer facade.
+/// Wisp-owned concrete renderer facade.
 pub struct UiRenderer {
     inner: Renderer,
     editor_font_family: String,
@@ -211,7 +211,7 @@ pub struct UiRenderer {
 }
 
 impl UiRenderer {
-    /// Create a renderer targeting a native Jotray window.
+    /// Create a renderer targeting a native Wisp window.
     pub fn new(window: &Window, theme: ThemeMode) -> Result<Self, String> {
         let normal = winc_render::FONT_WEIGHT_NORMAL;
         let ui_font = shell_font();
@@ -614,7 +614,7 @@ mod tests {
         let _ = load_font_catalog();
         let mut renderer = UiRenderer::offscreen(120.0, 40.0, 1.0, ThemeMode::Dark)
             .expect("offscreen renderer must initialize");
-        let missing = "Jotray Definitely Missing Family 3f96d6b8";
+        let missing = "Wisp Definitely Missing Family 3f96d6b8";
         assert!(renderer
             .sync_typography(TypographyOptions {
                 editor_font_family: missing,

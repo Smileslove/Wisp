@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Adapted from Winc's workspace top bar at commit
-// d92e169e1ad59ee0512ce444d9adfd29a1ac541d for Jotray document tabs.
+// d92e169e1ad59ee0512ce444d9adfd29a1ac541d for Wisp document tabs.
 
 //! Tab-list projection and overflow-window selection.
 

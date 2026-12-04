@@ -9,7 +9,7 @@ use ropey::Rope;
 
 /// Map a live selection through a provider's descending format edits.
 ///
-/// This deliberately returns Jotray types while keeping WinC's whitespace-aware
+/// This deliberately returns Wisp types while keeping WinC's whitespace-aware
 /// position mapping private to the format adapter boundary.
 pub fn map_selection(
     edits: &[FormatEdit],
@@ -45,7 +45,7 @@ pub struct FormatterRegistry {
 }
 
 impl FormatterRegistry {
-    /// Registry containing Jotray's built-in P0 providers.
+    /// Registry containing Wisp's built-in P0 providers.
     pub fn built_in() -> Self {
         Self {
             providers: vec![
@@ -59,7 +59,7 @@ impl FormatterRegistry {
 
     /// Registry used by the application.
     ///
-    /// This intentionally contains only formatters bundled into Jotray. It does
+    /// This intentionally contains only formatters bundled into Wisp. It does
     /// not inspect `PATH`, launch a shell, or depend on user-installed tools.
     pub fn standard() -> Self {
         Self::built_in()

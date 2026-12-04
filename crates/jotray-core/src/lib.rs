@@ -1,6 +1,6 @@
-//! # Jotray Core
+//! # Wisp Core
 //!
-//! Core data models and storage layer for Jotray.
+//! Core data models and storage layer for Wisp.
 //!
 //! ## Architecture
 //!

@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "Bounded language detection and WinC syntax adaptation for Jotray"
+description = "Bounded language detection and WinC syntax adaptation for Wisp"
 
 [dependencies]
 serde_json.workspace = true

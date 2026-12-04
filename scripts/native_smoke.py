@@ -33,7 +33,7 @@ def main():
                 )
                 try:
                     deadline = start + 20
-                    while "Native Jotray window and WinC renderer are ready" not in log_path.read_text():
+                    while "Native Wisp window and WinC renderer are ready" not in log_path.read_text():
                         if process.poll() is not None or time.perf_counter() > deadline:
                             raise RuntimeError(log_path.read_text() or "native launch timed out")
                         time.sleep(0.01)

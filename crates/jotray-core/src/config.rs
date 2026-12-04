@@ -18,7 +18,7 @@ pub struct Config {
     #[serde(default)]
     pub editor_font_family: String,
 
-    /// Interface font family; empty keeps Jotray's WinC-style monospace default.
+    /// Interface font family; empty keeps Wisp's WinC-style monospace default.
     #[serde(default)]
     pub ui_font_family: String,
 
@@ -75,7 +75,7 @@ pub struct Config {
     #[serde(default = "default_true")]
     pub follow_cursor_screen: bool,
 
-    /// Whether Jotray registers to launch automatically when signing into the OS
+    /// Whether Wisp registers to launch automatically when signing into the OS
     #[serde(default)]
     pub launch_at_login: bool,
 
