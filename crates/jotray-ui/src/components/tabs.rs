@@ -148,14 +148,7 @@ pub(super) fn draw_top_bar(
     );
 
     if state.sidebar_view == SidebarView::Tools {
-        draw_tools_top_bar(
-            frame,
-            layout,
-            pin_rect.x - metrics.tab_gap,
-            state,
-            palette,
-            output,
-        );
+        draw_tools_top_bar(frame, layout, pin_rect.x - metrics.tab_gap, state, palette);
         return;
     }
 
@@ -382,7 +375,6 @@ fn draw_tools_top_bar(
     right_limit: f32,
     state: &ShellState,
     palette: &Palette,
-    output: &mut DrawOutput,
 ) {
     let metrics = layout.metrics;
     let bar = Rect::new(
@@ -402,34 +394,6 @@ fn draw_tools_top_bar(
         palette.text,
         bar,
     );
-
-    let back_label = "← 返回笔记";
-    let small_font = metrics.ui_font_small;
-    let text_w = frame.measure(FontKind::Ui, small_font, back_label);
-    let btn_w = text_w + metrics.scale(14.0);
-    let btn_h = metrics.scale(24.0);
-    let btn = Rect::new(
-        (bar.right() - btn_w - metrics.scale(4.0)).max(bar.x),
-        bar.y + (bar.h - btn_h) * 0.5,
-        btn_w,
-        btn_h,
-    );
-    if hovered(state, btn) {
-        frame.rect_clipped(btn, palette.hover, RADIUS_ROW, bar);
-    } else {
-        frame.rect_clipped(btn, palette.group_bg, RADIUS_ROW, bar);
-    }
-    let btn_base = centered_baseline(frame, FontKind::Ui, small_font, btn);
-    frame.text(
-        FontKind::Ui,
-        small_font,
-        btn.x + metrics.scale(7.0),
-        btn_base,
-        back_label,
-        palette.text_muted,
-        btn,
-    );
-    output.hits.push((btn, HitTarget::ShowNotes));
 }
 
 fn draw_view_switch(

@@ -217,52 +217,6 @@ pub(crate) fn compute_diff(left: &str, right: &str, options: DiffOptions) -> Dif
     }
 }
 
-/// Format the computed diff as a concise unified-diff text block suitable for saving as a note.
-pub(crate) fn format_unified_summary(left: &str, right: &str, options: DiffOptions) -> String {
-    let result = compute_diff(
-        left,
-        right,
-        DiffOptions {
-            ignore_whitespace: options.ignore_whitespace,
-            only_changes: false,
-        },
-    );
-    let mut out = String::new();
-    out.push_str(&format!(
-        "# 文本对比结果  (+{} 新增 / -{} 删除 / ~{} 修改)\n\n",
-        result.added_count, result.removed_count, result.modified_count
-    ));
-    for row in &result.rows {
-        match row.kind {
-            DiffRowKind::Equal => {
-                out.push_str("  ");
-                out.push_str(&row.left_text);
-                out.push('\n');
-            }
-            DiffRowKind::Removed => {
-                out.push_str("- ");
-                out.push_str(&row.left_text);
-                out.push('\n');
-            }
-            DiffRowKind::Added => {
-                out.push_str("+ ");
-                out.push_str(&row.right_text);
-                out.push('\n');
-            }
-            DiffRowKind::Modified => {
-                out.push_str("- ");
-                out.push_str(&row.left_text);
-                out.push('\n');
-                out.push_str("+ ");
-                out.push_str(&row.right_text);
-                out.push('\n');
-            }
-            DiffRowKind::Collapsed => {}
-        }
-    }
-    out
-}
-
 fn split_lines(text: &str) -> Vec<&str> {
     if text.is_empty() {
         return Vec::new();

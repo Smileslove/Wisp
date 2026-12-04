@@ -659,7 +659,7 @@ fn draw_tools_sidebar(
                     metrics.scale(16.0),
                     metrics.scale(16.0),
                 );
-                icons::tools(
+                icons::diff(
                     frame,
                     center(icon_box),
                     if selected {

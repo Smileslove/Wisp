@@ -1372,11 +1372,6 @@ impl JotrayApp {
                 self.request_redraw();
                 return Ok(());
             }
-            UiAction::DiffSaveToNote => {
-                self.save_diff_to_new_note()?;
-                self.request_redraw();
-                return Ok(());
-            }
             UiAction::ShowNotes
             | UiAction::ShowSearch
             | UiAction::FocusSearch
@@ -2149,21 +2144,6 @@ impl JotrayApp {
             let target_y = (start_row as f32 * row_h - row_h * 3.0).max(0.0);
             self.shell.tool_scroll_y = target_y;
         }
-    }
-
-    fn save_diff_to_new_note(&mut self) -> Result<()> {
-        let left = self.diff_left_editor.get_content();
-        let right = self.diff_right_editor.get_content();
-        if left.is_empty() && right.is_empty() {
-            self.action_error = Some("对比内容为空，无法保存".to_owned());
-            return Ok(());
-        }
-        let summary = diff::format_unified_summary(&left, &right, self.diff_options);
-        self.apply_ui_action(UiAction::ShowNotes)?;
-        self.apply_ui_action(UiAction::NewDocument)?;
-        self.session.model.insert(summary)?;
-        self.format_status = Some("已将对比结果存为新笔记".to_owned());
-        Ok(())
     }
 
     fn handle_tools_key(
@@ -5063,19 +5043,6 @@ mod tests {
         assert_eq!(app.shell.diff_view_mode, jotray_ui::DiffViewMode::Unified);
         app.apply_ui_action(UiAction::DiffToggleViewMode)?;
         assert_eq!(app.shell.diff_view_mode, jotray_ui::DiffViewMode::Split);
-
-        // Save unified diff summary into a new note
-        let docs_before = app.session.model.workspace().documents.len();
-        app.apply_ui_action(UiAction::DiffSaveToNote)?;
-        assert_eq!(app.shell.sidebar_view, SidebarView::Notes);
-        assert_eq!(
-            app.session.model.workspace().documents.len(),
-            docs_before + 1
-        );
-        let saved_note = app.session.model.editor()?.get_content();
-        assert!(saved_note.contains("- port = 3000"));
-        assert!(saved_note.contains("+ port = 8080"));
-        assert!(saved_note.contains("+ extra"));
         Ok(())
     }
 

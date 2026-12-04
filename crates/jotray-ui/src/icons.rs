@@ -329,8 +329,43 @@ pub fn arrow_vertical(
     );
 }
 
-/// Draw a compact split-compare / developer tools icon for the sidebar segment switch.
+/// Draw a generic toolbox briefcase icon for the unified Tools workspace switch.
 pub fn tools(frame: &mut Painter<'_, '_>, (cx, cy): (f32, f32), color: Color, clip: Rect) {
+    let w = 12.0;
+    let h = 8.4;
+    let x0 = cx - w * 0.5;
+    let x1 = cx + w * 0.5;
+    let y0 = cy - h * 0.5 + 1.2;
+    let y1 = y0 + h;
+    let lid_y = y0 + 3.4;
+    let handle_w = 4.6;
+    let hx0 = cx - handle_w * 0.5;
+    let hx1 = cx + handle_w * 0.5;
+    let hy0 = y0 - 2.4;
+    frame.stroke(
+        &[
+            // Top handle
+            Stroke::Line(hx0, y0, hx0, hy0),
+            Stroke::Line(hx0, hy0, hx1, hy0),
+            Stroke::Line(hx1, hy0, hx1, y0),
+            // Toolbox body
+            Stroke::Line(x0, y0, x1, y0),
+            Stroke::Line(x1, y0, x1, y1),
+            Stroke::Line(x1, y1, x0, y1),
+            Stroke::Line(x0, y1, x0, y0),
+            // Lid seam & center latch
+            Stroke::Line(x0, lid_y, x1, lid_y),
+            Stroke::Line(cx - 1.2, lid_y - 1.0, cx - 1.2, lid_y + 1.4),
+            Stroke::Line(cx + 1.2, lid_y - 1.0, cx + 1.2, lid_y + 1.4),
+        ],
+        STROKE,
+        color,
+        clip,
+    );
+}
+
+/// Draw a compact split-compare icon for the Text Diff tool entry.
+pub fn diff(frame: &mut Painter<'_, '_>, (cx, cy): (f32, f32), color: Color, clip: Rect) {
     let w = 11.0;
     let h = 10.0;
     let x0 = cx - w * 0.5;

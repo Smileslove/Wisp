@@ -181,8 +181,6 @@ pub enum UiAction {
     DiffToggleViewMode,
     /// Scroll the Diff viewport to a fractional vertical position (0..=1000 per-mille) from the overview ruler.
     DiffScrollToRatio(u16),
-    /// Save the current diff summary as a new note in the workspace.
-    DiffSaveToNote,
     /// Open the sidebar search segment and focus its query locally.
     FocusSearch,
     /// Clear the local search query.

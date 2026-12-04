@@ -181,7 +181,6 @@ fn draw_diff_tool(
         DiffViewMode::Unified => "并排视图",
     };
     let buttons = [
-        ("存为笔记", false, HitTarget::DiffSaveToNote),
         ("清空", false, HitTarget::DiffClearAll),
         ("交换", false, HitTarget::DiffSwap),
         (
