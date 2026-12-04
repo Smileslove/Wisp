@@ -6,13 +6,14 @@ use crate::backend::{Color, FontKind, Painter, Stroke};
 use crate::layout::{Layout, RADIUS_ROW};
 use crate::theme::{mix, Palette, BLACK, WHITE};
 use crate::{
-    DiffPane, DiffPaneSelection, DiffRowKind, DiffViewMode, HitTarget, Rect, ShellState, ToolKind,
-    UiModel,
+    DiffPane, DiffPaneSelection, DiffRowKind, DiffViewMode, HitTarget, Rect, ShellState, UiModel,
 };
 use wisp_syntax::{highlight_line, start_state, Language, MAX_LINE_CHARS};
 
-use super::common::{centered_baseline, draw_elided, draw_outline, hovered, push_clipped_hit};
-use super::DrawOutput;
+use super::super::common::{
+    centered_baseline, draw_elided, draw_outline, hovered, push_clipped_hit,
+};
+use super::super::DrawOutput;
 
 const TOOLBAR_HEIGHT: f32 = 40.0;
 const PANE_HEADER_HEIGHT: f32 = 30.0;
@@ -51,20 +52,7 @@ enum CellTone {
     Filler,
 }
 
-pub(super) fn draw_tools_workspace(
-    frame: &mut Painter<'_, '_>,
-    layout: &Layout,
-    model: &dyn UiModel,
-    state: &ShellState,
-    palette: &Palette,
-    output: &mut DrawOutput,
-) {
-    match state.active_tool {
-        ToolKind::Diff => draw_diff_tool(frame, layout, model, state, palette, output),
-    }
-}
-
-fn draw_diff_tool(
+pub(super) fn draw_diff_tool(
     frame: &mut Painter<'_, '_>,
     layout: &Layout,
     model: &dyn UiModel,
