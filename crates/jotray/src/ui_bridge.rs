@@ -12,9 +12,10 @@ use anyhow::Result;
 use jotray_core::{Config, LanguageMode};
 use jotray_editor::Editor;
 use jotray_ui::{
-    BlockView, DiffRowKind, DiffRowView, DiffSummaryView, DocumentView, EditorOptions, EditorView,
-    IndentStyle, LineEnding, PaletteItemView, SearchResultView, SelectionView, ShortcutView,
-    SyntaxLine, TextLines, TextPosition, TypographyOptions, UiModel, WindowOptions,
+    BlockView, DiffPane, DiffPaneSelection, DiffRowKind, DiffRowView, DiffSummaryView,
+    DocumentView, EditorOptions, EditorView, IndentStyle, LineEnding, PaletteItemView,
+    SearchResultView, SelectionView, ShortcutView, SyntaxLine, TextLines, TextPosition,
+    TypographyOptions, UiModel, WindowOptions,
 };
 use std::borrow::Cow;
 
@@ -86,6 +87,8 @@ pub struct AppView<'a> {
     math_annotations: Option<&'a MathBlockCache>,
     diff_result: Option<&'a DiffResult>,
     diff_options: DiffOptions,
+    diff_left_selection: DiffPaneSelection,
+    diff_right_selection: DiffPaneSelection,
     editor_text: Option<EditorText<'a>>,
 }
 
@@ -113,6 +116,8 @@ impl<'a> AppView<'a> {
             math_annotations: None,
             diff_result: None,
             diff_options: DiffOptions::default(),
+            diff_left_selection: DiffPaneSelection::default(),
+            diff_right_selection: DiffPaneSelection::default(),
             editor_text,
         })
     }
@@ -123,10 +128,18 @@ impl<'a> AppView<'a> {
         self
     }
 
-    /// Attach computed Diff tool rows and options for the Tools workspace.
-    pub(crate) fn with_diff(mut self, result: &'a DiffResult, options: DiffOptions) -> Self {
+    /// Attach computed Diff tool rows, options, and editable pane selections.
+    pub(crate) fn with_diff(
+        mut self,
+        result: &'a DiffResult,
+        options: DiffOptions,
+        left_selection: DiffPaneSelection,
+        right_selection: DiffPaneSelection,
+    ) -> Self {
         self.diff_result = Some(result);
         self.diff_options = options;
+        self.diff_left_selection = left_selection;
+        self.diff_right_selection = right_selection;
         self
     }
 
@@ -349,6 +362,13 @@ impl UiModel for AppView<'_> {
             left_highlights: &row.left_highlights,
             right_highlights: &row.right_highlights,
         })
+    }
+
+    fn diff_pane_selection(&self, pane: DiffPane) -> DiffPaneSelection {
+        match pane {
+            DiffPane::Left => self.diff_left_selection,
+            DiffPane::Right => self.diff_right_selection,
+        }
     }
 }
 

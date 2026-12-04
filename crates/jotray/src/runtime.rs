@@ -18,7 +18,7 @@ use crate::ui_bridge::{model_indent, model_line_ending, AppView};
 use anyhow::{bail, Context, Result};
 use arboard::Clipboard;
 use jotray_core::{LanguageMode, Storage};
-use jotray_editor::{CharSelection as EditorCharSelection, EditBatch, TextEdit};
+use jotray_editor::{CharSelection as EditorCharSelection, EditBatch, Editor, TextEdit};
 use jotray_format::{
     map_selection, CancellationToken, CharSelection as FormatSelection, FormatError, FormatOutcome,
     FormatRequest, FormatScope, FormatStyle, IndentStyle as FormatIndentStyle, LanguageOrigin,
@@ -28,8 +28,8 @@ use jotray_syntax::Language;
 #[cfg(test)]
 use jotray_ui::layout::MIN_SIDEBAR_WIDTH;
 use jotray_ui::{
-    CursorKind, DiffPane, Layout, ShellState, SidebarView, ThemeMode, ToolKind, UiAction,
-    UiRenderer, Window,
+    CursorKind, DiffPane, DiffPaneSelection, Layout, ShellState, SidebarView, TextPosition,
+    ThemeMode, ToolKind, UiAction, UiRenderer, Window,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -182,11 +182,10 @@ struct JotrayApp {
     palette_entries: Vec<PaletteEntry>,
     palette_scope_label: String,
     math_cache: MathBlockCache,
-    diff_left: String,
-    diff_right: String,
+    diff_left_editor: Editor,
+    diff_right_editor: Editor,
     diff_options: DiffOptions,
     diff_result: DiffResult,
-    diff_pane_all_selected: bool,
     tray: Option<TrayController>,
     font_catalog_started: bool,
     modifiers: ModifiersState,
@@ -243,11 +242,10 @@ impl JotrayApp {
             palette_entries: Vec::new(),
             palette_scope_label: String::new(),
             math_cache: HashMap::new(),
-            diff_left: String::new(),
-            diff_right: String::new(),
+            diff_left_editor: Editor::new(),
+            diff_right_editor: Editor::new(),
             diff_options: DiffOptions::default(),
             diff_result: DiffResult::default(),
-            diff_pane_all_selected: false,
             tray: None,
             font_catalog_started: false,
             modifiers: ModifiersState::empty(),
@@ -714,6 +712,8 @@ impl JotrayApp {
 
     fn redraw(&mut self) -> Result<()> {
         self.sync_math_annotations();
+        let diff_left_sel = self.diff_pane_selection(DiffPane::Left);
+        let diff_right_sel = self.diff_pane_selection(DiffPane::Right);
         let renderer = self
             .renderer
             .as_mut()
@@ -736,7 +736,12 @@ impl JotrayApp {
             .with_global_hotkey(&self.hotkey_display, self.hotkey_status.as_deref())
             .with_palette(&self.palette_entries, &self.palette_scope_label)
             .with_math_annotations(&self.math_cache)
-            .with_diff(&self.diff_result, self.diff_options);
+            .with_diff(
+                &self.diff_result,
+                self.diff_options,
+                diff_left_sel,
+                diff_right_sel,
+            );
         let drawn = self.shell.draw(renderer, &view, &status);
         if !drawn {
             self.request_redraw();
@@ -746,6 +751,7 @@ impl JotrayApp {
             || self.shell.language_menu_is_open()
             || self.shell.settings_search_focused()
             || self.shell.palette_is_open()
+            || (self.shell.sidebar_view == SidebarView::Tools && !self.shell.settings_is_open())
         {
             if let (Some(window), Some(caret)) = (&self.window, self.shell.caret_rect()) {
                 window.inner().set_ime_cursor_area(
@@ -1269,61 +1275,69 @@ impl JotrayApp {
             UiAction::ShowTools => {
                 self.cancel_ime_composition();
                 self.shell.apply_local(action);
-                self.diff_pane_all_selected = false;
+                self.reset_caret();
                 self.request_redraw();
                 return Ok(());
             }
             UiAction::SelectTool(_) | UiAction::DiffFocusPane(_) => {
                 self.cancel_ime_composition();
                 self.shell.apply_local(action);
-                self.diff_pane_all_selected = false;
+                self.reset_caret();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::DiffPosition { pane, line, column } => {
+                self.cancel_ime_composition();
+                let extend = self.modifiers.shift_key() && self.shell.diff_focused_pane == pane;
+                self.shell.apply_local(action);
+                let editor = self.diff_editor_mut(pane);
+                if extend {
+                    editor.extend_selection_to((line, column));
+                } else {
+                    editor.move_cursor_to((line, column));
+                }
+                self.reset_caret();
                 self.request_redraw();
                 return Ok(());
             }
             UiAction::DiffPastePane(pane) => {
                 self.shell.diff_focused_pane = pane;
-                self.diff_pane_all_selected = false;
                 if let Ok(pasted) = self
                     .clipboard_mut()
                     .and_then(|cb| cb.get_text().context("clipboard unavailable"))
                 {
-                    match pane {
-                        DiffPane::Left => self.diff_left = pasted,
-                        DiffPane::Right => self.diff_right = pasted,
-                    }
+                    self.set_diff_pane_text(pane, pasted);
                     self.recompute_diff();
                     self.format_status = Some(match pane {
                         DiffPane::Left => "已粘贴到左侧原文本".to_owned(),
                         DiffPane::Right => "已粘贴到右侧新文本".to_owned(),
                     });
                 }
+                self.reset_caret();
                 self.request_redraw();
                 return Ok(());
             }
             UiAction::DiffClearPane(pane) => {
                 self.shell.diff_focused_pane = pane;
-                self.diff_pane_all_selected = false;
-                match pane {
-                    DiffPane::Left => self.diff_left.clear(),
-                    DiffPane::Right => self.diff_right.clear(),
-                }
+                self.set_diff_pane_text(pane, String::new());
                 self.recompute_diff();
+                self.reset_caret();
                 self.request_redraw();
                 return Ok(());
             }
             UiAction::DiffSwap => {
-                std::mem::swap(&mut self.diff_left, &mut self.diff_right);
-                self.diff_pane_all_selected = false;
+                std::mem::swap(&mut self.diff_left_editor, &mut self.diff_right_editor);
                 self.recompute_diff();
+                self.reset_caret();
                 self.request_redraw();
                 return Ok(());
             }
             UiAction::DiffClearAll => {
-                self.diff_left.clear();
-                self.diff_right.clear();
-                self.diff_pane_all_selected = false;
+                self.set_diff_pane_text(DiffPane::Left, String::new());
+                self.set_diff_pane_text(DiffPane::Right, String::new());
                 self.shell.tool_scroll_y = 0.0;
                 self.recompute_diff();
+                self.reset_caret();
                 self.request_redraw();
                 return Ok(());
             }
@@ -2015,17 +2029,78 @@ impl JotrayApp {
         }
     }
 
+    fn diff_editor(&self, pane: DiffPane) -> &Editor {
+        match pane {
+            DiffPane::Left => &self.diff_left_editor,
+            DiffPane::Right => &self.diff_right_editor,
+        }
+    }
+
+    fn diff_editor_mut(&mut self, pane: DiffPane) -> &mut Editor {
+        match pane {
+            DiffPane::Left => &mut self.diff_left_editor,
+            DiffPane::Right => &mut self.diff_right_editor,
+        }
+    }
+
+    fn diff_pane_selection(&self, pane: DiffPane) -> DiffPaneSelection {
+        let editor = self.diff_editor(pane);
+        DiffPaneSelection {
+            anchor: TextPosition {
+                line: editor.selection.start.0,
+                column: editor.selection.start.1,
+            },
+            caret: TextPosition {
+                line: editor.selection.end.0,
+                column: editor.selection.end.1,
+            },
+        }
+    }
+
+    fn set_diff_pane_text(&mut self, pane: DiffPane, text: String) {
+        let editor = self.diff_editor_mut(pane);
+        let before = editor.selection_offsets();
+        let len_chars = editor.content.len_chars();
+        let removed = editor.content.to_string();
+        if removed == text {
+            editor.move_to_end();
+            return;
+        }
+        let after = EditorCharSelection::cursor(text.chars().count());
+        let batch = EditBatch::new(
+            vec![TextEdit::new(0..len_chars, removed, text)],
+            before,
+            after,
+        );
+        if editor.apply_batch(batch).is_err() {
+            *editor = Editor::new();
+        }
+    }
+
+    fn selected_diff_text(&self, pane: DiffPane) -> String {
+        let editor = self.diff_editor(pane);
+        let range = editor.selection_offsets().range();
+        if range.is_empty() {
+            editor.get_content()
+        } else {
+            editor.content.slice(range).to_string()
+        }
+    }
+
     fn recompute_diff(&mut self) {
-        self.diff_result = diff::compute_diff(&self.diff_left, &self.diff_right, self.diff_options);
+        let left = self.diff_left_editor.get_content();
+        let right = self.diff_right_editor.get_content();
+        self.diff_result = diff::compute_diff(&left, &right, self.diff_options);
     }
 
     fn save_diff_to_new_note(&mut self) -> Result<()> {
-        if self.diff_left.is_empty() && self.diff_right.is_empty() {
+        let left = self.diff_left_editor.get_content();
+        let right = self.diff_right_editor.get_content();
+        if left.is_empty() && right.is_empty() {
             self.action_error = Some("对比内容为空，无法保存".to_owned());
             return Ok(());
         }
-        let summary =
-            diff::format_unified_summary(&self.diff_left, &self.diff_right, self.diff_options);
+        let summary = diff::format_unified_summary(&left, &right, self.diff_options);
         self.apply_ui_action(UiAction::ShowNotes)?;
         self.apply_ui_action(UiAction::NewDocument)?;
         self.session.model.insert(summary)?;
@@ -2039,6 +2114,7 @@ impl JotrayApp {
         command: Option<Command>,
         text: Option<&str>,
     ) -> Result<()> {
+        let pane = self.shell.diff_focused_pane;
         if let Some(command) = command {
             match command {
                 Command::Palette => {
@@ -2057,19 +2133,48 @@ impl JotrayApp {
                     self.quit_requested = true;
                     return Ok(());
                 }
+                Command::Undo => {
+                    if self.diff_editor_mut(pane).undo() {
+                        self.recompute_diff();
+                    }
+                    self.reset_caret();
+                    return Ok(());
+                }
+                Command::Redo => {
+                    if self.diff_editor_mut(pane).redo() {
+                        self.recompute_diff();
+                    }
+                    self.reset_caret();
+                    return Ok(());
+                }
                 Command::SelectAll => {
-                    self.diff_pane_all_selected = true;
+                    let editor = self.diff_editor_mut(pane);
+                    let len = editor.content.len_chars();
+                    let _ = editor.set_selection_offsets(EditorCharSelection::new(0, len));
+                    self.reset_caret();
                     return Ok(());
                 }
                 Command::Copy => {
-                    let text = match self.shell.diff_focused_pane {
-                        DiffPane::Left => self.diff_left.clone(),
-                        DiffPane::Right => self.diff_right.clone(),
-                    };
+                    let copied = self.selected_diff_text(pane);
                     if let Ok(cb) = self.clipboard_mut() {
-                        let _ = cb.set_text(text);
+                        let _ = cb.set_text(copied);
                     }
-                    self.format_status = Some("已复制当前对比栏文本".to_owned());
+                    self.format_status = Some("已复制对比栏文本".to_owned());
+                    return Ok(());
+                }
+                Command::Cut => {
+                    let copied = self.selected_diff_text(pane);
+                    if let Ok(cb) = self.clipboard_mut() {
+                        let _ = cb.set_text(copied);
+                    }
+                    let editor = self.diff_editor_mut(pane);
+                    if editor.selection_offsets().range().is_empty() {
+                        self.set_diff_pane_text(pane, String::new());
+                    } else {
+                        editor.backspace();
+                    }
+                    self.recompute_diff();
+                    self.reset_caret();
                     return Ok(());
                 }
                 Command::Paste => {
@@ -2077,79 +2182,145 @@ impl JotrayApp {
                         .clipboard_mut()
                         .and_then(|cb| cb.get_text().context("clipboard unavailable"))
                     {
-                        let target = match self.shell.diff_focused_pane {
-                            DiffPane::Left => &mut self.diff_left,
-                            DiffPane::Right => &mut self.diff_right,
-                        };
-                        if self.diff_pane_all_selected || target.is_empty() {
-                            *target = pasted;
-                            self.diff_pane_all_selected = false;
-                        } else {
-                            target.push_str(&pasted);
-                        }
+                        self.diff_editor_mut(pane).insert(pasted);
                         self.recompute_diff();
+                        self.reset_caret();
                     }
                     return Ok(());
                 }
                 _ => return Ok(()),
             }
         }
-        if shortcuts::primary_pressed(self.modifiers) {
-            return Ok(());
-        }
+
+        let primary = shortcuts::primary_pressed(self.modifiers);
+        let shift = self.modifiers.shift_key();
+        let word = if cfg!(target_os = "macos") {
+            self.modifiers.alt_key()
+        } else {
+            self.modifiers.control_key()
+        };
+        let tab_width = usize::from(self.session.config.indent_spaces.max(1));
+
         match logical_key {
             Key::Named(NamedKey::Escape) => {
                 self.apply_ui_action(UiAction::ShowNotes)?;
+                return Ok(());
             }
-            Key::Named(NamedKey::Tab) => {
+            Key::Named(NamedKey::Tab) if !primary => {
                 self.shell.diff_focused_pane = match self.shell.diff_focused_pane {
                     DiffPane::Left => DiffPane::Right,
                     DiffPane::Right => DiffPane::Left,
                 };
-                self.diff_pane_all_selected = false;
+                self.reset_caret();
+                return Ok(());
             }
-            Key::Named(NamedKey::Backspace | NamedKey::Delete) => {
-                let target = match self.shell.diff_focused_pane {
-                    DiffPane::Left => &mut self.diff_left,
-                    DiffPane::Right => &mut self.diff_right,
-                };
-                if self.diff_pane_all_selected {
-                    target.clear();
-                    self.diff_pane_all_selected = false;
+            Key::Named(NamedKey::ArrowLeft) => {
+                let editor = self.diff_editor_mut(pane);
+                if cfg!(target_os = "macos") && primary {
+                    editor.move_line_start(shift);
                 } else {
-                    target.pop();
+                    editor.move_left_ext(word, shift);
                 }
-                self.recompute_diff();
+                self.reset_caret();
+                return Ok(());
             }
-            Key::Named(NamedKey::Enter) => {
-                let target = match self.shell.diff_focused_pane {
-                    DiffPane::Left => &mut self.diff_left,
-                    DiffPane::Right => &mut self.diff_right,
+            Key::Named(NamedKey::ArrowRight) => {
+                let editor = self.diff_editor_mut(pane);
+                if cfg!(target_os = "macos") && primary {
+                    editor.move_line_end(shift);
+                } else {
+                    editor.move_right_ext(word, shift);
+                }
+                self.reset_caret();
+                return Ok(());
+            }
+            Key::Named(NamedKey::ArrowUp) => {
+                let editor = self.diff_editor_mut(pane);
+                if cfg!(target_os = "macos") && primary {
+                    editor.move_doc_start(shift);
+                } else {
+                    editor.move_vertical_by(-1, shift, tab_width);
+                }
+                self.reset_caret();
+                return Ok(());
+            }
+            Key::Named(NamedKey::ArrowDown) => {
+                let editor = self.diff_editor_mut(pane);
+                if cfg!(target_os = "macos") && primary {
+                    editor.move_doc_end(shift);
+                } else {
+                    editor.move_vertical_by(1, shift, tab_width);
+                }
+                self.reset_caret();
+                return Ok(());
+            }
+            Key::Named(NamedKey::Home) => {
+                let editor = self.diff_editor_mut(pane);
+                if primary {
+                    editor.move_doc_start(shift);
+                } else {
+                    editor.move_line_start(shift);
+                }
+                self.reset_caret();
+                return Ok(());
+            }
+            Key::Named(NamedKey::End) => {
+                let editor = self.diff_editor_mut(pane);
+                if primary {
+                    editor.move_doc_end(shift);
+                } else {
+                    editor.move_line_end(shift);
+                }
+                self.reset_caret();
+                return Ok(());
+            }
+            Key::Named(NamedKey::Backspace) => {
+                let indent = self.session.config.indent_spaces;
+                let editor = self.diff_editor_mut(pane);
+                let changed = if cfg!(target_os = "macos") && primary {
+                    editor.delete_to_line_start()
+                } else if word {
+                    editor.backspace_word(indent)
+                } else {
+                    editor.backspace().is_some()
                 };
-                if self.diff_pane_all_selected {
-                    target.clear();
-                    self.diff_pane_all_selected = false;
-                }
-                target.push('\n');
-                self.recompute_diff();
-            }
-            _ if !self.modifiers.alt_key() => {
-                if let Some(text) =
-                    text.filter(|text| !text.is_empty() && !text.chars().any(char::is_control))
-                {
-                    let target = match self.shell.diff_focused_pane {
-                        DiffPane::Left => &mut self.diff_left,
-                        DiffPane::Right => &mut self.diff_right,
-                    };
-                    if self.diff_pane_all_selected {
-                        target.clear();
-                        self.diff_pane_all_selected = false;
-                    }
-                    target.push_str(text);
+                if changed {
                     self.recompute_diff();
                 }
+                self.reset_caret();
+                return Ok(());
+            }
+            Key::Named(NamedKey::Delete) => {
+                let editor = self.diff_editor_mut(pane);
+                let changed = if word {
+                    editor.delete_word()
+                } else {
+                    editor.delete().is_some()
+                };
+                if changed {
+                    self.recompute_diff();
+                }
+                self.reset_caret();
+                return Ok(());
+            }
+            Key::Named(NamedKey::Enter) if !primary => {
+                self.diff_editor_mut(pane).insert("\n");
+                self.recompute_diff();
+                self.reset_caret();
+                return Ok(());
             }
             _ => {}
+        }
+
+        if primary || self.modifiers.alt_key() {
+            return Ok(());
+        }
+        if let Some(text) =
+            text.filter(|text| !text.is_empty() && !text.chars().any(char::is_control))
+        {
+            self.diff_editor_mut(pane).insert(text);
+            self.recompute_diff();
+            self.reset_caret();
         }
         Ok(())
     }
@@ -2310,7 +2481,7 @@ impl JotrayApp {
                     .map(|doc| doc.current_block_index)
                 {
                     if let Some(text) = self.session.model.block_text(index)? {
-                        self.diff_left = text;
+                        self.set_diff_pane_text(DiffPane::Left, text);
                         self.recompute_diff();
                         self.shell.diff_focused_pane = DiffPane::Right;
                         self.apply_ui_action(UiAction::SelectTool(ToolKind::Diff))?;
@@ -2327,7 +2498,7 @@ impl JotrayApp {
                     .map(|doc| doc.current_block_index)
                 {
                     if let Some(text) = self.session.model.block_text(index)? {
-                        self.diff_right = text;
+                        self.set_diff_pane_text(DiffPane::Right, text);
                         self.recompute_diff();
                         self.shell.diff_focused_pane = DiffPane::Left;
                         self.apply_ui_action(UiAction::SelectTool(ToolKind::Diff))?;
@@ -2730,15 +2901,8 @@ impl JotrayApp {
                 self.run_find_step(true, true)?;
             }
         } else if self.shell.sidebar_view == SidebarView::Tools {
-            let target = match self.shell.diff_focused_pane {
-                DiffPane::Left => &mut self.diff_left,
-                DiffPane::Right => &mut self.diff_right,
-            };
-            if self.diff_pane_all_selected {
-                target.clear();
-                self.diff_pane_all_selected = false;
-            }
-            target.push_str(&text);
+            let pane = self.shell.diff_focused_pane;
+            self.diff_editor_mut(pane).insert(text);
             self.recompute_diff();
         } else if self.shell.search_focused {
             self.shell.search_insert(&text);
@@ -3144,7 +3308,9 @@ impl ApplicationHandler<AppEvent> for JotrayApp {
                     || self.shell.settings_search_focused()
                     || self.shell.language_menu_is_open()
                     || (!self.shell.settings_is_open()
-                        && (self.shell.editor_focused || self.shell.search_focused))
+                        && (self.shell.editor_focused
+                            || self.shell.search_focused
+                            || self.shell.sidebar_view == SidebarView::Tools))
                 {
                     self.shell.set_preedit(text, cursor);
                 } else {
@@ -3355,7 +3521,10 @@ impl ApplicationHandler<AppEvent> for JotrayApp {
             || self.shell.search_focused
             || self.shell.find_is_focused()
             || self.shell.language_menu_is_open()
-            || self.shell.settings_search_focused();
+            || self.shell.settings_search_focused()
+            || (self.shell.sidebar_view == SidebarView::Tools
+                && !self.shell.settings_is_open()
+                && !self.shell.palette_is_open());
         if self.window_focused && !self.occluded && caret_active && now >= self.next_caret_blink {
             self.shell.caret_visible = !self.shell.caret_visible;
             self.next_caret_blink = now + CARET_BLINK;
@@ -4780,7 +4949,10 @@ mod tests {
             None,
         )?;
         assert_eq!(app.shell.sidebar_view, SidebarView::Tools);
-        assert_eq!(app.diff_left, "line a\nport = 3000\nline c");
+        assert_eq!(
+            app.diff_left_editor.get_content(),
+            "line a\nport = 3000\nline c"
+        );
 
         // Switch back to Notes, create a second block, send it to Diff right
         app.apply_ui_action(UiAction::ShowNotes)?;
@@ -4896,6 +5068,70 @@ mod tests {
         app.handle_window_focus_change(false);
         assert!(app.window_visible);
         assert!(!app.window_focused);
+        Ok(())
+    }
+
+    #[test]
+    fn diff_tool_supports_inline_cursor_positioning_editing_undo_and_live_recompute() -> Result<()>
+    {
+        let directory = tempfile::tempdir()?;
+        let session = PersistentSession::load(Some(directory.path()))?;
+        let mut app = JotrayApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+
+        app.apply_ui_action(UiAction::SelectTool(ToolKind::Diff))?;
+        app.set_diff_pane_text(DiffPane::Left, "alpha\nport = 3000\nomega".to_owned());
+        app.set_diff_pane_text(DiffPane::Right, "alpha\nport = 8080\nomega".to_owned());
+        app.recompute_diff();
+        assert_eq!(app.diff_result.modified_count, 1);
+
+        // Place caret at line 1, col 11 ("port = 8080|") in right pane and replace "8080" with "3000"
+        app.apply_ui_action(UiAction::DiffPosition {
+            pane: DiffPane::Right,
+            line: 1,
+            column: 11,
+        })?;
+        assert_eq!(app.shell.diff_focused_pane, DiffPane::Right);
+        assert_eq!(
+            app.diff_pane_selection(DiffPane::Right).caret,
+            TextPosition {
+                line: 1,
+                column: 11
+            }
+        );
+
+        for _ in 0..4 {
+            app.handle_key_input(
+                &Key::Named(NamedKey::Backspace),
+                PhysicalKey::Code(KeyCode::Backspace),
+                None,
+            )?;
+        }
+        app.handle_key_input(
+            &Key::Character("3000".into()),
+            PhysicalKey::Code(KeyCode::Digit3),
+            Some("3000"),
+        )?;
+        assert_eq!(
+            app.diff_right_editor.get_content(),
+            "alpha\nport = 3000\nomega"
+        );
+        // Diff recomputes live: both sides are now identical
+        assert_eq!(app.diff_result.modified_count, 0);
+        assert_eq!(app.diff_result.added_count, 0);
+        assert_eq!(app.diff_result.removed_count, 0);
+
+        // Undo reverts the typed "3000" and restores the diff immediately
+        app.handle_tools_key(&Key::Character("z".into()), Some(Command::Undo), None)?;
+        assert_eq!(app.diff_right_editor.get_content(), "alpha\nport = \nomega");
+        assert_eq!(app.diff_result.modified_count, 1);
+
+        // Arrow navigation updates caret position cleanly
+        app.handle_key_input(
+            &Key::Named(NamedKey::ArrowUp),
+            PhysicalKey::Code(KeyCode::ArrowUp),
+            None,
+        )?;
+        assert_eq!(app.diff_pane_selection(DiffPane::Right).caret.line, 0);
         Ok(())
     }
 }

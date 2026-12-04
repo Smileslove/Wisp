@@ -5,9 +5,11 @@
 use crate::backend::{Color, FontKind, Painter, Stroke};
 use crate::layout::{Layout, RADIUS_ROW};
 use crate::theme::{mix, Palette};
-use crate::{DiffPane, DiffRowKind, HitTarget, Rect, ShellState, ToolKind, UiModel};
+use crate::{
+    DiffPane, DiffPaneSelection, DiffRowKind, HitTarget, Rect, ShellState, ToolKind, UiModel,
+};
 
-use super::common::{centered_baseline, draw_elided, draw_outline, hovered};
+use super::common::{centered_baseline, draw_elided, draw_outline, hovered, push_clipped_hit};
 use super::DrawOutput;
 
 const TOOLBAR_HEIGHT: f32 = 40.0;
@@ -265,13 +267,40 @@ fn draw_diff_tool(
     let total_h = row_count as f32 * row_h + metrics.scale(24.0);
     output.max_tool_scroll_y = (total_h - body.h).max(0.0);
     let scroll = state.tool_scroll_y.min(output.max_tool_scroll_y).max(0.0);
+    let mono_font = model.options().font_size.clamp(10, 22) as f32;
+    let gutter_w = metrics.scale(GUTTER_WIDTH);
+    let left_sel = model.diff_pane_selection(DiffPane::Left);
+    let right_sel = model.diff_pane_selection(DiffPane::Right);
+    let can_show_caret = !state.settings_is_open()
+        && !state.palette_is_open()
+        && !state.language_menu_is_open()
+        && !state.search_focused;
+    let left_focused = can_show_caret && state.diff_focused_pane == DiffPane::Left;
+    let right_focused = can_show_caret && state.diff_focused_pane == DiffPane::Right;
 
     if row_count == 0 {
+        let active_pane_rect = match state.diff_focused_pane {
+            DiffPane::Left => left_pane,
+            DiffPane::Right => right_pane,
+        };
+        if can_show_caret && summary.left_lines == 0 && summary.right_lines == 0 {
+            draw_empty_pane_caret(
+                frame,
+                active_pane_rect,
+                row_h,
+                gutter_w,
+                mono_font,
+                small_font,
+                state,
+                palette,
+                output,
+            );
+        }
         let hint = if summary.left_lines == 0 && summary.right_lines == 0 {
             if cfg!(target_os = "macos") {
-                "点击左侧或右侧面板后按 ⌘V 粘贴文本，或在笔记中按 ⌘K 发送块到对比"
+                "直接输入或按 ⌘V 粘贴文本，点击任意行可编辑并实时对比（Tab 切换左右栏）"
             } else {
-                "点击左侧或右侧面板后按 Ctrl+V 粘贴文本，或在笔记中按 Ctrl+K 发送块到对比"
+                "直接输入或按 Ctrl+V 粘贴文本，点击任意行可编辑并实时对比（Tab 切换左右栏）"
             }
         } else {
             "当前过滤条件下没有差异行"
@@ -295,10 +324,9 @@ fn draw_diff_tool(
     let first_row = (scroll / row_h).floor().max(0.0) as usize;
     let visible_rows = (body.h / row_h).ceil().max(1.0) as usize + 2;
     let last_row = (first_row + visible_rows).min(row_count);
-    let mono_font = model.options().font_size.clamp(10, 22) as f32;
-    let gutter_w = metrics.scale(GUTTER_WIDTH);
 
     let (add_bg, del_bg, add_hl, del_hl) = diff_row_fills(palette);
+    let mut painted_caret = false;
 
     frame.within(body, |frame| {
         for idx in first_row..last_row {
@@ -316,36 +344,64 @@ fn draw_diff_tool(
                 DiffRowKind::Modified => (Some(del_bg), Some(add_bg)),
             };
 
-            draw_diff_cell(
+            painted_caret |= draw_diff_cell(
                 frame,
                 l_rect,
+                DiffPane::Left,
                 row.left_line,
                 row.left_text,
                 row.left_highlights,
                 l_bg,
                 del_hl,
+                left_sel,
+                left_focused,
                 gutter_w,
                 mono_font,
                 small_font,
+                state,
                 palette,
                 left_pane,
+                output,
             );
-            draw_diff_cell(
+            painted_caret |= draw_diff_cell(
                 frame,
                 r_rect,
+                DiffPane::Right,
                 row.right_line,
                 row.right_text,
                 row.right_highlights,
                 r_bg,
                 add_hl,
+                right_sel,
+                right_focused,
                 gutter_w,
                 mono_font,
                 small_font,
+                state,
                 palette,
                 right_pane,
+                output,
             );
         }
     });
+
+    // When one pane is empty (0 lines) while the other has content, keep the caret
+    // clearly visible at the top of the empty focused pane so typing feels immediate.
+    if can_show_caret && !painted_caret {
+        let focused_empty = match state.diff_focused_pane {
+            DiffPane::Left => summary.left_lines == 0,
+            DiffPane::Right => summary.right_lines == 0,
+        };
+        if focused_empty {
+            let pane_rect = match state.diff_focused_pane {
+                DiffPane::Left => left_pane,
+                DiffPane::Right => right_pane,
+            };
+            draw_empty_pane_caret(
+                frame, pane_rect, row_h, gutter_w, mono_font, small_font, state, palette, output,
+            );
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -427,22 +483,64 @@ fn draw_pane_header(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn draw_empty_pane_caret(
+    frame: &mut Painter<'_, '_>,
+    pane_rect: Rect,
+    row_h: f32,
+    gutter_w: f32,
+    mono_font: f32,
+    gutter_font: f32,
+    state: &ShellState,
+    palette: &Palette,
+    output: &mut DrawOutput,
+) {
+    let row = Rect::new(pane_rect.x, pane_rect.y, pane_rect.w, row_h);
+    let gutter = Rect::new(row.x, row.y, gutter_w, row.h);
+    let nw = frame.measure(FontKind::Mono, gutter_font, "1");
+    let g_base = centered_baseline(frame, FontKind::Mono, gutter_font, gutter);
+    frame.text(
+        FontKind::Mono,
+        gutter_font,
+        gutter.right() - nw - 8.0,
+        g_base,
+        "1",
+        palette.gutter_text,
+        pane_rect,
+    );
+    let text_x = gutter.right() + 6.0;
+    let text_clip = Rect::new(text_x, row.y, (row.right() - text_x - 8.0).max(0.0), row.h);
+    draw_diff_caret_and_preedit(
+        frame, text_x, row, mono_font, state, palette, text_clip, output,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
 fn draw_diff_cell(
     frame: &mut Painter<'_, '_>,
     row: Rect,
+    pane: DiffPane,
     line_no: Option<usize>,
     text: &str,
     highlights: &[(usize, usize)],
     row_bg: Option<Color>,
     hl_bg: Color,
+    selection: DiffPaneSelection,
+    focused: bool,
     gutter_w: f32,
     mono_font: f32,
     gutter_font: f32,
+    state: &ShellState,
     palette: &Palette,
     clip: Rect,
-) {
+    output: &mut DrawOutput,
+) -> bool {
+    let line_idx = line_no.map(|n| n.saturating_sub(1));
+    let is_caret_line = focused && line_idx == Some(selection.caret.line);
+
     if let Some(bg) = row_bg {
         frame.rect_clipped(row, bg, 0.0, clip);
+    } else if is_caret_line {
+        frame.rect_clipped(row, palette.hover, 0.0, clip);
     }
 
     // Line number gutter
@@ -457,51 +555,197 @@ fn draw_diff_cell(
             gutter.right() - nw - 8.0,
             g_base,
             &num_str,
-            palette.gutter_text,
+            if is_caret_line {
+                palette.text_muted
+            } else {
+                palette.gutter_text
+            },
             clip,
         );
     }
 
     let text_x = gutter.right() + 6.0;
     let text_clip = Rect::new(text_x, row.y, (row.right() - text_x - 8.0).max(0.0), row.h);
-    if text.is_empty() || text_clip.w <= 0.0 {
-        return;
+    if text_clip.w <= 0.0 {
+        return false;
     }
 
-    // Inline character-level highlight spans for modified lines
-    if !highlights.is_empty() {
-        let chars: Vec<char> = text.chars().collect();
-        for &(start, end) in highlights {
-            let s = start.min(chars.len());
-            let e = end.min(chars.len());
-            if s >= e {
+    let chars: Vec<char> = text.chars().collect();
+    let char_count = chars.len();
+
+    // Register per-character caret placement hit targets for every real line.
+    if let Some(line) = line_idx {
+        let mut x_offsets = Vec::with_capacity(char_count + 1);
+        x_offsets.push(text_x);
+        let mut prefix = String::with_capacity(text.len());
+        for &ch in &chars {
+            prefix.push(ch);
+            x_offsets.push(text_x + frame.measure(FontKind::Mono, mono_font, &prefix));
+        }
+
+        // Draw selection highlight behind text when this line intersects the pane selection.
+        if selection.anchor != selection.caret {
+            let (sel_start, sel_end) = if selection.anchor <= selection.caret {
+                (selection.anchor, selection.caret)
+            } else {
+                (selection.caret, selection.anchor)
+            };
+            if line >= sel_start.line && line <= sel_end.line {
+                let start_col = if line == sel_start.line {
+                    sel_start.column.min(char_count)
+                } else {
+                    0
+                };
+                let end_col = if line == sel_end.line {
+                    sel_end.column.min(char_count)
+                } else {
+                    char_count
+                };
+                let sx = x_offsets[start_col];
+                let ex = if line < sel_end.line {
+                    (x_offsets[end_col] + 8.0).min(text_clip.right())
+                } else {
+                    x_offsets[end_col]
+                };
+                if ex > sx {
+                    let sel_color = if focused {
+                        palette.selection
+                    } else {
+                        palette.selection_inactive
+                    };
+                    frame.rect_clipped(
+                        Rect::new(sx, row.y + 1.0, ex - sx, (row.h - 2.0).max(4.0)),
+                        sel_color,
+                        2.0,
+                        text_clip,
+                    );
+                }
+            }
+        }
+
+        for col in 0..=char_count {
+            let left = if col == 0 {
+                text_clip.x
+            } else {
+                (x_offsets[col - 1] + x_offsets[col]) * 0.5
+            };
+            let right = if col < char_count {
+                (x_offsets[col] + x_offsets[col + 1]) * 0.5
+            } else {
+                text_clip.right()
+            };
+            if left >= text_clip.right() {
+                break;
+            }
+            if right <= text_clip.x || right <= left {
                 continue;
             }
-            let prefix: String = chars[..s].iter().collect();
-            let span: String = chars[s..e].iter().collect();
-            let sx = text_x + frame.measure(FontKind::Mono, mono_font, &prefix);
-            let sw = frame.measure(FontKind::Mono, mono_font, &span).max(4.0);
-            frame.rect_clipped(
-                Rect::new(sx, row.y + 2.0, sw, (row.h - 4.0).max(4.0)),
-                hl_bg,
-                3.0,
+            push_clipped_hit(
+                &mut output.hits,
+                Rect::new(left, row.y, right - left, row.h),
+                text_clip,
+                HitTarget::DiffPosition {
+                    pane,
+                    line,
+                    column: col,
+                },
+            );
+        }
+
+        // Inline character-level highlight spans for modified lines.
+        if !highlights.is_empty() {
+            for &(start, end) in highlights {
+                let s = start.min(char_count);
+                let e = end.min(char_count);
+                if s >= e {
+                    continue;
+                }
+                let sx = x_offsets[s];
+                let sw = (x_offsets[e] - sx).max(4.0);
+                frame.rect_clipped(
+                    Rect::new(sx, row.y + 2.0, sw, (row.h - 4.0).max(4.0)),
+                    hl_bg,
+                    3.0,
+                    text_clip,
+                );
+            }
+        }
+
+        if !text.is_empty() {
+            let base_y = centered_baseline(frame, FontKind::Mono, mono_font, row);
+            frame.text(
+                FontKind::Mono,
+                mono_font,
+                text_x,
+                base_y,
+                text,
+                palette.text,
                 text_clip,
             );
         }
+
+        if is_caret_line {
+            let col = selection.caret.column.min(char_count);
+            let caret_x = x_offsets[col];
+            draw_diff_caret_and_preedit(
+                frame, caret_x, row, mono_font, state, palette, text_clip, output,
+            );
+            return true;
+        }
+    }
+    false
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_diff_caret_and_preedit(
+    frame: &mut Painter<'_, '_>,
+    caret_x: f32,
+    row: Rect,
+    mono_font: f32,
+    state: &ShellState,
+    palette: &Palette,
+    text_clip: Rect,
+    output: &mut DrawOutput,
+) {
+    let mut final_caret_x = caret_x;
+    if let Some(preedit) = state.preedit.as_ref().filter(|p| !p.text.is_empty()) {
+        let base_y = centered_baseline(frame, FontKind::Mono, mono_font, row);
+        let pre_w = frame.measure(FontKind::Mono, mono_font, &preedit.text);
+        let pre_rect = Rect::new(caret_x, row.y + 1.0, pre_w.max(2.0), (row.h - 2.0).max(4.0));
+        frame.rect_clipped(pre_rect, palette.group_bg, 2.0, text_clip);
+        frame.text(
+            FontKind::Mono,
+            mono_font,
+            caret_x,
+            base_y,
+            &preedit.text,
+            palette.text,
+            text_clip,
+        );
+        frame.stroke(
+            &[Stroke::Line(
+                caret_x,
+                row.bottom() - 2.0,
+                caret_x + pre_w,
+                row.bottom() - 2.0,
+            )],
+            1.0,
+            palette.accent,
+            text_clip,
+        );
+        final_caret_x = caret_x + pre_w;
     }
 
-    let base_y = centered_baseline(frame, FontKind::Mono, mono_font, row);
-    draw_elided(
-        frame,
-        FontKind::Mono,
-        mono_font,
-        text_x,
-        base_y,
-        text,
-        text_clip.w,
-        palette.text,
-        text_clip,
+    let caret_rect = Rect::new(
+        final_caret_x.clamp(text_clip.x, (text_clip.right() - 2.0).max(text_clip.x)),
+        row.y + 3.0,
+        1.8,
+        (row.h - 6.0).max(6.0),
     );
+    output.caret_rect = Some(caret_rect);
+    if state.caret_visible {
+        frame.rect_clipped(caret_rect, palette.caret, 0.9, text_clip);
+    }
 }
 
 fn diff_accent_colors(palette: &Palette) -> (Color, Color, Color) {

@@ -1592,7 +1592,7 @@ impl ShellState {
                 self.clear_preedit();
                 true
             }
-            HitTarget::DiffFocusPane(pane) => {
+            HitTarget::DiffFocusPane(pane) | HitTarget::DiffPosition { pane, .. } => {
                 self.diff_focused_pane = pane;
                 self.search_focused = false;
                 self.editor_focused = false;
@@ -3132,6 +3132,8 @@ impl ShellState {
         match target {
             Some(
                 HitTarget::EditorPosition { .. }
+                | HitTarget::DiffFocusPane(_)
+                | HitTarget::DiffPosition { .. }
                 | HitTarget::FocusSearch
                 | HitTarget::FocusRenameInput
                 | HitTarget::FocusSettingsSearch

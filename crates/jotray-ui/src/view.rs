@@ -383,6 +383,15 @@ pub struct DiffSummaryView {
     pub only_changes: bool,
 }
 
+/// Caret and selection state projected for one editable Diff pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DiffPaneSelection {
+    /// Selection anchor (0-based line, 0-based Unicode scalar column).
+    pub anchor: TextPosition,
+    /// Active caret head (0-based line, 0-based Unicode scalar column).
+    pub caret: TextPosition,
+}
+
 /// Object-safe read-only UI projection implemented by the executable.
 ///
 /// Document and block IDs remain stable for their lifetime. Corresponding
@@ -461,6 +470,10 @@ pub trait UiModel {
     /// Borrow one side-by-side Diff row by index.
     fn diff_row(&self, _index: usize) -> Option<DiffRowView<'_>> {
         None
+    }
+    /// Caret and selection state for the left or right editable Diff pane.
+    fn diff_pane_selection(&self, _pane: crate::DiffPane) -> DiffPaneSelection {
+        DiffPaneSelection::default()
     }
 }
 

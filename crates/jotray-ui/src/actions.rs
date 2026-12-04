@@ -142,6 +142,15 @@ pub enum UiAction {
     SelectTool(ToolKind),
     /// Focus the left or right pane in the Diff tool.
     DiffFocusPane(DiffPane),
+    /// Focus the left or right Diff pane and place the caret at `(line, column)`.
+    DiffPosition {
+        /// Target side in the Diff tool.
+        pane: DiffPane,
+        /// Zero-based logical line in that pane's editor.
+        line: usize,
+        /// Zero-based Unicode scalar column in that line.
+        column: usize,
+    },
     /// Paste clipboard text directly into the left or right Diff pane.
     DiffPastePane(DiffPane),
     /// Clear the left or right Diff pane.
