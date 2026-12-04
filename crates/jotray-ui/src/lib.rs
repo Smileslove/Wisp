@@ -21,7 +21,9 @@ mod theme;
 pub mod view;
 pub mod window;
 
-pub use actions::{DiffPane, HitTarget, SettingsChoice, SettingsPage, ToolKind, UiAction};
+pub use actions::{
+    DiffPane, DiffViewMode, HitTarget, SettingsChoice, SettingsPage, ToolKind, UiAction,
+};
 pub use backend::{font_catalog, load_font_catalog, FontFamily, ImageView, UiRenderer};
 pub use geometry::{HitRegion, Rect};
 pub use layout::{Layout, ShellMetrics};

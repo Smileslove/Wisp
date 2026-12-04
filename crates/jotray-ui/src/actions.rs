@@ -77,6 +77,16 @@ pub enum DiffPane {
     Right,
 }
 
+/// Presentation layout for the Diff tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum DiffViewMode {
+    /// Side-by-side split view with left/right panes.
+    #[default]
+    Split,
+    /// Git-style unified single-column view with stacked `-` and `+` lines.
+    Unified,
+}
+
 /// Application or shell action associated with a hit region.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UiAction {
@@ -167,6 +177,10 @@ pub enum UiAction {
     DiffPrevHunk,
     /// Jump to the next changed hunk in the Diff tool.
     DiffNextHunk,
+    /// Toggle between side-by-side (Split) and Git-style Unified diff layout.
+    DiffToggleViewMode,
+    /// Scroll the Diff viewport to a fractional vertical position (0..=1000 per-mille) from the overview ruler.
+    DiffScrollToRatio(u16),
     /// Save the current diff summary as a new note in the workspace.
     DiffSaveToNote,
     /// Open the sidebar search segment and focus its query locally.

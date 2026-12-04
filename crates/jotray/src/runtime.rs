@@ -1367,6 +1367,11 @@ impl JotrayApp {
                 self.request_redraw();
                 return Ok(());
             }
+            UiAction::DiffToggleViewMode | UiAction::DiffScrollToRatio(_) => {
+                self.shell.apply_local(action);
+                self.request_redraw();
+                return Ok(());
+            }
             UiAction::DiffSaveToNote => {
                 self.save_diff_to_new_note()?;
                 self.request_redraw();
@@ -5051,6 +5056,13 @@ mod tests {
         assert_eq!(app.diff_active_hunk, Some(1));
         app.apply_ui_action(UiAction::DiffPrevHunk)?;
         assert_eq!(app.diff_active_hunk, Some(0));
+
+        // Toggle Split <-> Unified view mode
+        assert_eq!(app.shell.diff_view_mode, jotray_ui::DiffViewMode::Split);
+        app.apply_ui_action(UiAction::DiffToggleViewMode)?;
+        assert_eq!(app.shell.diff_view_mode, jotray_ui::DiffViewMode::Unified);
+        app.apply_ui_action(UiAction::DiffToggleViewMode)?;
+        assert_eq!(app.shell.diff_view_mode, jotray_ui::DiffViewMode::Split);
 
         // Save unified diff summary into a new note
         let docs_before = app.session.model.workspace().documents.len();

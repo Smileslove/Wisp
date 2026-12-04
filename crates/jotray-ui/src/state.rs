@@ -1108,6 +1108,8 @@ pub struct ShellState {
     pub active_tool: ToolKind,
     /// Active input pane inside the dual-pane Diff tool.
     pub diff_focused_pane: DiffPane,
+    /// Active Diff presentation layout (Split vs Unified).
+    pub diff_view_mode: crate::DiffViewMode,
     /// Vertical scroll offset inside the active Tools workspace.
     pub tool_scroll_y: f32,
     max_tool_scroll_y: f32,
@@ -1158,6 +1160,7 @@ impl ShellState {
             sidebar_view: SidebarView::Notes,
             active_tool: ToolKind::Diff,
             diff_focused_pane: DiffPane::Left,
+            diff_view_mode: crate::DiffViewMode::Split,
             tool_scroll_y: 0.0,
             max_tool_scroll_y: 0.0,
             search_query: String::new(),
@@ -1596,6 +1599,20 @@ impl ShellState {
                 self.diff_focused_pane = pane;
                 self.search_focused = false;
                 self.editor_focused = false;
+                true
+            }
+            HitTarget::DiffToggleViewMode => {
+                self.diff_view_mode = match self.diff_view_mode {
+                    crate::DiffViewMode::Split => crate::DiffViewMode::Unified,
+                    crate::DiffViewMode::Unified => crate::DiffViewMode::Split,
+                };
+                self.tool_scroll_y = 0.0;
+                true
+            }
+            HitTarget::DiffScrollToRatio(ratio) => {
+                let frac = (f32::from(ratio.min(1000))) / 1000.0;
+                self.tool_scroll_y =
+                    (self.max_tool_scroll_y * frac).clamp(0.0, self.max_tool_scroll_y);
                 true
             }
             HitTarget::FocusSearch => {
