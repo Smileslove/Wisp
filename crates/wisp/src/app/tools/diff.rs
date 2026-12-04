@@ -1,25 +1,24 @@
 //! Diff tool controller: owns both side-by-side editors, options, computed diff
-//! state, hunk navigation, and keyboard handling for the Diff workspace.
+//! state, hunk navigation, and pure keyboard handling for the Diff workspace.
 
-use super::super::WispApp;
+use super::{ToolKeyContext, ToolKeyOutcome};
 use crate::shortcuts::{self, Command};
-use anyhow::{Context, Result};
 use winit::keyboard::{Key, NamedKey};
 use wisp_editor::{CharSelection as EditorCharSelection, EditBatch, Editor, TextEdit};
 use wisp_tools::diff::{self, DiffOptions, DiffResult};
-use wisp_ui::{DiffPane, DiffPaneSelection, TextPosition, UiAction};
+use wisp_ui::{DiffPane, DiffPaneSelection, TextPosition};
 
 /// Self-contained state and operations for the side-by-side Diff tool.
-pub(crate) struct DiffController {
-    pub(crate) left_editor: Editor,
-    pub(crate) right_editor: Editor,
-    pub(crate) options: DiffOptions,
-    pub(crate) result: DiffResult,
-    pub(crate) active_hunk: Option<usize>,
+pub(in crate::app) struct DiffController {
+    pub(in crate::app) left_editor: Editor,
+    pub(in crate::app) right_editor: Editor,
+    pub(in crate::app) options: DiffOptions,
+    pub(in crate::app) result: DiffResult,
+    pub(in crate::app) active_hunk: Option<usize>,
 }
 
 impl DiffController {
-    pub(crate) fn new() -> Self {
+    pub(in crate::app) fn new() -> Self {
         Self {
             left_editor: Editor::new(),
             right_editor: Editor::new(),
@@ -29,21 +28,21 @@ impl DiffController {
         }
     }
 
-    pub(crate) fn editor(&self, pane: DiffPane) -> &Editor {
+    pub(in crate::app) fn editor(&self, pane: DiffPane) -> &Editor {
         match pane {
             DiffPane::Left => &self.left_editor,
             DiffPane::Right => &self.right_editor,
         }
     }
 
-    pub(crate) fn editor_mut(&mut self, pane: DiffPane) -> &mut Editor {
+    pub(in crate::app) fn editor_mut(&mut self, pane: DiffPane) -> &mut Editor {
         match pane {
             DiffPane::Left => &mut self.left_editor,
             DiffPane::Right => &mut self.right_editor,
         }
     }
 
-    pub(crate) fn pane_selection(&self, pane: DiffPane) -> DiffPaneSelection {
+    pub(in crate::app) fn pane_selection(&self, pane: DiffPane) -> DiffPaneSelection {
         let editor = self.editor(pane);
         DiffPaneSelection {
             anchor: TextPosition {
@@ -57,7 +56,7 @@ impl DiffController {
         }
     }
 
-    pub(crate) fn set_pane_text(&mut self, pane: DiffPane, text: String) {
+    pub(in crate::app) fn set_pane_text(&mut self, pane: DiffPane, text: String) {
         let editor = self.editor_mut(pane);
         let before = editor.selection_offsets();
         let len_chars = editor.content.len_chars();
@@ -77,7 +76,7 @@ impl DiffController {
         }
     }
 
-    pub(crate) fn selected_text(&self, pane: DiffPane) -> String {
+    pub(in crate::app) fn selected_text(&self, pane: DiffPane) -> String {
         let editor = self.editor(pane);
         let range = editor.selection_offsets().range();
         if range.is_empty() {
@@ -87,7 +86,7 @@ impl DiffController {
         }
     }
 
-    pub(crate) fn recompute(&mut self) {
+    pub(in crate::app) fn recompute(&mut self) {
         let left = self.left_editor.get_content();
         let right = self.right_editor.get_content();
         self.result = diff::compute_diff(&left, &right, self.options);
@@ -101,7 +100,11 @@ impl DiffController {
         }
     }
 
-    pub(crate) fn navigate_hunk(&mut self, forward: bool, ui_font_size: u32) -> Option<f32> {
+    pub(in crate::app) fn navigate_hunk(
+        &mut self,
+        forward: bool,
+        ui_font_size: u32,
+    ) -> Option<f32> {
         let count = self.result.hunk_rows.len();
         if count == 0 {
             self.active_hunk = None;
@@ -119,200 +122,163 @@ impl DiffController {
             (start_row as f32 * row_h - row_h * 3.0).max(0.0)
         })
     }
-}
 
-impl WispApp {
-    pub(crate) fn navigate_diff_hunk(&mut self, forward: bool) {
-        if let Some(target_y) = self
-            .tools
-            .diff
-            .navigate_hunk(forward, self.session.config.ui_font_size)
-        {
-            self.shell.tool_scroll_y = target_y;
-        }
-    }
-
-    pub(crate) fn handle_tools_key(
+    pub(super) fn handle_key(
         &mut self,
+        ctx: &mut ToolKeyContext<'_>,
         logical_key: &Key,
         command: Option<Command>,
         text: Option<&str>,
-    ) -> Result<()> {
-        let pane = self.shell.diff_focused_pane;
+    ) -> ToolKeyOutcome {
+        let mut outcome = ToolKeyOutcome::default();
+        let pane = ctx.shell.diff_focused_pane;
+
         if let Some(command) = command {
             match command {
-                Command::Palette => {
-                    self.open_palette();
-                    return Ok(());
-                }
-                Command::Settings => {
-                    self.apply_ui_action(UiAction::ToggleSettingsMenu)?;
-                    return Ok(());
-                }
-                Command::Sidebar => {
-                    self.toggle_sidebar();
-                    return Ok(());
-                }
-                Command::Quit => {
-                    self.quit_requested = true;
-                    return Ok(());
-                }
                 Command::Undo => {
-                    if self.tools.diff.editor_mut(pane).undo() {
-                        self.tools.diff.recompute();
+                    if self.editor_mut(pane).undo() {
+                        self.recompute();
                     }
-                    self.reset_caret();
-                    return Ok(());
+                    outcome.reset_caret = true;
                 }
                 Command::Redo => {
-                    if self.tools.diff.editor_mut(pane).redo() {
-                        self.tools.diff.recompute();
+                    if self.editor_mut(pane).redo() {
+                        self.recompute();
                     }
-                    self.reset_caret();
-                    return Ok(());
+                    outcome.reset_caret = true;
                 }
                 Command::SelectAll => {
-                    let editor = self.tools.diff.editor_mut(pane);
+                    let editor = self.editor_mut(pane);
                     let len = editor.content.len_chars();
                     let _ = editor.set_selection_offsets(EditorCharSelection::new(0, len));
-                    self.reset_caret();
-                    return Ok(());
+                    outcome.reset_caret = true;
                 }
                 Command::Copy => {
-                    let copied = self.tools.diff.selected_text(pane);
-                    if let Ok(cb) = self.clipboard_mut() {
-                        let _ = cb.set_text(copied);
-                    }
-                    self.format_status = Some("已复制对比栏文本".to_owned());
-                    return Ok(());
+                    outcome.copy_to_clipboard = Some(self.selected_text(pane));
+                    outcome.status_message = Some("已复制对比栏文本".to_owned());
                 }
                 Command::Cut => {
-                    let copied = self.tools.diff.selected_text(pane);
-                    if let Ok(cb) = self.clipboard_mut() {
-                        let _ = cb.set_text(copied);
-                    }
-                    let editor = self.tools.diff.editor_mut(pane);
+                    outcome.copy_to_clipboard = Some(self.selected_text(pane));
+                    let editor = self.editor_mut(pane);
                     if editor.selection_offsets().range().is_empty() {
-                        self.tools.diff.set_pane_text(pane, String::new());
+                        self.set_pane_text(pane, String::new());
                     } else {
                         editor.backspace();
                     }
-                    self.tools.diff.recompute();
-                    self.reset_caret();
-                    return Ok(());
+                    self.recompute();
+                    outcome.reset_caret = true;
                 }
                 Command::Paste => {
-                    if let Ok(pasted) = self
-                        .clipboard_mut()
-                        .and_then(|cb| cb.get_text().context("clipboard unavailable"))
-                    {
-                        self.tools.diff.editor_mut(pane).insert(pasted);
-                        self.tools.diff.recompute();
-                        self.reset_caret();
+                    if let Some(pasted) = ctx.clipboard_text.take() {
+                        self.editor_mut(pane).insert(pasted);
+                        self.recompute();
+                        outcome.reset_caret = true;
                     }
-                    return Ok(());
                 }
-                _ => return Ok(()),
+                _ => {}
             }
+            return outcome;
         }
 
-        let primary = shortcuts::primary_pressed(self.modifiers);
-        let shift = self.modifiers.shift_key();
+        let primary = shortcuts::primary_pressed(ctx.modifiers);
+        let shift = ctx.modifiers.shift_key();
         let word = if cfg!(target_os = "macos") {
-            self.modifiers.alt_key()
+            ctx.modifiers.alt_key()
         } else {
-            self.modifiers.control_key()
+            ctx.modifiers.control_key()
         };
-        let tab_width = usize::from(self.session.config.indent_spaces.max(1));
+        let tab_width = usize::from(ctx.indent_spaces.max(1));
 
         match logical_key {
-            Key::Named(NamedKey::Escape) => {
-                self.apply_ui_action(UiAction::ShowNotes)?;
-                return Ok(());
-            }
             Key::Named(NamedKey::Tab) if !primary => {
-                self.shell.diff_focused_pane = match self.shell.diff_focused_pane {
+                ctx.shell.diff_focused_pane = match ctx.shell.diff_focused_pane {
                     DiffPane::Left => DiffPane::Right,
                     DiffPane::Right => DiffPane::Left,
                 };
-                self.reset_caret();
-                return Ok(());
+                outcome.reset_caret = true;
+                return outcome;
             }
             Key::Named(NamedKey::ArrowLeft) => {
-                let editor = self.tools.diff.editor_mut(pane);
+                let editor = self.editor_mut(pane);
                 if cfg!(target_os = "macos") && primary {
                     editor.move_line_start(shift);
                 } else {
                     editor.move_left_ext(word, shift);
                 }
-                self.reset_caret();
-                return Ok(());
+                outcome.reset_caret = true;
+                return outcome;
             }
             Key::Named(NamedKey::ArrowRight) => {
-                let editor = self.tools.diff.editor_mut(pane);
+                let editor = self.editor_mut(pane);
                 if cfg!(target_os = "macos") && primary {
                     editor.move_line_end(shift);
                 } else {
                     editor.move_right_ext(word, shift);
                 }
-                self.reset_caret();
-                return Ok(());
+                outcome.reset_caret = true;
+                return outcome;
             }
             Key::Named(NamedKey::F7) if !primary => {
-                self.navigate_diff_hunk(!shift);
-                return Ok(());
+                if let Some(target_y) = self.navigate_hunk(!shift, ctx.ui_font_size) {
+                    ctx.shell.tool_scroll_y = target_y;
+                }
+                return outcome;
             }
-            Key::Named(NamedKey::ArrowUp) if self.modifiers.alt_key() && !primary => {
-                self.navigate_diff_hunk(false);
-                return Ok(());
+            Key::Named(NamedKey::ArrowUp) if ctx.modifiers.alt_key() && !primary => {
+                if let Some(target_y) = self.navigate_hunk(false, ctx.ui_font_size) {
+                    ctx.shell.tool_scroll_y = target_y;
+                }
+                return outcome;
             }
-            Key::Named(NamedKey::ArrowDown) if self.modifiers.alt_key() && !primary => {
-                self.navigate_diff_hunk(true);
-                return Ok(());
+            Key::Named(NamedKey::ArrowDown) if ctx.modifiers.alt_key() && !primary => {
+                if let Some(target_y) = self.navigate_hunk(true, ctx.ui_font_size) {
+                    ctx.shell.tool_scroll_y = target_y;
+                }
+                return outcome;
             }
             Key::Named(NamedKey::ArrowUp) => {
-                let editor = self.tools.diff.editor_mut(pane);
+                let editor = self.editor_mut(pane);
                 if cfg!(target_os = "macos") && primary {
                     editor.move_doc_start(shift);
                 } else {
                     editor.move_vertical_by(-1, shift, tab_width);
                 }
-                self.reset_caret();
-                return Ok(());
+                outcome.reset_caret = true;
+                return outcome;
             }
             Key::Named(NamedKey::ArrowDown) => {
-                let editor = self.tools.diff.editor_mut(pane);
+                let editor = self.editor_mut(pane);
                 if cfg!(target_os = "macos") && primary {
                     editor.move_doc_end(shift);
                 } else {
                     editor.move_vertical_by(1, shift, tab_width);
                 }
-                self.reset_caret();
-                return Ok(());
+                outcome.reset_caret = true;
+                return outcome;
             }
             Key::Named(NamedKey::Home) => {
-                let editor = self.tools.diff.editor_mut(pane);
+                let editor = self.editor_mut(pane);
                 if primary {
                     editor.move_doc_start(shift);
                 } else {
                     editor.move_line_start(shift);
                 }
-                self.reset_caret();
-                return Ok(());
+                outcome.reset_caret = true;
+                return outcome;
             }
             Key::Named(NamedKey::End) => {
-                let editor = self.tools.diff.editor_mut(pane);
+                let editor = self.editor_mut(pane);
                 if primary {
                     editor.move_doc_end(shift);
                 } else {
                     editor.move_line_end(shift);
                 }
-                self.reset_caret();
-                return Ok(());
+                outcome.reset_caret = true;
+                return outcome;
             }
             Key::Named(NamedKey::Backspace) => {
-                let indent = self.session.config.indent_spaces;
-                let editor = self.tools.diff.editor_mut(pane);
+                let indent = ctx.indent_spaces;
+                let editor = self.editor_mut(pane);
                 let changed = if cfg!(target_os = "macos") && primary {
                     editor.delete_to_line_start()
                 } else if word {
@@ -321,43 +287,43 @@ impl WispApp {
                     editor.backspace().is_some()
                 };
                 if changed {
-                    self.tools.diff.recompute();
+                    self.recompute();
                 }
-                self.reset_caret();
-                return Ok(());
+                outcome.reset_caret = true;
+                return outcome;
             }
             Key::Named(NamedKey::Delete) => {
-                let editor = self.tools.diff.editor_mut(pane);
+                let editor = self.editor_mut(pane);
                 let changed = if word {
                     editor.delete_word()
                 } else {
                     editor.delete().is_some()
                 };
                 if changed {
-                    self.tools.diff.recompute();
+                    self.recompute();
                 }
-                self.reset_caret();
-                return Ok(());
+                outcome.reset_caret = true;
+                return outcome;
             }
             Key::Named(NamedKey::Enter) if !primary => {
-                self.tools.diff.editor_mut(pane).insert("\n");
-                self.tools.diff.recompute();
-                self.reset_caret();
-                return Ok(());
+                self.editor_mut(pane).insert("\n");
+                self.recompute();
+                outcome.reset_caret = true;
+                return outcome;
             }
             _ => {}
         }
 
-        if primary || self.modifiers.alt_key() {
-            return Ok(());
+        if primary || ctx.modifiers.alt_key() {
+            return outcome;
         }
         if let Some(text) =
             text.filter(|text| !text.is_empty() && !text.chars().any(char::is_control))
         {
-            self.tools.diff.editor_mut(pane).insert(text);
-            self.tools.diff.recompute();
-            self.reset_caret();
+            self.editor_mut(pane).insert(text);
+            self.recompute();
+            outcome.reset_caret = true;
         }
-        Ok(())
+        outcome
     }
 }

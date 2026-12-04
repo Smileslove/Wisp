@@ -21,7 +21,7 @@ use wisp_tools::transforms::{self, PaletteCommandId};
 use wisp_ui::{DiffPane, ToolKind, UiAction};
 
 impl WispApp {
-    pub(crate) fn format_style(&self) -> FormatStyle {
+    pub(super) fn format_style(&self) -> FormatStyle {
         let indent = match self.session.config.indent_spaces {
             0 => FormatIndentStyle::Tabs,
             width => FormatIndentStyle::Spaces(width),
@@ -36,7 +36,7 @@ impl WispApp {
         }
     }
 
-    pub(crate) fn start_format(&mut self) -> Result<()> {
+    pub(super) fn start_format(&mut self) -> Result<()> {
         self.cancel_ime_composition();
 
         // Resolve the active automatic language before capturing the immutable job.
@@ -106,7 +106,7 @@ impl WispApp {
         Ok(())
     }
 
-    pub(crate) fn finish_format(&mut self) -> Result<()> {
+    pub(super) fn finish_format(&mut self) -> Result<()> {
         let completions = self.format_worker.try_complete()?;
         let mut redraw = false;
         for completion in completions {
@@ -185,7 +185,7 @@ impl WispApp {
         Ok(())
     }
 
-    pub(crate) fn open_find_bar(&mut self, show_replace: bool) -> Result<()> {
+    pub(super) fn open_find_bar(&mut self, show_replace: bool) -> Result<()> {
         let seed = self
             .session
             .model
@@ -196,7 +196,7 @@ impl WispApp {
         Ok(())
     }
 
-    pub(crate) fn refresh_find_matches(&mut self) -> Result<()> {
+    pub(super) fn refresh_find_matches(&mut self) -> Result<()> {
         let query = self.shell.find_query().to_owned();
         let case_sensitive = self.shell.find_case_sensitive();
         let matches = self
@@ -215,7 +215,7 @@ impl WispApp {
         Ok(())
     }
 
-    pub(crate) fn run_find_step(&mut self, forward: bool, include_current: bool) -> Result<()> {
+    pub(super) fn run_find_step(&mut self, forward: bool, include_current: bool) -> Result<()> {
         let query = self.shell.find_query().to_owned();
         let case_sensitive = self.shell.find_case_sensitive();
         let (total, current) = self.session.model.find_in_active_block(
@@ -231,7 +231,7 @@ impl WispApp {
         Ok(())
     }
 
-    pub(crate) fn run_command(&mut self, command: Command) -> Result<()> {
+    pub(super) fn run_command(&mut self, command: Command) -> Result<()> {
         match command {
             Command::Palette => self.open_palette(),
             Command::Settings => self.apply_ui_action(UiAction::ToggleSettingsMenu)?,
@@ -323,7 +323,7 @@ impl WispApp {
         Ok(())
     }
 
-    pub(crate) fn sync_math_annotations(&mut self) {
+    pub(super) fn sync_math_annotations(&mut self) {
         let Some(doc) = self.session.model.workspace().current_document() else {
             return;
         };
@@ -357,7 +357,7 @@ impl WispApp {
         }
     }
 
-    pub(crate) fn copy_full_block(&mut self, block_index: usize) -> Result<()> {
+    pub(super) fn copy_full_block(&mut self, block_index: usize) -> Result<()> {
         let Some(text) = self.session.model.block_text(block_index)? else {
             return Ok(());
         };
@@ -369,7 +369,7 @@ impl WispApp {
         Ok(())
     }
 
-    pub(crate) fn copy_math_annotation(&mut self, block_index: usize, line: usize) -> Result<()> {
+    pub(super) fn copy_math_annotation(&mut self, block_index: usize, line: usize) -> Result<()> {
         self.sync_math_annotations();
         let Some(block_id) = self
             .session
@@ -397,7 +397,7 @@ impl WispApp {
         Ok(())
     }
 
-    pub(crate) fn open_palette(&mut self) {
+    pub(super) fn open_palette(&mut self) {
         self.cancel_ime_composition();
         self.sidebar_dragging = false;
         self.editor_drag = None;
@@ -406,7 +406,7 @@ impl WispApp {
         self.reset_caret();
     }
 
-    pub(crate) fn close_palette(&mut self) {
+    pub(super) fn close_palette(&mut self) {
         self.cancel_ime_composition();
         self.shell.close_palette();
         self.shell.editor_focused = self.session.model.has_open_documents();
@@ -414,7 +414,7 @@ impl WispApp {
         self.reset_caret();
     }
 
-    pub(crate) fn refresh_palette_entries(&mut self) {
+    pub(super) fn refresh_palette_entries(&mut self) {
         let (scope, sample) = if !self.session.model.has_open_documents() {
             ("全局命令", None)
         } else if let Ok(Some(selected)) = self.session.model.selected_text() {
@@ -440,7 +440,7 @@ impl WispApp {
         self.shell.palette_sync_count(self.palette_entries.len());
     }
 
-    pub(crate) fn execute_palette_index(&mut self, index: usize) -> Result<()> {
+    pub(super) fn execute_palette_index(&mut self, index: usize) -> Result<()> {
         let Some(entry) = self.palette_entries.get(index).cloned() else {
             return Ok(());
         };
@@ -595,7 +595,7 @@ impl WispApp {
         Ok(())
     }
 
-    pub(crate) fn copy_selection(&mut self) -> Result<()> {
+    pub(super) fn copy_selection(&mut self) -> Result<()> {
         let Some((text, whole_line)) = self.session.model.copy_selection_or_line()? else {
             return Ok(());
         };
@@ -606,7 +606,7 @@ impl WispApp {
         Ok(())
     }
 
-    pub(crate) fn cut_selection(&mut self) -> Result<()> {
+    pub(super) fn cut_selection(&mut self) -> Result<()> {
         let Some((text, whole_line)) = self.session.model.copy_selection_or_line()? else {
             return Ok(());
         };
@@ -623,7 +623,7 @@ impl WispApp {
         Ok(())
     }
 
-    pub(crate) fn paste(&mut self) -> Result<()> {
+    pub(super) fn paste(&mut self) -> Result<()> {
         let text = self
             .clipboard_mut()?
             .get_text()

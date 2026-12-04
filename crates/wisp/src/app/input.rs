@@ -1,5 +1,6 @@
 //! Keyboard, IME, pointer, multi-click, drag selection, and cursor-shape handling.
 
+use super::tools::ToolKeyContext;
 use super::{
     concise_error, EditorDrag, WispApp, DRAG_SCROLL_FRAME, MULTI_CLICK_INTERVAL, MULTI_CLICK_SLOP,
     SIDEBAR_GRAB, SIDEBAR_MAX,
@@ -14,12 +15,12 @@ use winit::window::CursorIcon;
 use wisp_ui::{CursorKind, Layout, SidebarView, UiAction};
 
 impl WispApp {
-    pub(crate) fn logical_pointer(&self, physical_x: f64, physical_y: f64) -> Option<(f32, f32)> {
+    pub(super) fn logical_pointer(&self, physical_x: f64, physical_y: f64) -> Option<(f32, f32)> {
         let scale = self.window.as_ref()?.inner().scale_factor();
         Some(((physical_x / scale) as f32, (physical_y / scale) as f32))
     }
 
-    pub(crate) fn handle_pointer_down(&mut self) -> Result<()> {
+    pub(super) fn handle_pointer_down(&mut self) -> Result<()> {
         self.action_error = None;
         let Some((x, y)) = self.pointer else {
             return Ok(());
@@ -64,7 +65,7 @@ impl WispApp {
         Ok(())
     }
 
-    pub(crate) fn handle_key(&mut self, event: KeyEvent) -> Result<()> {
+    pub(super) fn handle_key(&mut self, event: KeyEvent) -> Result<()> {
         if event.state != ElementState::Pressed {
             return Ok(());
         }
@@ -77,7 +78,7 @@ impl WispApp {
 
     // Keep input routing separate from Winit's platform-owned KeyEvent payload so
     // modal isolation can be exercised through the same controller in tests.
-    pub(crate) fn handle_key_input(
+    pub(super) fn handle_key_input(
         &mut self,
         logical_key: &Key,
         physical_key: PhysicalKey,
@@ -321,7 +322,7 @@ impl WispApp {
         Ok(())
     }
 
-    pub(crate) fn handle_find_key(
+    pub(super) fn handle_find_key(
         &mut self,
         logical_key: &Key,
         command: Option<Command>,
@@ -411,7 +412,7 @@ impl WispApp {
         Ok(())
     }
 
-    pub(crate) fn handle_rename_key(
+    pub(super) fn handle_rename_key(
         &mut self,
         logical_key: &Key,
         command: Option<Command>,
@@ -473,7 +474,7 @@ impl WispApp {
         Ok(())
     }
 
-    pub(crate) fn handle_palette_key(
+    pub(super) fn handle_palette_key(
         &mut self,
         logical_key: &Key,
         command: Option<Command>,
@@ -560,7 +561,7 @@ impl WispApp {
         Ok(())
     }
 
-    pub(crate) fn handle_settings_key(
+    pub(super) fn handle_settings_key(
         &mut self,
         logical_key: &Key,
         physical_key: PhysicalKey,
@@ -694,7 +695,7 @@ impl WispApp {
         Ok(())
     }
 
-    pub(crate) fn handle_language_menu_key(
+    pub(super) fn handle_language_menu_key(
         &mut self,
         logical_key: &Key,
         command: Option<Command>,
@@ -765,7 +766,7 @@ impl WispApp {
         Ok(())
     }
 
-    pub(crate) fn handle_search_command(&mut self, command: Command) -> Result<()> {
+    pub(super) fn handle_search_command(&mut self, command: Command) -> Result<()> {
         match command {
             Command::SelectAll => {
                 self.shell.search_select_all();
@@ -791,7 +792,7 @@ impl WispApp {
         Ok(())
     }
 
-    pub(crate) fn handle_ime_commit(&mut self, text: String) -> Result<()> {
+    pub(super) fn handle_ime_commit(&mut self, text: String) -> Result<()> {
         self.shell.clear_preedit();
         if self.shell.palette_is_open() {
             self.shell.palette_insert(&text);
@@ -823,7 +824,7 @@ impl WispApp {
         Ok(())
     }
 
-    pub(crate) fn next_click_count(&mut self, x: f32, y: f32) -> u8 {
+    pub(super) fn next_click_count(&mut self, x: f32, y: f32) -> u8 {
         let now = Instant::now();
         let count = match self.last_click {
             Some((prev_time, (px, py), prev_count))
@@ -843,7 +844,7 @@ impl WispApp {
         count
     }
 
-    pub(crate) fn sync_cursor_icon(&mut self, x: f32, y: f32) {
+    pub(super) fn sync_cursor_icon(&mut self, x: f32, y: f32) {
         let kind = if self.sidebar_dragging {
             CursorKind::ColResize
         } else if self.editor_drag.is_some() {
@@ -866,7 +867,7 @@ impl WispApp {
         }
     }
 
-    pub(crate) fn drag_autoscroll(&mut self, x: f32, y: f32, allow_horizontal: bool) -> bool {
+    pub(super) fn drag_autoscroll(&mut self, x: f32, y: f32, allow_horizontal: bool) -> bool {
         let vp = self.shell.editor_viewport_rect();
         if vp.w <= 0.0 || vp.h <= 0.0 {
             return false;
@@ -915,7 +916,7 @@ impl WispApp {
         self.shell.scroll_editor_by(dx, dy)
     }
 
-    pub(crate) fn update_editor_drag(&mut self, x: f32, y: f32) -> Result<bool> {
+    pub(super) fn update_editor_drag(&mut self, x: f32, y: f32) -> Result<bool> {
         let Some(drag) = self.editor_drag else {
             return Ok(false);
         };
@@ -947,7 +948,7 @@ impl WispApp {
         Ok(scrolled || after != before)
     }
 
-    pub(crate) fn update_sidebar_drag(&mut self, x: f32) {
+    pub(super) fn update_sidebar_drag(&mut self, x: f32) {
         if !self.sidebar_dragging || self.shell.settings_is_open() {
             return;
         }
@@ -960,5 +961,77 @@ impl WispApp {
             x.min(SIDEBAR_MAX),
             self.session.config.ui_font_size,
         );
+    }
+
+    pub(super) fn navigate_diff_hunk(&mut self, forward: bool) {
+        if let Some(target_y) = self
+            .tools
+            .diff
+            .navigate_hunk(forward, self.session.config.ui_font_size)
+        {
+            self.shell.tool_scroll_y = target_y;
+        }
+    }
+
+    pub(super) fn handle_tools_key(
+        &mut self,
+        logical_key: &Key,
+        command: Option<Command>,
+        text: Option<&str>,
+    ) -> Result<()> {
+        if let Some(command) = command {
+            match command {
+                Command::Palette => {
+                    self.open_palette();
+                    return Ok(());
+                }
+                Command::Settings => {
+                    self.apply_ui_action(UiAction::ToggleSettingsMenu)?;
+                    return Ok(());
+                }
+                Command::Sidebar => {
+                    self.toggle_sidebar();
+                    return Ok(());
+                }
+                Command::Quit => {
+                    self.quit_requested = true;
+                    return Ok(());
+                }
+                _ => {}
+            }
+        } else if matches!(logical_key, Key::Named(NamedKey::Escape)) {
+            self.apply_ui_action(UiAction::ShowNotes)?;
+            return Ok(());
+        }
+
+        let clipboard_text = if matches!(command, Some(Command::Paste)) {
+            self.clipboard_mut()
+                .and_then(|cb| cb.get_text().context("clipboard unavailable"))
+                .ok()
+        } else {
+            None
+        };
+
+        let mut ctx = ToolKeyContext {
+            shell: &mut self.shell,
+            modifiers: self.modifiers,
+            indent_spaces: self.session.config.indent_spaces,
+            ui_font_size: self.session.config.ui_font_size,
+            clipboard_text,
+        };
+        let outcome = self.tools.handle_key(&mut ctx, logical_key, command, text);
+
+        if let Some(copied) = outcome.copy_to_clipboard {
+            if let Ok(cb) = self.clipboard_mut() {
+                let _ = cb.set_text(copied);
+            }
+        }
+        if let Some(status) = outcome.status_message {
+            self.format_status = Some(status);
+        }
+        if outcome.reset_caret {
+            self.reset_caret();
+        }
+        Ok(())
     }
 }

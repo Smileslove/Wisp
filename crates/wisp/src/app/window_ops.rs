@@ -13,13 +13,13 @@ use winit::event_loop::ActiveEventLoop;
 use wisp_ui::{ThemeMode, UiAction};
 
 impl WispApp {
-    pub(crate) fn request_redraw(&self) {
+    pub(super) fn request_redraw(&self) {
         if let Some(window) = &self.window {
             window.inner().request_redraw();
         }
     }
 
-    pub(crate) fn set_hotkey_suspended(&self, suspended: bool) {
+    pub(super) fn set_hotkey_suspended(&self, suspended: bool) {
         if let Some(controller) = &self.hotkey {
             controller.set_suspended(suspended);
         } else if let Some(dispatch) = &self.hotkey_dispatch {
@@ -27,7 +27,7 @@ impl WispApp {
         }
     }
 
-    pub(crate) fn update_global_hotkey(&mut self, spec: &str) -> bool {
+    pub(super) fn update_global_hotkey(&mut self, spec: &str) -> bool {
         let trimmed = spec.trim();
         let canonical = if let Some(controller) = self.hotkey.as_mut() {
             match controller.apply(trimmed) {
@@ -59,7 +59,7 @@ impl WispApp {
         true
     }
 
-    pub(crate) fn show_window(&mut self) {
+    pub(super) fn show_window(&mut self) {
         self.window_visible = true;
         self.last_shown_at = Some(Instant::now());
         if let Some(window) = &self.window {
@@ -79,15 +79,15 @@ impl WispApp {
         self.request_redraw();
     }
 
-    pub(crate) fn hide_window(&mut self) {
+    pub(super) fn hide_window(&mut self) {
         self.hide_window_inner(true);
     }
 
-    pub(crate) fn hide_window_on_blur(&mut self) {
+    pub(super) fn hide_window_on_blur(&mut self) {
         self.hide_window_inner(false);
     }
 
-    pub(crate) fn hide_window_inner(&mut self, deactivate_app: bool) {
+    pub(super) fn hide_window_inner(&mut self, deactivate_app: bool) {
         self.cancel_ime_composition();
         self.sidebar_dragging = false;
         self.editor_drag = None;
@@ -110,7 +110,7 @@ impl WispApp {
         }
     }
 
-    pub(crate) fn handle_window_focus_change(&mut self, focused: bool) {
+    pub(super) fn handle_window_focus_change(&mut self, focused: bool) {
         self.window_focused = focused;
         if !focused {
             self.editor_drag = None;
@@ -143,7 +143,7 @@ impl WispApp {
         self.request_redraw();
     }
 
-    pub(crate) fn toggle_window(&mut self) {
+    pub(super) fn toggle_window(&mut self) {
         if self.window_visible && self.window_focused {
             self.hide_window();
         } else {
@@ -151,7 +151,7 @@ impl WispApp {
         }
     }
 
-    pub(crate) fn begin_quit(&mut self, event_loop: &ActiveEventLoop) {
+    pub(super) fn begin_quit(&mut self, event_loop: &ActiveEventLoop) {
         self.closing = true;
         self.format_worker.cancel();
         self.active_format_request = None;
@@ -171,7 +171,7 @@ impl WispApp {
         }
     }
 
-    pub(crate) fn handle_tray_action(&mut self, event_loop: &ActiveEventLoop, action: TrayAction) {
+    pub(super) fn handle_tray_action(&mut self, event_loop: &ActiveEventLoop, action: TrayAction) {
         match action {
             TrayAction::ToggleWindow => self.toggle_window(),
             TrayAction::NewNote => {
@@ -204,7 +204,7 @@ impl WispApp {
         }
     }
 
-    pub(crate) fn prepare_font_catalog(&mut self) -> Result<()> {
+    pub(super) fn prepare_font_catalog(&mut self) -> Result<()> {
         if self.font_catalog_started || wisp_ui::font_catalog().is_some() {
             return Ok(());
         }
@@ -223,7 +223,7 @@ impl WispApp {
         Ok(())
     }
 
-    pub(crate) fn reset_caret(&mut self) {
+    pub(super) fn reset_caret(&mut self) {
         self.shell.caret_visible = true;
         if self.shell.editor_focused && !self.shell.settings_is_open() {
             self.shell.request_reveal_caret();
@@ -231,7 +231,7 @@ impl WispApp {
         self.next_caret_blink = Instant::now() + CARET_BLINK;
     }
 
-    pub(crate) fn cancel_ime_composition(&mut self) {
+    pub(super) fn cancel_ime_composition(&mut self) {
         self.shell.clear_preedit();
         if let Some(window) = &self.window {
             // Reset the platform IME so a composition started in one block cannot be
@@ -241,7 +241,7 @@ impl WispApp {
         }
     }
 
-    pub(crate) fn save_now(&mut self) -> Result<()> {
+    pub(super) fn save_now(&mut self) -> Result<()> {
         self.session
             .sync_session_state(self.shell.collapsed_block_ids());
         self.save_requested = true;
@@ -262,7 +262,7 @@ impl WispApp {
         result
     }
 
-    pub(crate) fn finish_save(&mut self, event_loop: &ActiveEventLoop) -> Result<()> {
+    pub(super) fn finish_save(&mut self, event_loop: &ActiveEventLoop) -> Result<()> {
         if let Some(completion) = self.worker.try_complete()? {
             if let Err(error) = self.session.complete_save(&completion) {
                 self.closing = false;
@@ -283,7 +283,7 @@ impl WispApp {
         Ok(())
     }
 
-    pub(crate) fn toggle_sidebar(&mut self) {
+    pub(super) fn toggle_sidebar(&mut self) {
         if self.shell.sidebar_visible && self.shell.search_focused {
             self.cancel_ime_composition();
             self.shell.search_focused = false;
@@ -293,13 +293,13 @@ impl WispApp {
         self.session.set_sidebar_visible(self.shell.sidebar_visible);
     }
 
-    pub(crate) fn toggle_theme(&mut self) {
+    pub(super) fn toggle_theme(&mut self) {
         let mut theme = self.shell.theme;
         theme.toggle();
         self.set_theme(theme);
     }
 
-    pub(crate) fn set_theme(&mut self, theme: ThemeMode) {
+    pub(super) fn set_theme(&mut self, theme: ThemeMode) {
         self.shell.theme = theme;
         let name = match theme {
             ThemeMode::Dark => "dark",
@@ -311,7 +311,7 @@ impl WispApp {
         }
     }
 
-    pub(crate) fn normalize_restored_focus(&mut self) {
+    pub(super) fn normalize_restored_focus(&mut self) {
         if !self.shell.settings_is_open() {
             if !self.shell.sidebar_visible && self.shell.search_focused {
                 self.shell.search_focused = false;
@@ -321,7 +321,7 @@ impl WispApp {
         }
     }
 
-    pub(crate) fn update_language_detection_schedule(
+    pub(super) fn update_language_detection_schedule(
         &mut self,
         detection_revision_before: u64,
         pending_before: bool,
@@ -335,7 +335,7 @@ impl WispApp {
         }
     }
 
-    pub(crate) fn clipboard_mut(&mut self) -> Result<&mut Clipboard> {
+    pub(super) fn clipboard_mut(&mut self) -> Result<&mut Clipboard> {
         if self.clipboard.is_none() {
             self.clipboard = Some(Clipboard::new().context("clipboard is unavailable")?);
         }

@@ -6,7 +6,7 @@
 mod actions;
 mod editor_ops;
 mod input;
-pub(crate) mod tools;
+mod tools;
 mod window_ops;
 
 #[cfg(test)]

@@ -626,7 +626,7 @@ mod tests {
     fn invalid_relative_default_path_is_rejected_before_any_directory_is_created() -> Result<()> {
         let directory = TempDir::new()?;
         let target = PathBuf::from(format!(
-            "jotray-invalid-relative-target-{}",
+            "wisp-invalid-relative-target-{}",
             std::process::id()
         ));
         let legacy = directory.path().join("absent-old");
@@ -1355,7 +1355,7 @@ mod tests {
         let invalid_message = require_error(resolve_existing_prefix(&invalid_child))?;
         assert!(invalid_message.contains("checking for overlap"));
 
-        let relative = Path::new("jotray-nonexistent-relative-path-for-identity-test");
+        let relative = Path::new("wisp-nonexistent-relative-path-for-identity-test");
         let resolved_relative = resolve_existing_prefix(relative)?;
         assert!(resolved_relative.is_absolute());
         assert!(resolved_relative.ends_with(relative));

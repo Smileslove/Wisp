@@ -8,7 +8,7 @@ use std::time::Instant;
 use wisp_ui::{DiffPane, UiAction};
 
 impl WispApp {
-    pub(crate) fn apply_ui_action(&mut self, action: UiAction) -> Result<()> {
+    pub(super) fn apply_ui_action(&mut self, action: UiAction) -> Result<()> {
         let settings_open = self.shell.settings_is_open();
         if settings_open {
             // A settings control can take focus from a composing search field.
