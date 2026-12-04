@@ -703,6 +703,58 @@ impl AppModel {
         Ok(true)
     }
 
+    /// Transform the active selection (keeping the result selected), or the full active block
+    /// when the selection is collapsed, as a single undoable edit transaction.
+    pub fn transform_selection_or_block<F>(&mut self, transform: F) -> Result<bool>
+    where
+        F: FnOnce(&str) -> Result<String>,
+    {
+        let (has_selection, before_selection, start, end, source) = {
+            let editor = self.editor()?;
+            let selection = editor.selection_offsets();
+            let range = selection.range();
+            if range.start != range.end {
+                (
+                    true,
+                    selection,
+                    range.start,
+                    range.end,
+                    editor.content.slice(range.start..range.end).to_string(),
+                )
+            } else {
+                let len = editor.content.len_chars();
+                (false, selection, 0, len, editor.get_content())
+            }
+        };
+
+        let output = transform(&source)?;
+        if output == source {
+            return Ok(false);
+        }
+
+        let new_chars = output.chars().count();
+        let next_selection = if has_selection {
+            jotray_editor::CharSelection::new(start, start + new_chars)
+        } else {
+            jotray_editor::CharSelection::cursor(new_chars)
+        };
+        let batch = EditBatch::new(
+            vec![jotray_editor::TextEdit {
+                start,
+                end,
+                removed: source,
+                inserted: output,
+            }],
+            before_selection,
+            next_selection,
+        );
+        self.editor_mut()?
+            .apply_batch(batch)
+            .context("transform produced an invalid edit transaction")?;
+        self.mark_content_changed()?;
+        Ok(true)
+    }
+
     /// Move the active editor cursor to a line and character column.
     pub fn move_cursor_to(&mut self, line: usize, column: usize) -> Result<()> {
         self.editor_mut()?.move_cursor_to((line, column));

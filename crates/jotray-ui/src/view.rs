@@ -316,6 +316,19 @@ pub struct SearchResultView<'a> {
     pub preview: &'a str,
 }
 
+/// One filtered row displayed inside the Command Palette overlay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PaletteItemView<'a> {
+    /// Stable command identifier.
+    pub id: &'a str,
+    /// Short category pill label (e.g. "JSON", "编码", "时间").
+    pub category: &'a str,
+    /// Primary localized command label.
+    pub label: &'a str,
+    /// Optional right-aligned live preview or shortcut hint.
+    pub hint: &'a str,
+}
+
 /// Object-safe read-only UI projection implemented by the executable.
 ///
 /// Document and block IDs remain stable for their lifetime. Corresponding
@@ -366,6 +379,18 @@ pub trait UiModel {
     fn search_result_count(&self) -> usize;
     /// Borrow one search result by result-list index.
     fn search_result(&self, index: usize) -> Option<SearchResultView<'_>>;
+    /// Number of filtered Command Palette rows.
+    fn palette_item_count(&self) -> usize {
+        0
+    }
+    /// Borrow one filtered Command Palette row by visible list index.
+    fn palette_item(&self, _index: usize) -> Option<PaletteItemView<'_>> {
+        None
+    }
+    /// Short scope badge displayed in the Command Palette header.
+    fn palette_scope_label(&self) -> &str {
+        ""
+    }
 }
 
 #[cfg(test)]

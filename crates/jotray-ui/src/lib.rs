@@ -28,8 +28,8 @@ pub use layout::{Layout, ShellMetrics};
 pub use state::{CursorKind, Preedit, ShellState, SidebarView};
 pub use theme::ThemeMode;
 pub use view::{
-    BlockView, DocumentView, EditorOptions, EditorView, IndentStyle, LineEnding, SearchResultView,
-    SelectionView, ShortcutView, SyntaxLine, TextLines, TextPosition, TypographyOptions, UiModel,
-    WindowOptions,
+    BlockView, DocumentView, EditorOptions, EditorView, IndentStyle, LineEnding, PaletteItemView,
+    SearchResultView, SelectionView, ShortcutView, SyntaxLine, TextLines, TextPosition,
+    TypographyOptions, UiModel, WindowOptions,
 };
 pub use window::{configure_accessory_app, Window};

@@ -9,6 +9,7 @@ use crate::model::{LineEnding as ModelLineEnding, PersistentSession};
 use crate::save::SaveWorker;
 use crate::shortcuts::{self, Command};
 use crate::single_instance::{InstanceAcquire, PendingSingleInstance};
+use crate::transforms::{self, PaletteCommandId, PaletteEntry};
 use crate::tray::{TrayAction, TrayController};
 use crate::ui_bridge::{model_indent, model_line_ending, AppView};
 use anyhow::{bail, Context, Result};
@@ -167,6 +168,8 @@ struct JotrayApp {
     hotkey: Option<GlobalHotkeyController>,
     hotkey_display: String,
     hotkey_status: Option<String>,
+    palette_entries: Vec<PaletteEntry>,
+    palette_scope_label: String,
     tray: Option<TrayController>,
     font_catalog_started: bool,
     modifiers: ModifiersState,
@@ -218,6 +221,8 @@ impl JotrayApp {
             hotkey: None,
             hotkey_display,
             hotkey_status: None,
+            palette_entries: Vec::new(),
+            palette_scope_label: String::new(),
             tray: None,
             font_catalog_started: false,
             modifiers: ModifiersState::empty(),
@@ -653,7 +658,8 @@ impl JotrayApp {
             String::new()
         };
         let view = AppView::from_config(&self.session.model, &self.session.config)?
-            .with_global_hotkey(&self.hotkey_display, self.hotkey_status.as_deref());
+            .with_global_hotkey(&self.hotkey_display, self.hotkey_status.as_deref())
+            .with_palette(&self.palette_entries, &self.palette_scope_label);
         let drawn = self.shell.draw(renderer, &view, &status);
         if !drawn {
             self.request_redraw();
@@ -662,6 +668,7 @@ impl JotrayApp {
             || self.shell.search_focused
             || self.shell.language_menu_is_open()
             || self.shell.settings_search_focused()
+            || self.shell.palette_is_open()
         {
             if let (Some(window), Some(caret)) = (&self.window, self.shell.caret_rect()) {
                 window.inner().set_ime_cursor_area(
@@ -1073,6 +1080,33 @@ impl JotrayApp {
                 self.request_redraw();
                 return Ok(());
             }
+            UiAction::OpenPalette => {
+                self.open_palette();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::ClosePalette => {
+                self.close_palette();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::FocusPaletteSearch => {
+                self.shell.apply_local(action);
+                self.reset_caret();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::ClearPaletteSearch => {
+                self.shell.apply_local(action);
+                self.refresh_palette_entries();
+                self.reset_caret();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::RunPaletteCommand(index) => {
+                self.execute_palette_index(index)?;
+                return Ok(());
+            }
             UiAction::ShowNotes
             | UiAction::ShowSearch
             | UiAction::FocusSearch
@@ -1198,6 +1232,9 @@ impl JotrayApp {
             PhysicalKey::Code(code) => shortcuts::resolve(code, self.modifiers),
             _ => None,
         };
+        if self.shell.palette_is_open() {
+            return self.handle_palette_key(logical_key, command, text);
+        }
         if self.shell.settings_is_open() {
             return self.handle_settings_key(logical_key, physical_key, command, text);
         }
@@ -1613,6 +1650,7 @@ impl JotrayApp {
 
     fn run_command(&mut self, command: Command) -> Result<()> {
         match command {
+            Command::Palette => self.open_palette(),
             Command::Settings => self.apply_ui_action(UiAction::ToggleSettingsMenu)?,
             Command::Sidebar => self.toggle_sidebar(),
             Command::Search => self.apply_ui_action(UiAction::FocusSearch)?,
@@ -1677,6 +1715,190 @@ impl JotrayApp {
             }
             _ => {}
         }
+        Ok(())
+    }
+
+    fn open_palette(&mut self) {
+        self.cancel_ime_composition();
+        self.sidebar_dragging = false;
+        self.editor_drag = None;
+        self.shell.open_palette();
+        self.refresh_palette_entries();
+        self.reset_caret();
+    }
+
+    fn close_palette(&mut self) {
+        self.cancel_ime_composition();
+        self.shell.close_palette();
+        self.shell.editor_focused = self.session.model.has_open_documents();
+        self.normalize_restored_focus();
+        self.reset_caret();
+    }
+
+    fn refresh_palette_entries(&mut self) {
+        let (scope, sample) = if !self.session.model.has_open_documents() {
+            ("全局命令", None)
+        } else if let Ok(Some(selected)) = self.session.model.selected_text() {
+            let trimmed = selected.trim();
+            let sample =
+                (!trimmed.is_empty() && trimmed.chars().count() <= 128).then(|| trimmed.to_owned());
+            ("作用于选区", sample)
+        } else {
+            let sample = self.session.model.editor().ok().and_then(|editor| {
+                if editor.content.len_chars() <= 128 {
+                    let text = editor.get_content();
+                    let trimmed = text.trim();
+                    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+                } else {
+                    None
+                }
+            });
+            ("作用于当前块", sample)
+        };
+        self.palette_scope_label = scope.to_owned();
+        self.palette_entries =
+            transforms::filter_palette_commands(self.shell.palette_query(), sample.as_deref());
+        self.shell.palette_sync_count(self.palette_entries.len());
+    }
+
+    fn execute_palette_index(&mut self, index: usize) -> Result<()> {
+        let Some(entry) = self.palette_entries.get(index).cloned() else {
+            return Ok(());
+        };
+        self.close_palette();
+        match entry.id {
+            PaletteCommandId::AppFormat => {
+                if self.session.model.has_open_documents() {
+                    self.start_format()?;
+                }
+            }
+            PaletteCommandId::AppNewNote => {
+                self.apply_ui_action(UiAction::NewDocument)?;
+            }
+            PaletteCommandId::AppNewBlock => {
+                if self.session.model.has_open_documents() {
+                    self.apply_ui_action(UiAction::NewBlock)?;
+                }
+            }
+            PaletteCommandId::AppToggleTheme => {
+                self.toggle_theme();
+            }
+            PaletteCommandId::AppToggleSidebar => {
+                self.toggle_sidebar();
+            }
+            PaletteCommandId::AppToggleWordWrap => {
+                let next = !self.session.config.word_wrap;
+                self.apply_ui_action(UiAction::SetWordWrap(next))?;
+            }
+            PaletteCommandId::AppOpenSettings => {
+                self.apply_ui_action(UiAction::ToggleSettingsMenu)?;
+            }
+            id => {
+                if !self.session.model.has_open_documents() {
+                    self.action_error = Some("请先打开或新建一篇笔记".to_owned());
+                } else if let Some(generated) = transforms::generate_value(id) {
+                    self.session.model.insert(generated)?;
+                } else {
+                    match self.session.model.transform_selection_or_block(|input| {
+                        transforms::apply_text_transform(id, input)
+                    }) {
+                        Ok(_) => {}
+                        Err(error) => {
+                            self.action_error = Some(concise_error(&error));
+                        }
+                    }
+                }
+            }
+        }
+        self.reset_caret();
+        self.request_redraw();
+        Ok(())
+    }
+
+    fn handle_palette_key(
+        &mut self,
+        logical_key: &Key,
+        command: Option<Command>,
+        text: Option<&str>,
+    ) -> Result<()> {
+        if matches!(logical_key, Key::Named(NamedKey::Escape))
+            || matches!(command, Some(Command::Palette))
+        {
+            self.close_palette();
+            return Ok(());
+        }
+        if self.shell.preedit.is_some() {
+            return Ok(());
+        }
+        if let Some(command) = command {
+            match command {
+                Command::SelectAll => {
+                    self.shell.palette_select_all();
+                    self.reset_caret();
+                    return Ok(());
+                }
+                Command::Copy => {
+                    if let Some(preview) = self
+                        .palette_entries
+                        .get(self.shell.palette_selected_index())
+                        .and_then(|entry| entry.copy_preview.clone())
+                    {
+                        if let Ok(cb) = self.clipboard_mut() {
+                            let _ = cb.set_text(preview);
+                        }
+                        self.close_palette();
+                    }
+                    return Ok(());
+                }
+                Command::Paste => {
+                    if let Ok(pasted) = self
+                        .clipboard_mut()
+                        .and_then(|cb| cb.get_text().context("clipboard unavailable"))
+                    {
+                        self.shell.palette_insert(&pasted);
+                        self.refresh_palette_entries();
+                    }
+                    self.reset_caret();
+                    return Ok(());
+                }
+                Command::Quit => {
+                    self.quit_requested = true;
+                    return Ok(());
+                }
+                _ => return Ok(()),
+            }
+        }
+        if shortcuts::primary_pressed(self.modifiers) {
+            return Ok(());
+        }
+        match logical_key {
+            Key::Named(NamedKey::ArrowDown) => {
+                self.shell
+                    .palette_move_selection(1, self.palette_entries.len());
+            }
+            Key::Named(NamedKey::ArrowUp) => {
+                self.shell
+                    .palette_move_selection(-1, self.palette_entries.len());
+            }
+            Key::Named(NamedKey::Enter) => {
+                self.execute_palette_index(self.shell.palette_selected_index())?;
+                return Ok(());
+            }
+            Key::Named(NamedKey::Backspace | NamedKey::Delete) => {
+                self.shell.palette_backspace();
+                self.refresh_palette_entries();
+            }
+            _ if !self.modifiers.alt_key() => {
+                if let Some(text) =
+                    text.filter(|text| !text.is_empty() && !text.chars().any(char::is_control))
+                {
+                    self.shell.palette_insert(text);
+                    self.refresh_palette_entries();
+                }
+            }
+            _ => {}
+        }
+        self.reset_caret();
         Ok(())
     }
 
@@ -1913,7 +2135,10 @@ impl JotrayApp {
 
     fn handle_ime_commit(&mut self, text: String) -> Result<()> {
         self.shell.clear_preedit();
-        if self.shell.settings_is_open() {
+        if self.shell.palette_is_open() {
+            self.shell.palette_insert(&text);
+            self.refresh_palette_entries();
+        } else if self.shell.settings_is_open() {
             if self.shell.settings_search_focused() {
                 self.shell.settings_insert(&text);
             }
@@ -2327,7 +2552,8 @@ impl ApplicationHandler<AppEvent> for JotrayApp {
                 result
             }
             WindowEvent::Ime(Ime::Preedit(text, cursor)) => {
-                if self.shell.settings_search_focused()
+                if self.shell.palette_is_open()
+                    || self.shell.settings_search_focused()
                     || self.shell.language_menu_is_open()
                     || (!self.shell.settings_is_open()
                         && (self.shell.editor_focused || self.shell.search_focused))
@@ -3750,6 +3976,105 @@ mod tests {
         app.toggle_window();
         assert!(app.window_visible);
         assert!(app.window_focused);
+        Ok(())
+    }
+
+    #[test]
+    fn command_palette_transforms_selection_and_supports_undo() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let session = PersistentSession::load(Some(directory.path()))?;
+        let mut app = JotrayApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+
+        // 1. Transform an entire JSON block via Command Palette (minify) and undo cleanly.
+        app.session.model.insert("{\n  \"b\": 2,\n  \"a\": 1\n}")?;
+        app.run_command(Command::Palette)?;
+        assert!(app.shell.palette_is_open());
+        assert_eq!(app.palette_scope_label, "作用于当前块");
+
+        app.handle_key_input(
+            &Key::Character("minify".into()),
+            PhysicalKey::Code(KeyCode::KeyM),
+            Some("minify"),
+        )?;
+        assert_eq!(
+            app.palette_entries.first().map(|e| e.id),
+            Some(PaletteCommandId::JsonMinify)
+        );
+        app.handle_key_input(
+            &Key::Named(NamedKey::Enter),
+            PhysicalKey::Code(KeyCode::Enter),
+            None,
+        )?;
+        assert!(!app.shell.palette_is_open());
+        assert_eq!(
+            app.session.model.editor()?.get_content(),
+            r#"{"a":1,"b":2}"#
+        );
+
+        app.session.model.undo()?;
+        assert_eq!(
+            app.session.model.editor()?.get_content(),
+            "{\n  \"b\": 2,\n  \"a\": 1\n}"
+        );
+
+        // 2. Selection-only Base64 encode keeps surrounding text untouched and preserves selection.
+        app.session.model.select_all()?;
+        app.session.model.insert("token=hello world!")?;
+        app.session.model.move_cursor_to(0, 6)?;
+        app.session.model.extend_selection_to(0, 17)?;
+        app.run_command(Command::Palette)?;
+        assert_eq!(app.palette_scope_label, "作用于选区");
+        app.handle_key_input(
+            &Key::Character("b64 enc".into()),
+            PhysicalKey::Code(KeyCode::KeyB),
+            Some("b64 enc"),
+        )?;
+        app.handle_key_input(
+            &Key::Named(NamedKey::Enter),
+            PhysicalKey::Code(KeyCode::Enter),
+            None,
+        )?;
+        assert_eq!(
+            app.session.model.editor()?.get_content(),
+            "token=aGVsbG8gd29ybGQ=!"
+        );
+        assert_eq!(
+            app.session.model.selected_text()?.as_deref(),
+            Some("aGVsbG8gd29ybGQ=")
+        );
+
+        // 3. Invalid JSON transform never mutates the block and surfaces an action error.
+        app.session.model.select_all()?;
+        app.session.model.insert("{broken json")?;
+        app.run_command(Command::Palette)?;
+        app.handle_key_input(
+            &Key::Character("json format".into()),
+            PhysicalKey::Code(KeyCode::KeyJ),
+            Some("json format"),
+        )?;
+        app.handle_key_input(
+            &Key::Named(NamedKey::Enter),
+            PhysicalKey::Code(KeyCode::Enter),
+            None,
+        )?;
+        assert_eq!(app.session.model.editor()?.get_content(), "{broken json");
+        assert!(app.action_error.is_some());
+
+        // 4. Timestamp live preview floats to the top when a timestamp is selected.
+        app.session.model.select_all()?;
+        app.session.model.insert("1733282849")?;
+        app.run_command(Command::Palette)?;
+        assert_eq!(
+            app.palette_entries.first().map(|e| e.id),
+            Some(PaletteCommandId::TimestampToDate)
+        );
+        assert!(app.palette_entries[0].hint.starts_with("→ "));
+        app.handle_key_input(
+            &Key::Named(NamedKey::Escape),
+            PhysicalKey::Code(KeyCode::Escape),
+            None,
+        )?;
+        assert!(!app.shell.palette_is_open());
         Ok(())
     }
 }

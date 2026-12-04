@@ -5,6 +5,7 @@ use winit::keyboard::{KeyCode, ModifiersState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Command {
+    Palette,
     Settings,
     Sidebar,
     Search,
@@ -62,6 +63,8 @@ macro_rules! bindings {
 }
 
 bindings! {
+    (Palette, KeyK, true, false, false, "界面", "打开命令面板", "⌘K", "Ctrl+K"),
+    (Palette, KeyP, true, true, false, "界面", "打开命令面板（备用）", "⌘⇧P", "Ctrl+Shift+P"),
     (Settings, Comma, true, false, false, "界面", "打开设置", "⌘,", "Ctrl+,"),
     (Sidebar, KeyB, true, false, false, "界面", "显示 / 隐藏侧栏", "⌘B", "Ctrl+B"),
     (Search, KeyF, true, true, false, "界面", "搜索全部笔记", "⌘⇧F", "Ctrl+Shift+F"),

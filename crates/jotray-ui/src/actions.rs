@@ -191,6 +191,16 @@ pub enum UiAction {
     FindReplaceAll,
     /// Close the in-block find/replace bar.
     FindClose,
+    /// Open the Command Palette modal overlay.
+    OpenPalette,
+    /// Close the Command Palette modal overlay.
+    ClosePalette,
+    /// Keep keyboard and IME focus on the Command Palette search field.
+    FocusPaletteSearch,
+    /// Clear the Command Palette search query.
+    ClearPaletteSearch,
+    /// Execute one filtered Command Palette entry by its visible list index.
+    RunPaletteCommand(usize),
 }
 
 /// Compatibility name for existing shell integrations.

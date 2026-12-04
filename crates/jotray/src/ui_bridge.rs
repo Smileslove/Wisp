@@ -5,13 +5,14 @@
 //! materializes the complete active block as a `String`.
 
 use crate::model::{AppModel, IndentStyle as ModelIndentStyle, LineEnding as ModelLineEnding};
+use crate::transforms::PaletteEntry;
 use anyhow::Result;
 use jotray_core::{Config, LanguageMode};
 use jotray_editor::Editor;
 use jotray_ui::{
-    BlockView, DocumentView, EditorOptions, EditorView, IndentStyle, LineEnding, SearchResultView,
-    SelectionView, ShortcutView, SyntaxLine, TextLines, TextPosition, TypographyOptions, UiModel,
-    WindowOptions,
+    BlockView, DocumentView, EditorOptions, EditorView, IndentStyle, LineEnding, PaletteItemView,
+    SearchResultView, SelectionView, ShortcutView, SyntaxLine, TextLines, TextPosition,
+    TypographyOptions, UiModel, WindowOptions,
 };
 use std::borrow::Cow;
 
@@ -78,6 +79,8 @@ pub struct AppView<'a> {
     typography: TypographyOptions<'a>,
     global_hotkey_display: &'a str,
     global_hotkey_status: Option<&'a str>,
+    palette_entries: &'a [PaletteEntry],
+    palette_scope_label: &'a str,
     editor_text: Option<EditorText<'a>>,
 }
 
@@ -100,6 +103,8 @@ impl<'a> AppView<'a> {
             typography: TypographyOptions::default(),
             global_hotkey_display: "",
             global_hotkey_status: None,
+            palette_entries: &[],
+            palette_scope_label: "",
             editor_text,
         })
     }
@@ -108,6 +113,17 @@ impl<'a> AppView<'a> {
     pub fn with_global_hotkey(mut self, display: &'a str, status: Option<&'a str>) -> Self {
         self.global_hotkey_display = display;
         self.global_hotkey_status = status;
+        self
+    }
+
+    /// Attach the filtered Command Palette rows and scope badge for the current frame.
+    pub(crate) fn with_palette(
+        mut self,
+        entries: &'a [PaletteEntry],
+        scope_label: &'a str,
+    ) -> Self {
+        self.palette_entries = entries;
+        self.palette_scope_label = scope_label;
         self
     }
 
@@ -240,6 +256,24 @@ impl UiModel for AppView<'_> {
             column: result.column,
             preview: &result.preview,
         })
+    }
+
+    fn palette_item_count(&self) -> usize {
+        self.palette_entries.len()
+    }
+
+    fn palette_item(&self, index: usize) -> Option<PaletteItemView<'_>> {
+        let entry = self.palette_entries.get(index)?;
+        Some(PaletteItemView {
+            id: entry.id.as_str(),
+            category: entry.category,
+            label: entry.label,
+            hint: &entry.hint,
+        })
+    }
+
+    fn palette_scope_label(&self) -> &str {
+        self.palette_scope_label
     }
 }
 

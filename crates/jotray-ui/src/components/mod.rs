@@ -14,6 +14,7 @@
 mod common;
 mod editor;
 mod menus;
+mod palette;
 mod settings;
 mod sidebar;
 mod status;
@@ -21,6 +22,7 @@ mod tabs;
 
 use editor::draw_blocks;
 use menus::draw_overlays;
+use palette::draw_palette;
 use settings::draw_settings;
 use sidebar::draw_sidebar;
 use status::draw_status;
@@ -49,6 +51,8 @@ pub(crate) struct DrawOutput {
     pub(crate) settings_body: Rect,
     pub(crate) language_menu_card: Rect,
     pub(crate) language_menu_visible_rows: usize,
+    pub(crate) palette_card: Rect,
+    pub(crate) palette_visible_rows: usize,
     /// Exact cross-line state has not reached every visible line yet.
     pub(crate) syntax_pending: bool,
 }
@@ -97,6 +101,14 @@ pub(crate) fn draw_shell(
         output.overlay_hit_start = 0;
         output.caret_rect = None;
         draw_settings(frame, layout.window, model, state, palette, &mut output);
+    }
+    if state.palette.open {
+        // Command Palette is modal: it owns every pointer target and the IME caret.
+        output.hits.clear();
+        output.tab_slots.clear();
+        output.overlay_hit_start = 0;
+        output.caret_rect = None;
+        draw_palette(frame, layout.window, model, state, palette, &mut output);
     }
 
     output
