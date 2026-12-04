@@ -1,0 +1,621 @@
+//! Top-level `UiAction` routing between the UI shell, model, editor, and tools.
+
+use super::{concise_error, EditorDrag, WispApp};
+use crate::platform::{autostart, hotkey};
+use crate::ui_bridge::{model_indent, model_line_ending};
+use anyhow::{Context, Result};
+use std::time::Instant;
+use wisp_ui::{DiffPane, UiAction};
+
+impl WispApp {
+    pub(crate) fn apply_ui_action(&mut self, action: UiAction) -> Result<()> {
+        let settings_open = self.shell.settings_is_open();
+        if settings_open {
+            // A settings control can take focus from a composing search field.
+            // Reset the native composition as well as the UI's preedit display.
+            self.cancel_ime_composition();
+        }
+        match action {
+            UiAction::ToggleSidebar => self.toggle_sidebar(),
+            UiAction::NewDocument => {
+                self.cancel_ime_composition();
+                self.session.model.new_document()?;
+                self.shell.scroll_y = 0.0;
+                self.shell.scroll_x = 0.0;
+                self.shell.editor_focused = true;
+            }
+            UiAction::SelectDocument(index) => {
+                self.cancel_ime_composition();
+                if self.session.model.select_document(index)? {
+                    self.shell.scroll_y = 0.0;
+                    self.shell.scroll_x = 0.0;
+                }
+                self.shell.editor_focused = true;
+            }
+            UiAction::SelectBlock(index) => {
+                self.cancel_ime_composition();
+                self.session.model.select_block(index)?;
+                if let Some(block_id) = self
+                    .session
+                    .model
+                    .workspace()
+                    .current_document()
+                    .and_then(|doc| doc.blocks.get(index))
+                    .map(|b| b.id.clone())
+                {
+                    self.shell.expand_block(&block_id);
+                }
+                self.shell.editor_focused = true;
+            }
+            UiAction::NewBlock => {
+                self.cancel_ime_composition();
+                self.session.model.new_block()?;
+                self.shell.editor_focused = true;
+            }
+            UiAction::DeleteBlock(index) => {
+                self.cancel_ime_composition();
+                if let Some(block_id) = self
+                    .session
+                    .model
+                    .workspace()
+                    .current_document()
+                    .and_then(|doc| doc.blocks.get(index))
+                    .map(|b| b.id.clone())
+                {
+                    self.shell.expand_block(&block_id);
+                }
+                self.session.model.delete_block(index)?;
+                self.shell.editor_focused = self.session.model.has_open_documents();
+            }
+            UiAction::CopyBlock(index) => {
+                self.copy_full_block(index)?;
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::ToggleCollapseBlock(index) => {
+                self.cancel_ime_composition();
+                if let Some(block_id) = self
+                    .session
+                    .model
+                    .workspace()
+                    .current_document()
+                    .and_then(|doc| doc.blocks.get(index))
+                    .map(|b| b.id.clone())
+                {
+                    let collapsed = self.shell.toggle_block_collapsed(&block_id);
+                    if !collapsed {
+                        self.session.model.select_block(index)?;
+                        self.shell.editor_focused = true;
+                    }
+                }
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::MoveBlockUp(index) => {
+                if index > 0 {
+                    self.cancel_ime_composition();
+                    self.session.model.move_block(index, index - 1)?;
+                    self.shell.request_reveal_caret();
+                }
+            }
+            UiAction::MoveBlockDown(index) => {
+                let count = self
+                    .session
+                    .model
+                    .workspace()
+                    .current_document()
+                    .map_or(0, |doc| doc.blocks.len());
+                if index + 1 < count {
+                    self.cancel_ime_composition();
+                    self.session.model.move_block(index, index + 1)?;
+                    self.shell.request_reveal_caret();
+                }
+            }
+            UiAction::StartRenameDocument(index) => {
+                self.cancel_ime_composition();
+                if let Some(name) = self
+                    .session
+                    .model
+                    .workspace()
+                    .documents
+                    .get(index)
+                    .map(|document| document.name.clone())
+                {
+                    self.shell.start_rename_document(index, &name);
+                }
+                self.reset_caret();
+                return Ok(());
+            }
+            UiAction::FocusRenameInput => {
+                self.reset_caret();
+                return Ok(());
+            }
+            UiAction::CommitRenameDocument(index) => {
+                self.cancel_ime_composition();
+                let new_name = self.shell.rename_text().to_owned();
+                self.shell.cancel_rename_document();
+                self.session.model.rename_document(index, new_name)?;
+                self.shell.editor_focused = self.session.model.has_open_documents();
+            }
+            UiAction::RequestDeleteDocument(index) => {
+                self.cancel_ime_composition();
+                self.shell.request_delete_document(index);
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::ConfirmDeleteDocument(index) => {
+                self.cancel_ime_composition();
+                self.shell.clear_pending_delete();
+                self.session.model.delete_document(index)?;
+                self.shell.scroll_y = 0.0;
+                self.shell.scroll_x = 0.0;
+                self.shell.editor_focused = self.session.model.has_open_documents();
+            }
+            UiAction::CancelDeleteDocument => {
+                self.shell.clear_pending_delete();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::ToggleTheme => self.toggle_theme(),
+            UiAction::SetTheme(theme) => self.set_theme(theme),
+            UiAction::SetEditorFontSize(size) => self.session.set_editor_font_size(size),
+            UiAction::SetEditorFontFamily(family) => {
+                self.session.set_editor_font_family(family);
+                self.shell.apply_local(action);
+                self.shell.request_reveal_caret();
+            }
+            UiAction::SetUiFontFamily(family) => {
+                self.session.set_ui_font_family(family);
+                self.shell.apply_local(action);
+                self.shell.request_reveal_caret();
+            }
+            UiAction::SetUiFontSize(size) => self.session.set_ui_font_size(size),
+            UiAction::SetLineNumbers(visible) => self.session.set_line_numbers(visible),
+            UiAction::SetWordWrap(enabled) => {
+                self.session.set_word_wrap(enabled);
+                if enabled {
+                    self.shell.scroll_x = 0.0;
+                }
+                self.shell.request_reveal_caret();
+            }
+            UiAction::SetAlwaysOnTop(enabled) => {
+                self.session.set_always_on_top(enabled);
+                if let Some(window) = &self.window {
+                    window.set_always_on_top(enabled);
+                }
+                if let Some(tray) = &self.tray {
+                    tray.set_always_on_top_checked(enabled);
+                }
+            }
+            UiAction::SetFollowCursorScreen(enabled) => {
+                self.session.set_follow_cursor_screen(enabled);
+            }
+            UiAction::SetLaunchAtLogin(enabled) => match autostart::set_enabled(enabled) {
+                Ok(()) => {
+                    self.session.set_launch_at_login(enabled);
+                    self.format_status = Some(if enabled {
+                        "已开启开机自动启动".to_owned()
+                    } else {
+                        "已关闭开机自动启动".to_owned()
+                    });
+                }
+                Err(error) => {
+                    self.action_error = Some(concise_error(&error));
+                }
+            },
+            UiAction::CloseDocument(index) => {
+                self.cancel_ime_composition();
+                self.session.model.close_document(index)?;
+                self.shell.editor_focused = self.session.model.has_open_documents();
+            }
+            UiAction::ReopenClosedDocument => {
+                self.cancel_ime_composition();
+                self.session.model.reopen_closed_document()?;
+                self.shell.editor_focused = self.session.model.has_open_documents();
+            }
+            UiAction::ShowAllDocuments => {
+                self.session.model.show_all_documents();
+                self.shell.editor_focused = true;
+            }
+            UiAction::ReorderDocument { from, to } => {
+                self.session.model.reorder_document(from, to)?
+            }
+            UiAction::SelectSearchResult(index) => {
+                self.cancel_ime_composition();
+                self.session
+                    .model
+                    .refresh_search(&self.shell.search_query)?;
+                self.session.model.select_search_result(index)?;
+                self.shell.search_focused = false;
+                self.shell.editor_focused = true;
+            }
+            UiAction::SetLanguage("auto") => {
+                self.session.model.set_language_auto()?;
+                self.language_detection_due = Some(Instant::now());
+            }
+            UiAction::SetLanguage(language) => self.session.model.set_language(language)?,
+            UiAction::SetLineEnding(ending) => {
+                self.session
+                    .model
+                    .set_line_ending(model_line_ending(ending))?;
+            }
+            UiAction::SetIndent(indent) => self.session.set_indent(model_indent(indent)),
+            UiAction::EditorPosition {
+                block_index,
+                line,
+                column,
+            } => {
+                self.cancel_ime_composition();
+                self.shell.find_blur();
+                let previous_block = self
+                    .session
+                    .model
+                    .workspace()
+                    .current_document()
+                    .map(|doc| doc.current_block_index);
+                let same_block = previous_block == Some(block_index);
+                self.session.model.select_block(block_index)?;
+                let clicks = self
+                    .pointer
+                    .map(|(x, y)| self.next_click_count(x, y))
+                    .unwrap_or(1);
+                match clicks {
+                    2 => {
+                        let origin = self.session.model.select_word_at(line, column)?;
+                        self.editor_drag = Some(EditorDrag::Words {
+                            block_index,
+                            origin,
+                        });
+                    }
+                    3 => {
+                        self.session.model.select_line_at(line)?;
+                        self.editor_drag = Some(EditorDrag::Lines {
+                            block_index,
+                            anchor_line: line,
+                        });
+                    }
+                    _ => {
+                        if self.modifiers.shift_key() && same_block {
+                            self.session.model.extend_selection_to(line, column)?;
+                        } else {
+                            self.session.model.move_cursor_to(line, column)?;
+                        }
+                        let anchor_offset = self.session.model.editor()?.selection_offsets().anchor;
+                        self.editor_drag = Some(EditorDrag::Chars {
+                            block_index,
+                            anchor_offset,
+                        });
+                    }
+                }
+                self.drag_scrolled_at = None;
+                self.shell.editor_focused = true;
+            }
+            UiAction::EditorGutter { block_index, line } => {
+                self.cancel_ime_composition();
+                let previous_block = self
+                    .session
+                    .model
+                    .workspace()
+                    .current_document()
+                    .map(|doc| doc.current_block_index);
+                let same_block = previous_block == Some(block_index);
+                self.session.model.select_block(block_index)?;
+                let anchor_line = if self.modifiers.shift_key() && same_block {
+                    let existing = self.session.model.editor()?.selection.start.0;
+                    self.session.model.drag_select_lines(existing, line)?;
+                    existing
+                } else {
+                    self.session.model.select_line_at(line)?;
+                    line
+                };
+                self.editor_drag = Some(EditorDrag::Lines {
+                    block_index,
+                    anchor_line,
+                });
+                self.drag_scrolled_at = None;
+                self.shell.editor_focused = true;
+            }
+            UiAction::EditorCut => {
+                self.shell.close_popup_menu();
+                self.shell.editor_focused = true;
+                self.cut_selection()?;
+            }
+            UiAction::EditorCopy => {
+                self.shell.close_popup_menu();
+                self.shell.editor_focused = true;
+                self.copy_selection()?;
+            }
+            UiAction::EditorPaste => {
+                self.shell.close_popup_menu();
+                self.shell.editor_focused = true;
+                self.paste()?;
+            }
+            UiAction::EditorSelectAll => {
+                self.shell.close_popup_menu();
+                self.shell.editor_focused = true;
+                self.session.model.select_all()?;
+            }
+            UiAction::EditorFormat => {
+                self.shell.close_popup_menu();
+                self.shell.editor_focused = true;
+                self.start_format()?;
+            }
+            UiAction::FindFocusQuery => {
+                self.cancel_ime_composition();
+                self.shell.find_set_focus(false);
+                self.reset_caret();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::FindFocusReplace => {
+                self.cancel_ime_composition();
+                self.shell.find_set_focus(true);
+                self.reset_caret();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::FindNext => {
+                self.run_find_step(true, false)?;
+                self.reset_caret();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::FindPrev => {
+                self.run_find_step(false, false)?;
+                self.reset_caret();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::FindToggleCase => {
+                self.shell.find_toggle_case();
+                self.run_find_step(true, true)?;
+                self.reset_caret();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::FindToggleReplace => {
+                self.shell.find_toggle_replace();
+                self.reset_caret();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::FindReplaceOne => {
+                let query = self.shell.find_query().to_owned();
+                let replacement = self.shell.find_replacement().to_owned();
+                let case_sensitive = self.shell.find_case_sensitive();
+                let (_, total, current) = self.session.model.replace_current_match(
+                    &query,
+                    &replacement,
+                    case_sensitive,
+                )?;
+                self.shell.find_set_matches(total, current);
+                self.shell.request_reveal_caret();
+                self.reset_caret();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::FindReplaceAll => {
+                let query = self.shell.find_query().to_owned();
+                let replacement = self.shell.find_replacement().to_owned();
+                let case_sensitive = self.shell.find_case_sensitive();
+                let _ =
+                    self.session
+                        .model
+                        .replace_all_matches(&query, &replacement, case_sensitive)?;
+                self.refresh_find_matches()?;
+                self.shell.request_reveal_caret();
+                self.reset_caret();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::StartRecordGlobalHotkey => {
+                if self.shell.is_recording_hotkey() {
+                    self.shell.stop_recording_hotkey();
+                    self.set_hotkey_suspended(false);
+                } else {
+                    self.hotkey_status = None;
+                    self.shell.start_recording_hotkey();
+                    self.set_hotkey_suspended(true);
+                }
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::ResetGlobalHotkey => {
+                self.shell.stop_recording_hotkey();
+                self.set_hotkey_suspended(false);
+                self.update_global_hotkey(hotkey::default_hotkey_spec());
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::FindClose => {
+                self.cancel_ime_composition();
+                self.shell.close_find();
+                self.shell.editor_focused = self.session.model.has_open_documents();
+                self.reset_caret();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::OpenPalette => {
+                self.open_palette();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::ClosePalette => {
+                self.close_palette();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::FocusPaletteSearch => {
+                self.shell.apply_local(action);
+                self.reset_caret();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::ClearPaletteSearch => {
+                self.shell.apply_local(action);
+                self.refresh_palette_entries();
+                self.reset_caret();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::RunPaletteCommand(index) => {
+                self.execute_palette_index(index)?;
+                return Ok(());
+            }
+            UiAction::CopyLineAnnotation { block_index, line } => {
+                self.copy_math_annotation(block_index, line)?;
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::ShowTools => {
+                self.cancel_ime_composition();
+                self.shell.apply_local(action);
+                self.reset_caret();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::SelectTool(_) | UiAction::DiffFocusPane(_) => {
+                self.cancel_ime_composition();
+                self.shell.apply_local(action);
+                self.reset_caret();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::DiffPosition { pane, line, column } => {
+                self.cancel_ime_composition();
+                let extend = self.modifiers.shift_key() && self.shell.diff_focused_pane == pane;
+                self.shell.apply_local(action);
+                let editor = self.tools.diff.editor_mut(pane);
+                if extend {
+                    editor.extend_selection_to((line, column));
+                } else {
+                    editor.move_cursor_to((line, column));
+                }
+                self.reset_caret();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::DiffPastePane(pane) => {
+                self.shell.diff_focused_pane = pane;
+                if let Ok(pasted) = self
+                    .clipboard_mut()
+                    .and_then(|cb| cb.get_text().context("clipboard unavailable"))
+                {
+                    self.tools.diff.set_pane_text(pane, pasted);
+                    self.tools.diff.recompute();
+                    self.format_status = Some(match pane {
+                        DiffPane::Left => "已粘贴到左侧原文本".to_owned(),
+                        DiffPane::Right => "已粘贴到右侧新文本".to_owned(),
+                    });
+                }
+                self.reset_caret();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::DiffClearPane(pane) => {
+                self.shell.diff_focused_pane = pane;
+                self.tools.diff.set_pane_text(pane, String::new());
+                self.tools.diff.recompute();
+                self.reset_caret();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::DiffSwap => {
+                std::mem::swap(
+                    &mut self.tools.diff.left_editor,
+                    &mut self.tools.diff.right_editor,
+                );
+                self.tools.diff.recompute();
+                self.reset_caret();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::DiffClearAll => {
+                self.tools.diff.set_pane_text(DiffPane::Left, String::new());
+                self.tools
+                    .diff
+                    .set_pane_text(DiffPane::Right, String::new());
+                self.shell.tool_scroll_y = 0.0;
+                self.tools.diff.recompute();
+                self.reset_caret();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::DiffToggleOnlyChanges => {
+                self.tools.diff.options.only_changes = !self.tools.diff.options.only_changes;
+                self.shell.tool_scroll_y = 0.0;
+                self.tools.diff.recompute();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::DiffToggleIgnoreWhitespace => {
+                self.tools.diff.options.ignore_whitespace =
+                    !self.tools.diff.options.ignore_whitespace;
+                self.tools.diff.recompute();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::DiffPrevHunk => {
+                self.navigate_diff_hunk(false);
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::DiffNextHunk => {
+                self.navigate_diff_hunk(true);
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::DiffToggleViewMode | UiAction::DiffScrollToRatio(_) => {
+                self.shell.apply_local(action);
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::ShowNotes
+            | UiAction::ShowSearch
+            | UiAction::FocusSearch
+            | UiAction::ClearSearch
+            | UiAction::ToggleSettingsMenu
+            | UiAction::CloseSettings
+            | UiAction::SelectSettingsPage(_)
+            | UiAction::FocusSettingsSearch
+            | UiAction::ClearSettingsSearch
+            | UiAction::ToggleSettingsChoice(_)
+            | UiAction::ToggleLanguageMenu
+            | UiAction::FocusLanguageSearch
+            | UiAction::ClearLanguageSearch
+            | UiAction::ToggleLineEndingMenu
+            | UiAction::ToggleIndentMenu => {
+                if !settings_open {
+                    self.cancel_ime_composition();
+                }
+                self.sidebar_dragging = false;
+                self.shell.apply_local(action);
+                if !self.shell.is_recording_hotkey() {
+                    self.set_hotkey_suspended(false);
+                }
+                if self.shell.settings_is_open() {
+                    self.prepare_font_catalog()?;
+                }
+                if action == UiAction::ShowNotes {
+                    self.shell.editor_focused = self.session.model.has_open_documents();
+                }
+                if matches!(action, UiAction::ShowSearch | UiAction::FocusSearch) {
+                    self.session.set_sidebar_visible(self.shell.sidebar_visible);
+                }
+                self.normalize_restored_focus();
+                self.request_redraw();
+                return Ok(());
+            }
+        }
+        if self.shell.settings_is_open() {
+            self.request_redraw();
+            return Ok(());
+        }
+        if self.shell.editor_focused {
+            self.shell.search_focused = false;
+        }
+        self.shell.dismiss_overlays();
+        self.reset_caret();
+        Ok(())
+    }
+}

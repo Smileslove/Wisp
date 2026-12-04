@@ -1,0 +1,1542 @@
+//! Integration and interaction tests for `WispApp`.
+
+use super::*;
+use crate::shortcuts::Command;
+use winit::keyboard::{Key, NamedKey, PhysicalKey};
+use wisp_editor::CharSelection as EditorCharSelection;
+use wisp_tools::transforms::PaletteCommandId;
+use wisp_ui::layout::MIN_SIDEBAR_WIDTH;
+use wisp_ui::{Layout, SidebarView, TextPosition, ToolKind, UiAction};
+
+use std::time::{Duration, Instant};
+use winit::keyboard::KeyCode;
+use wisp_ui::{SettingsChoice, SettingsPage, UiModel};
+
+fn offscreen_app(directory: &std::path::Path) -> Result<WispApp> {
+    let session = PersistentSession::load(Some(directory))?;
+    let mut app = WispApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+    app.renderer = Some(
+        UiRenderer::offscreen(1100.0, 740.0, 1.0, app.shell.theme).map_err(anyhow::Error::msg)?,
+    );
+    Ok(app)
+}
+
+fn click_painted_action(app: &mut WispApp, action: UiAction) -> Result<()> {
+    app.redraw()?;
+    let (rect, _) = app
+        .shell
+        .hit_regions()
+        .iter()
+        .rfind(|(_, target)| *target == action)
+        .context("requested action has no painted control")?;
+    app.pointer = Some((rect.x + rect.w / 2.0, rect.y + rect.h / 2.0));
+    app.handle_pointer_down()
+}
+
+fn painted_action_count(app: &mut WispApp, action: UiAction) -> Result<usize> {
+    app.redraw()?;
+    Ok(app
+        .shell
+        .hit_regions()
+        .iter()
+        .filter(|(_, target)| *target == action)
+        .count())
+}
+
+fn wait_for_format(app: &mut WispApp) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while app.active_format_request.is_some() {
+        app.finish_format()?;
+        if Instant::now() >= deadline {
+            bail!("format worker did not complete");
+        }
+        std::thread::yield_now();
+    }
+    Ok(())
+}
+
+#[test]
+fn format_shortcut_applies_json_as_one_undoable_transaction() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut app = offscreen_app(directory.path())?;
+    let compact = "{\"mode\":\"quick-note\",\"local\":true}";
+    app.session.model.set_language("json")?;
+    app.session.model.insert(compact)?;
+
+    app.run_command(Command::Format)?;
+    assert!(app.format_status.is_some());
+    wait_for_format(&mut app)?;
+
+    let formatted = app.session.model.editor()?.get_content();
+    assert_eq!(
+        formatted,
+        "{\n    \"mode\": \"quick-note\",\n    \"local\": true\n}"
+    );
+    assert!(app.format_status.is_none());
+    assert!(app.session.model.undo()?);
+    assert_eq!(app.session.model.editor()?.get_content(), compact);
+    assert!(app.session.model.redo()?);
+    assert_eq!(app.session.model.editor()?.get_content(), formatted);
+    Ok(())
+}
+
+#[test]
+fn bundled_javascript_formatter_uses_the_same_undoable_runtime_path() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut app = offscreen_app(directory.path())?;
+    let compact = "const note={title:'Wisp',local:true};";
+    app.session.model.set_language("javascript")?;
+    app.session.model.insert(compact)?;
+
+    app.run_command(Command::Format)?;
+    wait_for_format(&mut app)?;
+
+    let formatted = "const note = { title: \"Wisp\", local: true };";
+    assert_eq!(app.session.model.editor()?.get_content(), formatted);
+    assert!(app.session.model.undo()?);
+    assert_eq!(app.session.model.editor()?.get_content(), compact);
+    assert!(app.session.model.redo()?);
+    assert_eq!(app.session.model.editor()?.get_content(), formatted);
+    Ok(())
+}
+
+#[test]
+fn canonical_typescript_from_the_ui_formats_tsx_without_a_filename() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut app = offscreen_app(directory.path())?;
+    let compact = "const view=<main><span>note</span></main>;";
+    app.session.model.set_language("typescript")?;
+    app.session.model.insert(compact)?;
+
+    app.run_command(Command::Format)?;
+    wait_for_format(&mut app)?;
+
+    let formatted = app.session.model.editor()?.get_content();
+    assert_ne!(formatted, compact);
+    assert!(formatted.starts_with("const view ="));
+    assert!(formatted.contains("<span>note</span>"));
+    assert!(app.session.model.undo()?);
+    assert_eq!(app.session.model.editor()?.get_content(), compact);
+    Ok(())
+}
+
+#[test]
+fn backward_unicode_crlf_selection_formats_only_its_json() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut app = offscreen_app(directory.path())?;
+    let prefix = "前🙂\r\n";
+    let compact = "{\"界\":{\"值\":1}}";
+    let suffix = "\r\n后";
+    let original = format!("{prefix}{compact}{suffix}");
+    let start = prefix.chars().count();
+    let end = start + compact.chars().count();
+    let backward = EditorCharSelection::new(end, start);
+    app.session.model.set_language("json")?;
+    app.session.config.indent_spaces = 0;
+    app.session.model.insert(&original)?;
+    app.session
+        .model
+        .editor_mut()?
+        .set_selection_offsets(backward)?;
+
+    app.start_format()?;
+    assert_eq!(app.format_status.as_deref(), Some("正在格式化选区…"));
+    wait_for_format(&mut app)?;
+
+    let expected_json = "{\r\n\t\"界\": {\r\n\t\t\"值\": 1\r\n\t}\r\n}";
+    let expected = format!("{prefix}{expected_json}{suffix}");
+    assert_eq!(app.session.model.editor()?.get_content(), expected);
+    let formatted_selection = app.session.model.editor()?.selection_offsets();
+    assert_eq!(formatted_selection.head, start);
+    assert_eq!(
+        formatted_selection.anchor,
+        start + expected_json.chars().count()
+    );
+
+    assert!(app.session.model.undo()?);
+    assert_eq!(app.session.model.editor()?.get_content(), original);
+    assert_eq!(app.session.model.editor()?.selection_offsets(), backward);
+    assert!(app.session.model.redo()?);
+    assert_eq!(app.session.model.editor()?.get_content(), expected);
+    assert_eq!(
+        app.session.model.editor()?.selection_offsets(),
+        formatted_selection
+    );
+    Ok(())
+}
+
+#[test]
+fn invalid_json_selection_does_not_fall_back_to_the_whole_block() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut app = offscreen_app(directory.path())?;
+    let original = "before {\"a\":1} after";
+    let start = original
+        .chars()
+        .position(|character| character == '{')
+        .context("json start")?;
+    let full_end = start + "{\"a\":1}".chars().count();
+    let partial = EditorCharSelection::new(start, full_end - 1);
+    app.session.model.set_language("json")?;
+    app.session.model.insert(original)?;
+    app.session
+        .model
+        .editor_mut()?
+        .set_selection_offsets(partial)?;
+    let block_id = app
+        .session
+        .model
+        .workspace()
+        .current_document()
+        .and_then(|document| document.current_block())
+        .context("active block")?
+        .id
+        .clone();
+    let revision = app.session.model.block_revision(&block_id);
+    let undo_count = app.session.model.editor()?.undo_stack.undo_count();
+
+    app.start_format()?;
+    wait_for_format(&mut app)?;
+
+    assert_eq!(app.session.model.editor()?.get_content(), original);
+    assert_eq!(app.session.model.editor()?.selection_offsets(), partial);
+    assert_eq!(app.session.model.block_revision(&block_id), revision);
+    assert_eq!(
+        app.session.model.editor()?.undo_stack.undo_count(),
+        undo_count
+    );
+    assert!(app.action_error.is_some());
+    Ok(())
+}
+
+#[test]
+fn moving_cursor_during_selection_format_maps_the_live_position() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut app = offscreen_app(directory.path())?;
+    let prefix = "before ";
+    let compact = "{\"a\":1}";
+    let suffix = " after";
+    let original = format!("{prefix}{compact}{suffix}");
+    let start = prefix.chars().count();
+    let end = start + compact.chars().count();
+    app.session.model.set_language("json")?;
+    app.session.model.insert(&original)?;
+    app.session
+        .model
+        .editor_mut()?
+        .set_selection_offsets(EditorCharSelection::new(start, end))?;
+
+    app.start_format()?;
+    app.session
+        .model
+        .editor_mut()?
+        .set_selection_offsets(EditorCharSelection::cursor(original.chars().count()))?;
+    wait_for_format(&mut app)?;
+
+    let formatted = app.session.model.editor()?.get_content();
+    assert!(formatted.starts_with("before {\n"));
+    assert!(formatted.ends_with("} after"));
+    assert_eq!(
+        app.session.model.editor()?.selection_offsets(),
+        EditorCharSelection::cursor(formatted.chars().count())
+    );
+    Ok(())
+}
+
+#[test]
+fn repeated_selection_format_keeps_only_the_latest_range() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut app = offscreen_app(directory.path())?;
+    let first = "{\"first\":1}";
+    let separator = "\n---\n";
+    let second = "{\"second\":2}";
+    let original = format!("{first}{separator}{second}");
+    let second_start = first.chars().count() + separator.chars().count();
+    app.session.model.set_language("json")?;
+    app.session.model.insert(&original)?;
+    app.session
+        .model
+        .editor_mut()?
+        .set_selection_offsets(EditorCharSelection::new(0, first.chars().count()))?;
+    app.start_format()?;
+    app.session
+        .model
+        .editor_mut()?
+        .set_selection_offsets(EditorCharSelection::new(
+            second_start,
+            original.chars().count(),
+        ))?;
+    app.start_format()?;
+
+    wait_for_format(&mut app)?;
+
+    let formatted = app.session.model.editor()?.get_content();
+    assert!(formatted.starts_with(&format!("{first}{separator}")));
+    assert!(formatted.ends_with("{\n    \"second\": 2\n}"));
+    assert!(!formatted.contains("\"first\": 1"));
+    Ok(())
+}
+
+#[test]
+fn automatic_json_can_format_but_stale_result_never_overwrites_new_input() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut app = offscreen_app(directory.path())?;
+    let compact = "{\"mode\":\"quick-note\"}";
+    app.session.model.insert(compact)?;
+
+    app.start_format()?;
+    // The worker owns the old snapshot; this edit advances the block revision
+    // before the event-loop thread accepts any completion.
+    app.session.model.insert("x")?;
+    wait_for_format(&mut app)?;
+
+    assert_eq!(
+        app.session.model.editor()?.get_content(),
+        format!("{compact}x")
+    );
+    assert!(app.action_error.is_none());
+    Ok(())
+}
+
+#[test]
+fn format_result_is_stale_after_indentation_setting_changes() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut app = offscreen_app(directory.path())?;
+    let compact = "{\"mode\":\"quick-note\"}";
+    app.session.model.set_language("json")?;
+    app.session.model.insert(compact)?;
+
+    app.start_format()?;
+    app.session.config.indent_spaces = 2;
+    wait_for_format(&mut app)?;
+
+    assert_eq!(app.session.model.editor()?.get_content(), compact);
+    assert!(app.action_error.is_none());
+    Ok(())
+}
+
+#[test]
+fn unsupported_manual_language_reports_a_recoverable_action_error() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut app = offscreen_app(directory.path())?;
+    app.session.model.set_language("java")?;
+    app.session.model.insert("class Main {}")?;
+
+    app.start_format()?;
+    wait_for_format(&mut app)?;
+
+    assert!(app
+        .action_error
+        .as_deref()
+        .is_some_and(|error| error.contains("暂不支持格式化 java")));
+    assert_eq!(app.session.model.editor()?.get_content(), "class Main {}");
+    Ok(())
+}
+
+#[test]
+fn rust_and_go_never_fall_back_to_host_formatters() -> Result<()> {
+    for (language, source) in [
+        ("rust", "fn main(){println!(\"local\");}"),
+        ("go", "package main\nfunc main(){}"),
+    ] {
+        let directory = tempfile::tempdir()?;
+        let mut app = offscreen_app(directory.path())?;
+        app.session.model.set_language(language)?;
+        app.session.model.insert(source)?;
+        let undo_count = app.session.model.editor()?.undo_stack.undo_count();
+
+        app.start_format()?;
+        wait_for_format(&mut app)?;
+
+        assert_eq!(app.session.model.editor()?.get_content(), source);
+        assert_eq!(
+            app.session.model.editor()?.undo_stack.undo_count(),
+            undo_count
+        );
+        let expected = format!("暂不支持格式化 {language}");
+        assert!(app
+            .action_error
+            .as_deref()
+            .is_some_and(|error| error.contains(&expected)));
+    }
+    Ok(())
+}
+
+#[test]
+fn painted_controls_route_options_and_selection_through_the_bridge() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut app = offscreen_app(directory.path())?;
+    click_painted_action(&mut app, UiAction::NewDocument)?;
+    assert_eq!(app.session.model.workspace().documents.len(), 2);
+    app.session.model.insert("前🙂note\r\nsecond")?;
+    click_painted_action(&mut app, UiAction::NewBlock)?;
+    app.session.model.insert("second block")?;
+    app.shell.set_preedit("输入中".to_owned(), Some((0, 3)));
+    app.apply_ui_action(UiAction::SelectBlock(0))?;
+    assert!(app.shell.preedit.is_none());
+
+    click_painted_action(&mut app, UiAction::ToggleLanguageMenu)?;
+    assert!(app.shell.language_menu_insert("rust"));
+    click_painted_action(&mut app, UiAction::SetLanguage("rust"))?;
+    let block = app
+        .session
+        .model
+        .workspace()
+        .current_document()
+        .and_then(|document| document.current_block())
+        .context("selected block disappeared")?;
+    assert_eq!(block.language, "rust");
+
+    click_painted_action(&mut app, UiAction::ToggleLineEndingMenu)?;
+    click_painted_action(&mut app, UiAction::SetLineEnding(wisp_ui::LineEnding::Lf))?;
+    assert_eq!(
+        app.session.model.editor()?.get_content(),
+        "前🙂note\nsecond"
+    );
+    assert_eq!(
+        app.session.model.line_ending(),
+        crate::model::LineEnding::Lf
+    );
+    click_painted_action(&mut app, UiAction::ToggleIndentMenu)?;
+    click_painted_action(&mut app, UiAction::SetIndent(wisp_ui::IndentStyle::Tabs))?;
+    assert_eq!(app.session.config.indent_spaces, 0);
+
+    app.apply_ui_action(UiAction::EditorPosition {
+        block_index: 0,
+        line: 0,
+        column: 2,
+    })?;
+    assert_eq!(app.session.model.editor()?.selection.start, (0, 2));
+    assert!(app.shell.editor_focused);
+    assert!(!app.shell.search_focused);
+    app.redraw()?;
+    Ok(())
+}
+
+#[test]
+fn routed_tabs_and_search_keep_document_identity_and_restore_focus() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut app = offscreen_app(directory.path())?;
+    app.apply_ui_action(UiAction::NewDocument)?;
+    app.apply_ui_action(UiAction::NewDocument)?;
+    app.session.model.insert("前🙂needle")?;
+    let document_id = app.session.model.workspace().documents[2].id.clone();
+    app.apply_ui_action(UiAction::ReorderDocument { from: 2, to: 0 })?;
+    assert_eq!(app.session.model.open_document_index(0), Some(2));
+    app.apply_ui_action(UiAction::SelectDocument(0))?;
+    for index in 0..3 {
+        app.apply_ui_action(UiAction::CloseDocument(index))?;
+    }
+    assert!(!app.shell.editor_focused);
+    assert!(!app.session.model.has_open_documents());
+
+    app.apply_ui_action(UiAction::FocusSearch)?;
+    app.shell.search_insert("needle");
+    app.redraw()?;
+    assert_eq!(app.session.model.search_results().len(), 1);
+    click_painted_action(&mut app, UiAction::SelectSearchResult(0))?;
+    assert_eq!(
+        app.session
+            .model
+            .workspace()
+            .current_document()
+            .context("search lost document")?
+            .id,
+        document_id
+    );
+    assert!(app.shell.editor_focused);
+    assert!(!app.shell.search_focused);
+    assert_eq!(app.session.model.editor()?.selection.start, (0, 2));
+
+    app.apply_ui_action(UiAction::CloseDocument(2))?;
+    app.apply_ui_action(UiAction::ReopenClosedDocument)?;
+    assert_eq!(app.session.model.editor()?.get_content(), "前🙂needle");
+    app.apply_ui_action(UiAction::ShowAllDocuments)?;
+    assert_eq!(app.session.model.open_document_ids().len(), 3);
+    app.apply_ui_action(UiAction::ShowSearch)?;
+    click_painted_action(&mut app, UiAction::ClearSearch)?;
+    assert!(app.shell.search_query.is_empty());
+    app.apply_ui_action(UiAction::ShowNotes)?;
+    assert!(app.shell.editor_focused);
+    app.redraw()?;
+    Ok(())
+}
+
+#[test]
+fn shell_only_controls_preserve_content_and_respect_resize_bounds() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut app = offscreen_app(directory.path())?;
+    app.session.model.insert("unchanged 笔记")?;
+    let theme = app.shell.theme;
+
+    assert_eq!(painted_action_count(&mut app, UiAction::ToggleTheme)?, 1);
+    click_painted_action(&mut app, UiAction::ToggleTheme)?;
+    assert_ne!(app.shell.theme, theme);
+    assert_eq!(
+        theme_from_config(&app.session.config.theme),
+        app.shell.theme
+    );
+
+    click_painted_action(&mut app, UiAction::ToggleSettingsMenu)?;
+    assert!(app.shell.settings_is_open());
+    click_painted_action(&mut app, UiAction::ToggleSidebar)?;
+    assert!(!app.shell.sidebar_visible);
+    assert!(!app.session.config.sidebar_visible);
+    assert!(app.shell.settings_is_open());
+    click_painted_action(&mut app, UiAction::ToggleSidebar)?;
+    assert!(app.shell.sidebar_visible);
+    assert!(app.session.config.sidebar_visible);
+    click_painted_action(&mut app, UiAction::CloseSettings)?;
+    assert!(!app.shell.settings_is_open());
+    assert_eq!(painted_action_count(&mut app, UiAction::ToggleTheme)?, 1);
+
+    click_painted_action(&mut app, UiAction::ToggleLanguageMenu)?;
+    app.shell.dismiss_overlays();
+
+    app.redraw()?;
+    let edge = app.shell.layout(1100.0, 740.0).sidebar_width;
+    app.pointer = Some((edge, 100.0));
+    app.handle_pointer_down()?;
+    assert!(app.sidebar_dragging);
+    app.update_sidebar_drag(-100.0);
+    assert_eq!(app.shell.sidebar_width, MIN_SIDEBAR_WIDTH);
+    app.session.set_ui_font_size(24);
+    app.update_sidebar_drag(-100.0);
+    assert_eq!(
+        app.shell.sidebar_width,
+        Layout::clamped_sidebar_width(1100.0, -100.0, 24)
+    );
+    app.update_sidebar_drag(2000.0);
+    assert_eq!(app.shell.sidebar_width, SIDEBAR_MAX);
+    app.sidebar_dragging = false;
+    app.update_sidebar_drag(0.0);
+    assert_eq!(app.shell.sidebar_width, SIDEBAR_MAX);
+    assert_eq!(app.session.model.editor()?.get_content(), "unchanged 笔记");
+    assert_eq!(app.session.model.workspace().documents.len(), 1);
+    Ok(())
+}
+
+fn primary_modifier() -> ModifiersState {
+    if cfg!(target_os = "macos") {
+        ModifiersState::SUPER
+    } else {
+        ModifiersState::CONTROL
+    }
+}
+
+fn key(app: &mut WispApp, code: KeyCode, logical: Key, text: Option<&str>) -> Result<()> {
+    app.handle_key_input(&logical, PhysicalKey::Code(code), text)
+}
+
+#[test]
+fn modal_routes_keyboard_and_ime_without_editing_the_note() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut app = offscreen_app(directory.path())?;
+    app.session.model.insert("keep this note 原文")?;
+    let selection = app.session.model.editor()?.selection;
+    app.modifiers = primary_modifier();
+    key(&mut app, KeyCode::Comma, Key::Character(",".into()), None)?;
+    assert!(app.shell.settings_is_open());
+    assert!(!app.shell.editor_focused);
+    app.apply_ui_action(UiAction::SelectSettingsPage(SettingsPage::Editor))?;
+    app.redraw()?;
+    for code in [
+        KeyCode::KeyN,
+        KeyCode::KeyW,
+        KeyCode::KeyZ,
+        KeyCode::KeyX,
+        KeyCode::KeyV,
+    ] {
+        key(&mut app, code, Key::Character("x".into()), None)?;
+    }
+    app.modifiers = ModifiersState::empty();
+    key(
+        &mut app,
+        KeyCode::KeyX,
+        Key::Character("x".into()),
+        Some("x"),
+    )?;
+    key(
+        &mut app,
+        KeyCode::Backspace,
+        Key::Named(NamedKey::Backspace),
+        None,
+    )?;
+    app.handle_ime_commit("不应进入笔记".to_owned())?;
+    assert_eq!(
+        app.session.model.editor()?.get_content(),
+        "keep this note 原文"
+    );
+    assert_eq!(app.session.model.editor()?.selection, selection);
+    assert_eq!(app.session.model.workspace().documents.len(), 1);
+    assert!(app.session.model.has_open_documents());
+
+    app.apply_ui_action(UiAction::FocusSettingsSearch)?;
+    key(
+        &mut app,
+        KeyCode::KeyA,
+        Key::Character("a".into()),
+        Some("a"),
+    )?;
+    app.modifiers = primary_modifier();
+    key(&mut app, KeyCode::KeyA, Key::Character("a".into()), None)?;
+    app.handle_ime_commit("字号".to_owned())?;
+    assert_eq!(app.shell.settings_query(), "字号");
+    app.redraw()?;
+    assert!(app.shell.caret_rect().is_some());
+    assert_eq!(
+        app.session.model.editor()?.get_content(),
+        "keep this note 原文"
+    );
+
+    app.shell.set_preedit("输入中".to_owned(), Some((0, 3)));
+    app.modifiers = ModifiersState::empty();
+    key(
+        &mut app,
+        KeyCode::Escape,
+        Key::Named(NamedKey::Escape),
+        None,
+    )?;
+    assert!(app.shell.settings_is_open());
+    assert!(app.shell.preedit.is_none());
+    key(
+        &mut app,
+        KeyCode::Escape,
+        Key::Named(NamedKey::Escape),
+        None,
+    )?;
+    assert!(!app.shell.settings_is_open());
+    assert!(app.shell.editor_focused);
+    key(
+        &mut app,
+        KeyCode::KeyX,
+        Key::Character("x".into()),
+        Some("x"),
+    )?;
+    assert!(app.session.model.editor()?.get_content().ends_with('x'));
+    Ok(())
+}
+
+#[test]
+fn manual_language_menu_enter_keeps_the_active_language() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut app = offscreen_app(directory.path())?;
+    app.session.model.insert("fn main() {}")?;
+    app.apply_ui_action(UiAction::SetLanguage("rust"))?;
+
+    app.apply_ui_action(UiAction::ToggleLanguageMenu)?;
+    app.redraw()?;
+    assert_eq!(
+        app.shell.language_menu_activate_focused(),
+        Some(UiAction::SetLanguage("rust"))
+    );
+    key(&mut app, KeyCode::Enter, Key::Named(NamedKey::Enter), None)?;
+
+    let block = app
+        .session
+        .model
+        .workspace()
+        .current_document()
+        .and_then(|document| document.current_block())
+        .context("active block disappeared")?;
+    assert_eq!(block.language, "rust");
+    assert_eq!(block.language_mode, wisp_core::LanguageMode::Manual);
+    assert!(!app.shell.language_menu_is_open());
+    Ok(())
+}
+
+#[test]
+fn language_menu_routes_search_keyboard_and_ime_without_editing_the_note() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut app = offscreen_app(directory.path())?;
+    app.session.model.insert("keep this note 原文")?;
+    let original = app.session.model.editor()?.get_content();
+    let document_count = app.session.model.workspace().documents.len();
+
+    app.apply_ui_action(UiAction::ToggleLanguageMenu)?;
+    assert!(app.shell.language_menu_is_open());
+    assert!(!app.shell.editor_focused);
+    app.redraw()?;
+    app.modifiers = primary_modifier();
+    key(&mut app, KeyCode::KeyN, Key::Character("n".into()), None)?;
+    assert_eq!(
+        app.session.model.workspace().documents.len(),
+        document_count
+    );
+    assert!(app.shell.language_menu_is_open());
+
+    app.modifiers = ModifiersState::empty();
+    key(
+        &mut app,
+        KeyCode::ArrowDown,
+        Key::Named(NamedKey::ArrowDown),
+        None,
+    )?;
+    key(&mut app, KeyCode::Enter, Key::Named(NamedKey::Enter), None)?;
+    let block = app
+        .session
+        .model
+        .workspace()
+        .current_document()
+        .and_then(|document| document.current_block())
+        .context("active block disappeared")?;
+    assert_eq!(block.language, "text");
+    assert_eq!(block.language_mode, wisp_core::LanguageMode::Manual);
+    assert!(!app.shell.language_menu_is_open());
+    assert!(app.shell.editor_focused);
+
+    app.apply_ui_action(UiAction::ToggleLanguageMenu)?;
+    app.shell.set_preedit("ty".to_owned(), Some((0, 2)));
+    app.redraw()?;
+    assert!(app.shell.caret_rect().is_some());
+    app.handle_ime_commit("type".to_owned())?;
+    assert_eq!(app.shell.language_menu_query(), "type");
+    assert_eq!(app.session.model.editor()?.get_content(), original);
+    key(&mut app, KeyCode::Enter, Key::Named(NamedKey::Enter), None)?;
+    let block = app
+        .session
+        .model
+        .workspace()
+        .current_document()
+        .and_then(|document| document.current_block())
+        .context("active block disappeared")?;
+    assert_eq!(block.language, "typescript");
+    assert_eq!(block.language_mode, wisp_core::LanguageMode::Manual);
+
+    app.apply_ui_action(UiAction::ToggleLanguageMenu)?;
+    app.shell.set_preedit("输入中".to_owned(), Some((0, 3)));
+    key(
+        &mut app,
+        KeyCode::Escape,
+        Key::Named(NamedKey::Escape),
+        None,
+    )?;
+    assert!(!app.shell.language_menu_is_open());
+    assert!(app.shell.language_menu_query().is_empty());
+    assert!(app.shell.preedit.is_none());
+    assert!(app.shell.editor_focused);
+    assert_eq!(app.session.model.editor()?.get_content(), original);
+    Ok(())
+}
+
+#[test]
+fn settings_changes_stay_open_and_reach_rendered_model_and_storage() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut app = offscreen_app(directory.path())?;
+    app.session.model.insert("note body")?;
+    app.session.save()?;
+    click_painted_action(&mut app, UiAction::ToggleSettingsMenu)?;
+    click_painted_action(&mut app, UiAction::SetTheme(ThemeMode::Light))?;
+    click_painted_action(&mut app, UiAction::SelectSettingsPage(SettingsPage::Editor))?;
+    click_painted_action(&mut app, UiAction::SetEditorFontSize(15))?;
+    click_painted_action(&mut app, UiAction::SetLineNumbers(false))?;
+    click_painted_action(
+        &mut app,
+        UiAction::ToggleSettingsChoice(SettingsChoice::Indent),
+    )?;
+    app.redraw()?;
+    key(
+        &mut app,
+        KeyCode::ArrowDown,
+        Key::Named(NamedKey::ArrowDown),
+        None,
+    )?;
+    key(&mut app, KeyCode::Enter, Key::Named(NamedKey::Enter), None)?;
+    assert!(app.shell.settings_is_open());
+    let options = AppView::from_config(&app.session.model, &app.session.config)?.options();
+    assert_eq!(options.font_size, 15);
+    assert!(!options.show_line_numbers);
+    assert_eq!(options.indent, wisp_ui::IndentStyle::Spaces(8));
+    assert_eq!(app.shell.theme, ThemeMode::Light);
+    app.session.save()?;
+    let reloaded = PersistentSession::load(Some(directory.path()))?;
+    assert_eq!(reloaded.config.font_size, 15);
+    assert!(!reloaded.config.show_line_numbers);
+    assert_eq!(reloaded.config.indent_spaces, 8);
+    assert_eq!(reloaded.config.theme, "light");
+    assert_eq!(reloaded.model.editor()?.get_content(), "note body");
+    Ok(())
+}
+
+#[test]
+fn font_picker_keeps_input_modal_and_persists_independent_typography() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut app = offscreen_app(directory.path())?;
+    let catalog = wisp_ui::load_font_catalog();
+    let editor_family = catalog
+        .iter()
+        .find(|font| font.monospace)
+        .or_else(|| catalog.first())
+        .context("system font catalog is empty")?
+        .name;
+    let ui_family = catalog
+        .iter()
+        .filter(|font| !font.monospace)
+        .max_by_key(|font| font.name.len())
+        .context("system catalog has no interface font")?
+        .name;
+    app.session.model.insert("Original 中文 🙂 note")?;
+    let original_selection = app.session.model.editor()?.selection;
+    app.redraw()?;
+    let original_top_bar = app.shell.layout(1100.0, 740.0).top_bar.h;
+
+    click_painted_action(&mut app, UiAction::ToggleSettingsMenu)?;
+    click_painted_action(&mut app, UiAction::SelectSettingsPage(SettingsPage::Editor))?;
+    click_painted_action(
+        &mut app,
+        UiAction::ToggleSettingsChoice(SettingsChoice::EditorFont),
+    )?;
+    app.handle_ime_commit(editor_family.to_owned())?;
+    assert_eq!(app.shell.settings_query(), editor_family);
+    click_painted_action(&mut app, UiAction::SetEditorFontFamily(editor_family))?;
+    assert!(app.shell.settings_is_open());
+    assert_eq!(app.session.config.editor_font_family, editor_family);
+
+    click_painted_action(
+        &mut app,
+        UiAction::SelectSettingsPage(SettingsPage::Appearance),
+    )?;
+    click_painted_action(&mut app, UiAction::SetUiFontSize(15))?;
+    click_painted_action(
+        &mut app,
+        UiAction::ToggleSettingsChoice(SettingsChoice::UiFont),
+    )?;
+    app.handle_ime_commit(ui_family.to_owned())?;
+    app.redraw()?;
+    key(&mut app, KeyCode::Enter, Key::Named(NamedKey::Enter), None)?;
+    app.redraw()?;
+    assert_eq!(app.session.config.ui_font_family, ui_family);
+    assert!(app.shell.settings_is_open());
+    assert!(app.shell.layout(1100.0, 740.0).top_bar.h > original_top_bar);
+
+    let view = AppView::from_config(&app.session.model, &app.session.config)?;
+    assert_eq!(view.typography().editor_font_family, editor_family);
+    assert_eq!(view.typography().ui_font_family, ui_family);
+    assert_eq!(view.typography().ui_font_size, 15);
+    assert_eq!(view.options().font_size, 14);
+    assert_eq!(
+        app.session.model.editor()?.get_content(),
+        "Original 中文 🙂 note"
+    );
+    assert_eq!(app.session.model.editor()?.selection, original_selection);
+    app.session.save()?;
+    let reloaded = PersistentSession::load(Some(directory.path()))?;
+    assert_eq!(reloaded.config.editor_font_family, editor_family);
+    assert_eq!(reloaded.config.ui_font_family, ui_family);
+    assert_eq!(reloaded.config.ui_font_size, 15);
+    Ok(())
+}
+
+#[test]
+fn modal_blocks_background_drag_and_restores_visible_focus() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut app = offscreen_app(directory.path())?;
+    app.apply_ui_action(UiAction::ShowSearch)?;
+    app.shell.search_insert("existing note search");
+    app.redraw()?;
+    app.sidebar_dragging = true;
+    app.apply_ui_action(UiAction::ToggleSettingsMenu)?;
+    assert!(!app.sidebar_dragging);
+    app.redraw()?;
+    let width = app.shell.sidebar_width;
+    let edge = app.shell.layout(1100.0, 740.0).sidebar_width;
+    app.pointer = Some((edge, 100.0));
+    app.handle_pointer_down()?;
+    app.update_sidebar_drag(400.0);
+    assert!(!app.sidebar_dragging);
+    assert_eq!(app.shell.sidebar_width, width);
+    assert!(app.shell.settings_is_open());
+    app.apply_ui_action(UiAction::ToggleSidebar)?;
+    app.apply_ui_action(UiAction::CloseSettings)?;
+    assert!(!app.shell.search_focused);
+    assert!(app.shell.editor_focused);
+    assert_eq!(app.shell.search_query, "existing note search");
+    Ok(())
+}
+
+#[test]
+fn hiding_search_returns_input_to_a_visible_editor() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let session = PersistentSession::load(Some(directory.path()))?;
+    let mut app = WispApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+    app.apply_ui_action(UiAction::ShowSearch)?;
+    app.shell.set_preedit("输入中".to_owned(), Some((0, 3)));
+    assert!(app.shell.search_focused);
+    assert!(!app.shell.editor_focused);
+    app.apply_ui_action(UiAction::ToggleSidebar)?;
+    assert!(!app.shell.sidebar_visible);
+    assert!(!app.shell.search_focused);
+    assert!(app.shell.editor_focused);
+    assert!(app.shell.preedit.is_none());
+
+    app.apply_ui_action(UiAction::ShowSearch)?;
+    assert!(app.shell.sidebar_visible);
+    assert!(app.shell.search_focused);
+    app.apply_ui_action(UiAction::ShowNotes)?;
+    assert!(app.shell.editor_focused);
+    assert!(!app.shell.search_focused);
+    Ok(())
+}
+
+#[test]
+fn mouse_drag_multi_click_gutter_and_shift_keys_select_text() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut app = offscreen_app(directory.path())?;
+    app.session
+        .model
+        .insert("alpha beta gamma\nsecond line\nthird line")?;
+    app.redraw()?;
+
+    let pos_rect = |app: &WispApp, line: usize, column: usize| -> (f32, f32) {
+        app.shell
+            .hit_regions()
+            .iter()
+            .find_map(|(rect, target)| match *target {
+                UiAction::EditorPosition {
+                    block_index: 0,
+                    line: l,
+                    column: c,
+                } if l == line && c == column => {
+                    Some((rect.x + rect.w * 0.5, rect.y + rect.h * 0.5))
+                }
+                _ => None,
+            })
+            .expect("expected painted EditorPosition hit")
+    };
+
+    // 1. Character drag selection from (0, 6) to (0, 10) selects "beta".
+    let p_start = pos_rect(&app, 0, 6);
+    let p_end = pos_rect(&app, 0, 10);
+    app.pointer = Some(p_start);
+    app.handle_pointer_down()?;
+    assert_eq!(app.session.model.selected_text()?, None);
+    app.pointer = Some(p_end);
+    assert!(app.update_editor_drag(p_end.0, p_end.1)?);
+    assert_eq!(app.session.model.selected_text()?.as_deref(), Some("beta"));
+    app.editor_drag = None;
+
+    // 2. Shift+click extends selection to (0, 16) -> "beta gamma".
+    let p_gamma_end = pos_rect(&app, 0, 16);
+    app.modifiers = ModifiersState::SHIFT;
+    app.pointer = Some(p_gamma_end);
+    app.last_click = None;
+    app.handle_pointer_down()?;
+    assert_eq!(
+        app.session.model.selected_text()?.as_deref(),
+        Some("beta gamma")
+    );
+    app.modifiers = ModifiersState::empty();
+    app.editor_drag = None;
+
+    // 3. Double-click selects word; triple-click selects entire line.
+    let p_beta = pos_rect(&app, 0, 7);
+    app.last_click = None;
+    app.pointer = Some(p_beta);
+    app.handle_pointer_down()?;
+    app.editor_drag = None;
+    app.handle_pointer_down()?;
+    assert_eq!(app.session.model.selected_text()?.as_deref(), Some("beta"));
+    app.editor_drag = None;
+    app.handle_pointer_down()?;
+    assert_eq!(
+        app.session.model.selected_text()?.as_deref(),
+        Some("alpha beta gamma\n")
+    );
+    app.editor_drag = None;
+
+    // 4. Clicking gutter selects line 1, and dragging down to line 2 extends to both lines.
+    let gutter1 = app
+        .shell
+        .hit_regions()
+        .iter()
+        .find_map(|(rect, target)| match *target {
+            UiAction::EditorGutter {
+                block_index: 0,
+                line: 1,
+            } => Some((rect.x + rect.w * 0.5, rect.y + rect.h * 0.5)),
+            _ => None,
+        })
+        .expect("expected painted gutter hit for line 1");
+    app.pointer = Some(gutter1);
+    app.handle_pointer_down()?;
+    assert_eq!(
+        app.session.model.selected_text()?.as_deref(),
+        Some("second line\n")
+    );
+    let p_line2 = pos_rect(&app, 2, 2);
+    app.update_editor_drag(p_line2.0, p_line2.1)?;
+    assert_eq!(
+        app.session.model.selected_text()?.as_deref(),
+        Some("second line\nthird line")
+    );
+    app.editor_drag = None;
+
+    // 5. Cursor icon reports Text over editor text.
+    assert_eq!(
+        app.shell.cursor_kind_at(p_beta.0, p_beta.1),
+        CursorKind::Text
+    );
+    Ok(())
+}
+
+#[test]
+fn context_menu_and_in_block_find_replace_work_end_to_end() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut app = offscreen_app(directory.path())?;
+    app.session.model.insert("Foo bar foo baz FOO")?;
+    app.redraw()?;
+
+    // 1. Editor context menu paints cut/copy/paste/select-all/format/new-block hits.
+    let vp = app.shell.editor_viewport_rect();
+    app.shell.open_editor_context_menu(vp.x + 40.0, vp.y + 40.0);
+    app.redraw()?;
+    assert!(app
+        .shell
+        .hit_regions()
+        .iter()
+        .any(|(_, target)| *target == UiAction::EditorSelectAll));
+    app.apply_ui_action(UiAction::EditorSelectAll)?;
+    assert_eq!(
+        app.session.model.selected_text()?.as_deref(),
+        Some("Foo bar foo baz FOO")
+    );
+
+    // 2. Open in-block find bar seeded with "foo", verify case-insensitive and case-sensitive counts.
+    app.session.model.move_cursor_to(0, 0)?;
+    app.open_find_bar(true)?;
+    app.shell.find_insert("foo");
+    app.run_find_step(true, true)?;
+    assert_eq!(app.session.model.selected_text()?.as_deref(), Some("Foo"));
+    app.redraw()?;
+    assert!(app
+        .shell
+        .hit_regions()
+        .iter()
+        .any(|(_, target)| *target == UiAction::FindReplaceAll));
+
+    // Toggle case-sensitive: only lowercase "foo" matches.
+    app.apply_ui_action(UiAction::FindToggleCase)?;
+    assert_eq!(app.session.model.selected_text()?.as_deref(), Some("foo"));
+
+    // Toggle back to case-insensitive and replace all 3 occurrences in one undoable batch.
+    app.apply_ui_action(UiAction::FindToggleCase)?;
+    app.shell.find_set_focus(true);
+    app.shell.find_insert("qux");
+    app.apply_ui_action(UiAction::FindReplaceAll)?;
+    assert_eq!(
+        app.session.model.editor()?.get_content(),
+        "qux bar qux baz qux"
+    );
+    assert!(app.session.model.undo()?);
+    assert_eq!(
+        app.session.model.editor()?.get_content(),
+        "Foo bar foo baz FOO"
+    );
+
+    // Closing find bar restores focus to the editor.
+    app.apply_ui_action(UiAction::FindClose)?;
+    assert!(!app.shell.find_is_open());
+    assert!(app.shell.editor_focused);
+    Ok(())
+}
+
+#[test]
+fn custom_global_hotkey_recording_window_geometry_and_visibility_toggle_work() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut app = offscreen_app(directory.path())?;
+
+    // 1. Open settings -> Shortcuts page and verify the global hotkey controls render.
+    app.apply_ui_action(UiAction::ToggleSettingsMenu)?;
+    app.apply_ui_action(UiAction::SelectSettingsPage(
+        wisp_ui::SettingsPage::Shortcuts,
+    ))?;
+    app.redraw()?;
+    assert!(app
+        .shell
+        .hit_regions()
+        .iter()
+        .any(|(_, target)| *target == UiAction::StartRecordGlobalHotkey));
+    assert!(app
+        .shell
+        .hit_regions()
+        .iter()
+        .any(|(_, target)| *target == UiAction::ResetGlobalHotkey));
+
+    // 2. Record a custom global hotkey (Cmd+Alt+J) and persist it.
+    app.apply_ui_action(UiAction::StartRecordGlobalHotkey)?;
+    assert!(app.shell.is_recording_hotkey());
+    app.modifiers = ModifiersState::SUPER | ModifiersState::ALT;
+    app.handle_key_input(
+        &Key::Character("j".into()),
+        PhysicalKey::Code(KeyCode::KeyJ),
+        None,
+    )?;
+    assert!(!app.shell.is_recording_hotkey());
+    assert_eq!(app.session.config.hotkey_toggle, "Cmd+Alt+J");
+    assert!(app.hotkey_status.is_none());
+
+    // 3. Persist window size & position and verify round-trip reload.
+    app.session.set_window_size(1120, 760);
+    app.session.set_window_position(140, 96);
+    assert!(app.session.save()?);
+
+    let reloaded = PersistentSession::load(Some(directory.path()))?;
+    assert_eq!(reloaded.config.hotkey_toggle, "Cmd+Alt+J");
+    assert_eq!(reloaded.config.window_width, 1120);
+    assert_eq!(reloaded.config.window_height, 760);
+    assert_eq!(reloaded.config.window_x, Some(140));
+    assert_eq!(reloaded.config.window_y, Some(96));
+
+    // 4. Clearing via Backspace disables the hotkey; Reset restores platform default.
+    app.apply_ui_action(UiAction::StartRecordGlobalHotkey)?;
+    app.modifiers = ModifiersState::empty();
+    app.handle_key_input(
+        &Key::Named(NamedKey::Backspace),
+        PhysicalKey::Code(KeyCode::Backspace),
+        None,
+    )?;
+    assert!(!app.shell.is_recording_hotkey());
+    assert_eq!(app.session.config.hotkey_toggle, "");
+    assert_eq!(app.hotkey_display, "未设置");
+
+    app.apply_ui_action(UiAction::ResetGlobalHotkey)?;
+    assert_eq!(
+        app.session.config.hotkey_toggle,
+        hotkey::default_hotkey_spec()
+    );
+
+    // 5. Close settings and verify toggle_window hides and restores visibility.
+    app.apply_ui_action(UiAction::CloseSettings)?;
+    assert!(app.window_visible);
+    app.window_focused = true;
+    app.toggle_window();
+    assert!(!app.window_visible);
+    assert!(!app.window_focused);
+    app.toggle_window();
+    assert!(app.window_visible);
+    assert!(app.window_focused);
+    Ok(())
+}
+
+#[test]
+fn command_palette_transforms_selection_and_supports_undo() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let session = PersistentSession::load(Some(directory.path()))?;
+    let mut app = WispApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+
+    // 1. Transform an entire JSON block via Command Palette (minify) and undo cleanly.
+    app.session.model.insert("{\n  \"b\": 2,\n  \"a\": 1\n}")?;
+    app.run_command(Command::Palette)?;
+    assert!(app.shell.palette_is_open());
+    assert_eq!(app.palette_scope_label, "作用于当前块");
+
+    app.handle_key_input(
+        &Key::Character("minify".into()),
+        PhysicalKey::Code(KeyCode::KeyM),
+        Some("minify"),
+    )?;
+    assert_eq!(
+        app.palette_entries.first().map(|e| e.id),
+        Some(PaletteCommandId::JsonMinify)
+    );
+    app.handle_key_input(
+        &Key::Named(NamedKey::Enter),
+        PhysicalKey::Code(KeyCode::Enter),
+        None,
+    )?;
+    assert!(!app.shell.palette_is_open());
+    assert_eq!(
+        app.session.model.editor()?.get_content(),
+        r#"{"a":1,"b":2}"#
+    );
+
+    app.session.model.undo()?;
+    assert_eq!(
+        app.session.model.editor()?.get_content(),
+        "{\n  \"b\": 2,\n  \"a\": 1\n}"
+    );
+
+    // 2. Selection-only Base64 encode keeps surrounding text untouched and preserves selection.
+    app.session.model.select_all()?;
+    app.session.model.insert("token=hello world!")?;
+    app.session.model.move_cursor_to(0, 6)?;
+    app.session.model.extend_selection_to(0, 17)?;
+    app.run_command(Command::Palette)?;
+    assert_eq!(app.palette_scope_label, "作用于选区");
+    app.handle_key_input(
+        &Key::Character("b64 enc".into()),
+        PhysicalKey::Code(KeyCode::KeyB),
+        Some("b64 enc"),
+    )?;
+    app.handle_key_input(
+        &Key::Named(NamedKey::Enter),
+        PhysicalKey::Code(KeyCode::Enter),
+        None,
+    )?;
+    assert_eq!(
+        app.session.model.editor()?.get_content(),
+        "token=aGVsbG8gd29ybGQ=!"
+    );
+    assert_eq!(
+        app.session.model.selected_text()?.as_deref(),
+        Some("aGVsbG8gd29ybGQ=")
+    );
+
+    // 3. Invalid JSON transform never mutates the block and surfaces an action error.
+    app.session.model.select_all()?;
+    app.session.model.insert("{broken json")?;
+    app.run_command(Command::Palette)?;
+    app.handle_key_input(
+        &Key::Character("json format".into()),
+        PhysicalKey::Code(KeyCode::KeyJ),
+        Some("json format"),
+    )?;
+    app.handle_key_input(
+        &Key::Named(NamedKey::Enter),
+        PhysicalKey::Code(KeyCode::Enter),
+        None,
+    )?;
+    assert_eq!(app.session.model.editor()?.get_content(), "{broken json");
+    assert!(app.action_error.is_some());
+
+    // 4. Timestamp live preview floats to the top when a timestamp is selected.
+    app.session.model.select_all()?;
+    app.session.model.insert("1733282849")?;
+    app.run_command(Command::Palette)?;
+    assert_eq!(
+        app.palette_entries.first().map(|e| e.id),
+        Some(PaletteCommandId::TimestampToDate)
+    );
+    assert!(app.palette_entries[0].hint.starts_with("→ "));
+    app.handle_key_input(
+        &Key::Named(NamedKey::Escape),
+        PhysicalKey::Code(KeyCode::Escape),
+        None,
+    )?;
+    assert!(!app.shell.palette_is_open());
+    Ok(())
+}
+
+#[test]
+fn math_block_mode_evaluates_live_annotations_and_supports_palette_creation() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let session = PersistentSession::load(Some(directory.path()))?;
+    let mut app = WispApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+
+    // Create a Math block via Command Palette
+    app.run_command(Command::Palette)?;
+    app.handle_key_input(
+        &Key::Character("新建计算".into()),
+        PhysicalKey::Code(KeyCode::KeyM),
+        Some("新建计算"),
+    )?;
+    assert_eq!(
+        app.palette_entries.first().map(|e| e.id),
+        Some(PaletteCommandId::NewMathBlock)
+    );
+    app.handle_key_input(
+        &Key::Named(NamedKey::Enter),
+        PhysicalKey::Code(KeyCode::Enter),
+        None,
+    )?;
+
+    app.session
+        .model
+        .insert("qps = 1200\ndaily = qps * 86400\n2.5 GB in MB")?;
+    app.sync_math_annotations();
+
+    let view = AppView::from_config(&app.session.model, &app.session.config)?
+        .with_math_annotations(&app.math_cache);
+    let active_block = app
+        .session
+        .model
+        .workspace()
+        .current_document()
+        .expect("doc")
+        .current_block_index;
+    assert_eq!(
+        wisp_ui::UiModel::block_line_annotation(&view, active_block, 0),
+        Some("= 1,200")
+    );
+    assert_eq!(
+        wisp_ui::UiModel::block_line_annotation(&view, active_block, 1),
+        Some("= 103,680,000")
+    );
+    assert_eq!(
+        wisp_ui::UiModel::block_line_annotation(&view, active_block, 2),
+        Some("= 2,560 MB")
+    );
+    Ok(())
+}
+
+#[test]
+fn block_quick_actions_copy_collapse_and_reorder_blocks() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let session = PersistentSession::load(Some(directory.path()))?;
+    let mut app = WispApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+
+    app.session.model.insert("first block\nline 2")?;
+    app.apply_ui_action(UiAction::NewBlock)?;
+    app.session.model.insert("second block")?;
+
+    let first_id = app
+        .session
+        .model
+        .workspace()
+        .current_document()
+        .expect("doc")
+        .blocks[0]
+        .id
+        .clone();
+    let second_id = app
+        .session
+        .model
+        .workspace()
+        .current_document()
+        .expect("doc")
+        .blocks[1]
+        .id
+        .clone();
+
+    // 1. Collapse block 0; collapsed state tracks stable block ID across reorder.
+    app.apply_ui_action(UiAction::ToggleCollapseBlock(0))?;
+    assert!(app.shell.is_block_collapsed(&first_id));
+
+    // 2. Move active block 1 up to index 0 via shortcut command.
+    app.run_command(Command::MoveBlockUp)?;
+    let doc = app
+        .session
+        .model
+        .workspace()
+        .current_document()
+        .expect("doc");
+    assert_eq!(doc.blocks[0].id, second_id);
+    assert_eq!(doc.blocks[1].id, first_id);
+    assert_eq!(doc.current_block_index, 0);
+    assert!(app.shell.is_block_collapsed(&first_id));
+
+    // 3. Selecting the collapsed block auto-expands it.
+    app.apply_ui_action(UiAction::SelectBlock(1))?;
+    assert!(!app.shell.is_block_collapsed(&first_id));
+
+    // 4. Copy full block sets user-visible status confirmation.
+    app.apply_ui_action(UiAction::CopyBlock(1))?;
+    assert_eq!(app.format_status.as_deref(), Some("已复制整块（2 行）"));
+    Ok(())
+}
+
+#[test]
+fn tools_workspace_diff_compares_blocks_and_saves_to_note() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let session = PersistentSession::load(Some(directory.path()))?;
+    let mut app = WispApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+
+    // Send block 0 to Diff left, block 1 to Diff right via Command Palette
+    app.session.model.insert("line a\nport = 3000\nline c")?;
+    app.run_command(Command::Palette)?;
+    app.handle_key_input(
+        &Key::Character("对比 左侧".into()),
+        PhysicalKey::Code(KeyCode::KeyD),
+        Some("对比 左侧"),
+    )?;
+    assert_eq!(
+        app.palette_entries.first().map(|e| e.id),
+        Some(PaletteCommandId::ToolDiffSendLeft)
+    );
+    app.handle_key_input(
+        &Key::Named(NamedKey::Enter),
+        PhysicalKey::Code(KeyCode::Enter),
+        None,
+    )?;
+    assert_eq!(app.shell.sidebar_view, SidebarView::Tools);
+    assert_eq!(
+        app.tools.diff.left_editor.get_content(),
+        "line a\nport = 3000\nline c"
+    );
+
+    // Switch back to Notes, create a second block, send it to Diff right
+    app.apply_ui_action(UiAction::ShowNotes)?;
+    app.apply_ui_action(UiAction::NewBlock)?;
+    app.session
+        .model
+        .insert("line a\nport = 8080\nline c\nextra")?;
+    app.run_command(Command::Palette)?;
+    app.handle_key_input(
+        &Key::Character("对比 右侧".into()),
+        PhysicalKey::Code(KeyCode::KeyD),
+        Some("对比 右侧"),
+    )?;
+    app.handle_key_input(
+        &Key::Named(NamedKey::Enter),
+        PhysicalKey::Code(KeyCode::Enter),
+        None,
+    )?;
+    assert_eq!(app.tools.diff.result.modified_count, 1);
+    assert_eq!(app.tools.diff.result.added_count, 1);
+    assert_eq!(app.tools.diff.result.removed_count, 0);
+
+    // Toggle context-folding keeps 3 context lines around changes (all 4 rows here are within 3 lines)
+    app.apply_ui_action(UiAction::DiffToggleOnlyChanges)?;
+    assert_eq!(app.tools.diff.result.hunk_rows.len(), 2);
+
+    // Navigate across hunks forward & backward
+    app.apply_ui_action(UiAction::DiffNextHunk)?;
+    assert_eq!(app.tools.diff.active_hunk, Some(0));
+    app.apply_ui_action(UiAction::DiffNextHunk)?;
+    assert_eq!(app.tools.diff.active_hunk, Some(1));
+    app.apply_ui_action(UiAction::DiffPrevHunk)?;
+    assert_eq!(app.tools.diff.active_hunk, Some(0));
+
+    // Toggle Split <-> Unified view mode
+    assert_eq!(app.shell.diff_view_mode, wisp_ui::DiffViewMode::Split);
+    app.apply_ui_action(UiAction::DiffToggleViewMode)?;
+    assert_eq!(app.shell.diff_view_mode, wisp_ui::DiffViewMode::Unified);
+    app.apply_ui_action(UiAction::DiffToggleViewMode)?;
+    assert_eq!(app.shell.diff_view_mode, wisp_ui::DiffViewMode::Split);
+    Ok(())
+}
+
+#[test]
+fn session_state_restores_tabs_cursor_and_collapsed_blocks_across_restart() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let (reordered_tabs, collapsed_id) = {
+        let session = PersistentSession::load(Some(directory.path()))?;
+        let mut app = WispApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+
+        app.session
+            .model
+            .insert("note one line 0\nnote one line 1")?;
+        app.apply_ui_action(UiAction::NewBlock)?;
+        app.session.model.insert("block 1 line 0\nblock 1 line 1")?;
+        app.apply_ui_action(UiAction::ToggleCollapseBlock(0))?;
+
+        // Create two more notes, close one, and reorder the remaining tabs
+        app.apply_ui_action(UiAction::NewDocument)?;
+        app.session.model.insert("second note\nhello wisp")?;
+        app.apply_ui_action(UiAction::NewDocument)?;
+        app.session.model.insert("third note")?;
+        app.apply_ui_action(UiAction::CloseDocument(2))?;
+        app.apply_ui_action(UiAction::ReorderDocument { from: 1, to: 0 })?;
+
+        // Place active cursor at (1, 6) inside the active note ("second note\nhello wisp")
+        app.session.model.select_document(1)?;
+        app.session.model.move_cursor_to(1, 6)?;
+
+        let collapsed_id = app.session.model.workspace().documents[0].blocks[0]
+            .id
+            .clone();
+        let tabs = app.session.model.open_document_ids().to_vec();
+        app.session
+            .sync_session_state(app.shell.collapsed_block_ids());
+        app.session.save()?;
+        (tabs, collapsed_id)
+    };
+
+    // Reload in a brand-new session and verify full restoration
+    let reloaded = PersistentSession::load(Some(directory.path()))?;
+    let app2 = WispApp::new(reloaded, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+    assert_eq!(
+        app2.session.model.open_document_ids(),
+        reordered_tabs.as_slice()
+    );
+    assert_eq!(app2.session.model.active_cursor_position(), (1, 6));
+    assert!(app2.shell.is_block_collapsed(&collapsed_id));
+    Ok(())
+}
+
+#[test]
+fn unpinned_window_hides_on_blur_and_pinned_window_stays_visible() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let session = PersistentSession::load(Some(directory.path()))?;
+    let mut app = WispApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+
+    // Default is unpinned: losing focus hides the popup automatically.
+    assert!(!app.session.config.always_on_top);
+    assert!(app.window_visible);
+    app.handle_window_focus_change(false);
+    assert!(!app.window_visible);
+    assert!(!app.window_focused);
+
+    // Showing the window sets a short grace period so immediate spurious blur does not hide it.
+    app.show_window();
+    assert!(app.window_visible);
+    app.handle_window_focus_change(false);
+    assert!(app.window_visible);
+
+    // Once pinned, losing focus keeps the window visible even after the grace period.
+    app.apply_ui_action(UiAction::SetAlwaysOnTop(true))?;
+    app.last_shown_at = None;
+    app.handle_window_focus_change(false);
+    assert!(app.window_visible);
+    assert!(!app.window_focused);
+    Ok(())
+}
+
+#[test]
+fn diff_tool_supports_inline_cursor_positioning_editing_undo_and_live_recompute() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let session = PersistentSession::load(Some(directory.path()))?;
+    let mut app = WispApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+
+    app.apply_ui_action(UiAction::SelectTool(ToolKind::Diff))?;
+    app.tools
+        .diff
+        .set_pane_text(DiffPane::Left, "alpha\nport = 3000\nomega".to_owned());
+    app.tools
+        .diff
+        .set_pane_text(DiffPane::Right, "alpha\nport = 8080\nomega".to_owned());
+    app.tools.diff.recompute();
+    assert_eq!(app.tools.diff.result.modified_count, 1);
+
+    // Place caret at line 1, col 11 ("port = 8080|") in right pane and replace "8080" with "3000"
+    app.apply_ui_action(UiAction::DiffPosition {
+        pane: DiffPane::Right,
+        line: 1,
+        column: 11,
+    })?;
+    assert_eq!(app.shell.diff_focused_pane, DiffPane::Right);
+    assert_eq!(
+        app.tools.diff.pane_selection(DiffPane::Right).caret,
+        TextPosition {
+            line: 1,
+            column: 11
+        }
+    );
+
+    for _ in 0..4 {
+        app.handle_key_input(
+            &Key::Named(NamedKey::Backspace),
+            PhysicalKey::Code(KeyCode::Backspace),
+            None,
+        )?;
+    }
+    app.handle_key_input(
+        &Key::Character("3000".into()),
+        PhysicalKey::Code(KeyCode::Digit3),
+        Some("3000"),
+    )?;
+    assert_eq!(
+        app.tools.diff.right_editor.get_content(),
+        "alpha\nport = 3000\nomega"
+    );
+    // Diff recomputes live: both sides are now identical
+    assert_eq!(app.tools.diff.result.modified_count, 0);
+    assert_eq!(app.tools.diff.result.added_count, 0);
+    assert_eq!(app.tools.diff.result.removed_count, 0);
+
+    // Undo reverts the typed "3000" and restores the diff immediately
+    app.handle_tools_key(&Key::Character("z".into()), Some(Command::Undo), None)?;
+    assert_eq!(
+        app.tools.diff.right_editor.get_content(),
+        "alpha\nport = \nomega"
+    );
+    assert_eq!(app.tools.diff.result.modified_count, 1);
+
+    // Arrow navigation updates caret position cleanly
+    app.handle_key_input(
+        &Key::Named(NamedKey::ArrowUp),
+        PhysicalKey::Code(KeyCode::ArrowUp),
+        None,
+    )?;
+    assert_eq!(app.tools.diff.pane_selection(DiffPane::Right).caret.line, 0);
+    Ok(())
+}

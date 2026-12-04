@@ -1,16 +1,13 @@
 //! Wisp desktop integration: persistence, native lifecycle, and offscreen QA.
 
-mod autostart;
+mod app;
 pub mod cli;
 mod format_worker;
-mod hotkey;
 pub mod model;
+mod platform;
 pub mod preview;
-mod runtime;
 pub mod save;
 mod shortcuts;
-mod single_instance;
-mod tray;
 pub mod ui_bridge;
 
 use anyhow::Result;
@@ -34,7 +31,7 @@ pub fn run_with_args(args: impl IntoIterator<Item = OsString>) -> Result<()> {
         .with_max_level(tracing::Level::INFO)
         .try_init();
     tracing::info!("Starting Wisp with the native WinC shell");
-    runtime::run_desktop(options.data_dir)
+    app::run_desktop(options.data_dir)
 }
 
 /// Run using the current process arguments.

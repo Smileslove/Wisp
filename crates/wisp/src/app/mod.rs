@@ -1,0 +1,819 @@
+//! Native Winit lifecycle and top-level controller for the WinC-rendered shell.
+//!
+//! Dependencies: `wisp-ui` provides layout, drawing, hit testing, and the native window;
+//! this module coordinates the event loop, window ops, input, actions, editor ops, and tools.
+
+mod actions;
+mod editor_ops;
+mod input;
+pub(crate) mod tools;
+mod window_ops;
+
+#[cfg(test)]
+mod tests;
+
+use self::tools::ToolsController;
+use crate::format_worker::FormatWorker;
+use crate::model::PersistentSession;
+use crate::platform::autostart;
+use crate::platform::hotkey::{self, GlobalHotkeyController, HotkeyDispatchState};
+use crate::platform::single_instance::{InstanceAcquire, PendingSingleInstance};
+use crate::platform::tray::{TrayAction, TrayController};
+use crate::save::SaveWorker;
+use crate::ui_bridge::AppView;
+use anyhow::{bail, Context, Result};
+use arboard::Clipboard;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use winit::application::ApplicationHandler;
+use winit::dpi::{LogicalPosition, LogicalSize};
+use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::keyboard::ModifiersState;
+use winit::window::WindowId;
+use wisp_core::Storage;
+use wisp_tools::math::MathBlockCache;
+use wisp_tools::transforms::PaletteEntry;
+use wisp_ui::{CursorKind, DiffPane, ShellState, SidebarView, ThemeMode, UiRenderer, Window};
+
+const CARET_BLINK: Duration = Duration::from_millis(530);
+const BLUR_HIDE_GRACE: Duration = Duration::from_millis(250);
+const MULTI_CLICK_INTERVAL: Duration = Duration::from_millis(400);
+const MULTI_CLICK_SLOP: f32 = 5.0;
+const DRAG_SCROLL_FRAME: Duration = Duration::from_millis(16);
+const LANGUAGE_DETECT_DELAY: Duration = Duration::from_millis(180);
+const LANGUAGE_DETECT_BATCH: usize = 8;
+const SCROLL_LINES: f32 = 48.0;
+const SIDEBAR_MAX: f32 = 420.0;
+const SIDEBAR_GRAB: f32 = 6.0;
+
+/// Run the desktop application using an optional isolated data directory.
+pub fn run_desktop(data_dir: Option<PathBuf>) -> Result<()> {
+    let instance_dir = match &data_dir {
+        Some(path) => path.clone(),
+        None => Storage::default_path().context("failed to resolve Wisp data directory")?,
+    };
+    let pending_instance = match PendingSingleInstance::acquire(&instance_dir)? {
+        InstanceAcquire::Primary(pending) => pending,
+        InstanceAcquire::AlreadyRunning { notified } => {
+            tracing::info!(
+                notified,
+                data_dir = %instance_dir.display(),
+                "Wisp is already running; activated existing instance and exiting"
+            );
+            return Ok(());
+        }
+    };
+
+    let mut session = PersistentSession::load(data_dir.as_deref())?;
+    session.config.launch_at_login = autostart::is_enabled();
+    let event_loop = EventLoop::<AppEvent>::with_user_event()
+        .build()
+        .context("failed to create the native event loop")?;
+    let proxy = event_loop.create_proxy();
+    let activate_proxy = proxy.clone();
+    let _single_instance_guard = pending_instance.start_listener(move || {
+        let _ = activate_proxy.send_event(AppEvent::ActivateInstance);
+    })?;
+    let save_proxy = proxy.clone();
+    let worker = SaveWorker::new(move || {
+        let _ = save_proxy.send_event(AppEvent::SaveComplete);
+    })?;
+    let format_proxy = proxy.clone();
+    let format_worker = FormatWorker::new(move || {
+        let _ = format_proxy.send_event(AppEvent::FormatComplete);
+    })?;
+    let hotkey_dispatch = HotkeyDispatchState::new();
+    let hotkey_proxy = proxy.clone();
+    hotkey::install_event_handler(Arc::clone(&hotkey_dispatch), move || {
+        let _ = hotkey_proxy.send_event(AppEvent::GlobalHotkeyToggle);
+    });
+    let mut app = WispApp::new(session, worker, format_worker);
+    app.hotkey_dispatch = Some(hotkey_dispatch);
+    app.event_proxy = Some(proxy);
+    let event_result = event_loop.run_app(&mut app);
+
+    // Formatting never applies after the event loop has stopped. Cancel and join its
+    // worker before taking the final persistence snapshot.
+    let format_error = app.format_worker.finish().err();
+
+    // Always drain the old writer before a final synchronous snapshot can be written.
+    // Even a worker panic or loop error must not skip a best-effort save of newer edits.
+    let worker_error = match app.worker.finish() {
+        Ok(completions) => {
+            for completion in completions {
+                if let Err(error) = app.session.complete_save(&completion) {
+                    tracing::error!(%error, "Background save failed during shutdown; retrying latest state");
+                }
+            }
+            None
+        }
+        Err(error) => Some(error),
+    };
+    app.session
+        .sync_session_state(app.shell.collapsed_block_ids());
+    if app.session.needs_save() {
+        app.session
+            .save()
+            .context("failed to save Wisp state after the event loop stopped")?;
+    }
+    if let Some(error) = app.fatal_error.take() {
+        bail!("failed to run Wisp: {error}");
+    }
+    if let Some(error) = worker_error {
+        return Err(error).context("background writer stopped unexpectedly");
+    }
+    if let Some(error) = format_error {
+        return Err(error).context("background formatter stopped unexpectedly");
+    }
+    event_result.context("native event loop failed")
+}
+
+enum AppEvent {
+    SaveComplete,
+    FormatComplete,
+    FontsLoaded,
+    GlobalHotkeyToggle,
+    ActivateInstance,
+    Tray(TrayAction),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EditorDrag {
+    Chars {
+        block_index: usize,
+        anchor_offset: usize,
+    },
+    Words {
+        block_index: usize,
+        origin: (usize, usize),
+    },
+    Lines {
+        block_index: usize,
+        anchor_line: usize,
+    },
+}
+
+struct WispApp {
+    session: PersistentSession,
+    worker: SaveWorker,
+    format_worker: FormatWorker,
+    next_format_request: u64,
+    active_format_request: Option<u64>,
+    format_status: Option<String>,
+    closing: bool,
+    quit_requested: bool,
+    window_visible: bool,
+    save_requested: bool,
+    shell: ShellState,
+    window: Option<Window>,
+    renderer: Option<UiRenderer>,
+    event_proxy: Option<EventLoopProxy<AppEvent>>,
+    hotkey_dispatch: Option<Arc<HotkeyDispatchState>>,
+    hotkey: Option<GlobalHotkeyController>,
+    hotkey_display: String,
+    hotkey_status: Option<String>,
+    palette_entries: Vec<PaletteEntry>,
+    palette_scope_label: String,
+    math_cache: MathBlockCache,
+    tools: ToolsController,
+    tray: Option<TrayController>,
+    font_catalog_started: bool,
+    modifiers: ModifiersState,
+    clipboard: Option<Clipboard>,
+    clipboard_whole_line: Option<String>,
+    pointer: Option<(f32, f32)>,
+    sidebar_dragging: bool,
+    editor_drag: Option<EditorDrag>,
+    drag_scrolled_at: Option<Instant>,
+    last_click: Option<(Instant, (f32, f32), u8)>,
+    last_cursor_kind: CursorKind,
+    window_focused: bool,
+    last_shown_at: Option<Instant>,
+    occluded: bool,
+    last_save_attempt: Instant,
+    language_detection_due: Option<Instant>,
+    next_caret_blink: Instant,
+    save_error: Option<String>,
+    action_error: Option<String>,
+    fatal_error: Option<String>,
+}
+
+impl WispApp {
+    fn new(session: PersistentSession, worker: SaveWorker, format_worker: FormatWorker) -> Self {
+        let theme = theme_from_config(&session.config.theme);
+        let mut shell = ShellState::new(theme);
+        shell.sidebar_visible = session.config.sidebar_visible;
+        shell.restore_collapsed_blocks(&session.config.collapsed_block_ids);
+        let now = Instant::now();
+        let language_detection_due = session
+            .model
+            .has_pending_language_detection()
+            .then_some(now);
+        let hotkey_display = hotkey::format_hotkey_display(&session.config.hotkey_toggle);
+        Self {
+            session,
+            worker,
+            format_worker,
+            next_format_request: 0,
+            active_format_request: None,
+            format_status: None,
+            closing: false,
+            quit_requested: false,
+            window_visible: true,
+            save_requested: false,
+            shell,
+            window: None,
+            renderer: None,
+            event_proxy: None,
+            hotkey_dispatch: None,
+            hotkey: None,
+            hotkey_display,
+            hotkey_status: None,
+            palette_entries: Vec::new(),
+            palette_scope_label: String::new(),
+            math_cache: HashMap::new(),
+            tools: ToolsController::new(),
+            tray: None,
+            font_catalog_started: false,
+            modifiers: ModifiersState::empty(),
+            clipboard: None,
+            clipboard_whole_line: None,
+            pointer: None,
+            sidebar_dragging: false,
+            editor_drag: None,
+            drag_scrolled_at: None,
+            last_click: None,
+            last_cursor_kind: CursorKind::Default,
+            window_focused: true,
+            last_shown_at: None,
+            occluded: false,
+            last_save_attempt: now,
+            language_detection_due,
+            next_caret_blink: now + CARET_BLINK,
+            save_error: None,
+            action_error: None,
+            fatal_error: None,
+        }
+    }
+
+    fn fail(&mut self, event_loop: &ActiveEventLoop, error: impl std::fmt::Display) {
+        let error = error.to_string();
+        tracing::error!(%error, "Fatal Wisp runtime error");
+        self.fatal_error = Some(error);
+        event_loop.exit();
+    }
+
+    fn redraw(&mut self) -> Result<()> {
+        self.sync_math_annotations();
+        let diff_left_sel = self.tools.diff.pane_selection(DiffPane::Left);
+        let diff_right_sel = self.tools.diff.pane_selection(DiffPane::Right);
+        let renderer = self
+            .renderer
+            .as_mut()
+            .context("redraw requested before renderer initialization")?;
+        self.session
+            .model
+            .refresh_search(&self.shell.search_query)?;
+        let status = if let Some(error) = &self.save_error {
+            format!("Save error — {error}")
+        } else if let Some(error) = &self.action_error {
+            format!("Action error — {error}")
+        } else if let Some(status) = &self.format_status {
+            status.clone()
+        } else if self.format_worker.is_busy() {
+            "正在格式化…".to_owned()
+        } else {
+            String::new()
+        };
+        let view = AppView::from_config(&self.session.model, &self.session.config)?
+            .with_global_hotkey(&self.hotkey_display, self.hotkey_status.as_deref())
+            .with_palette(&self.palette_entries, &self.palette_scope_label)
+            .with_math_annotations(&self.math_cache)
+            .with_diff(
+                &self.tools.diff.result,
+                self.tools.diff.options,
+                self.tools.diff.active_hunk,
+                diff_left_sel,
+                diff_right_sel,
+            );
+        let drawn = self.shell.draw(renderer, &view, &status);
+        if !drawn {
+            self.request_redraw();
+        }
+        if self.shell.editor_focused
+            || self.shell.search_focused
+            || self.shell.language_menu_is_open()
+            || self.shell.settings_search_focused()
+            || self.shell.palette_is_open()
+            || (self.shell.sidebar_view == SidebarView::Tools && !self.shell.settings_is_open())
+        {
+            if let (Some(window), Some(caret)) = (&self.window, self.shell.caret_rect()) {
+                window.inner().set_ime_cursor_area(
+                    LogicalPosition::new(f64::from(caret.x), f64::from(caret.y)),
+                    LogicalSize::new(f64::from(caret.w), f64::from(caret.h)),
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+impl ApplicationHandler<AppEvent> for WispApp {
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: AppEvent) {
+        match event {
+            AppEvent::FontsLoaded => self.request_redraw(),
+            AppEvent::FormatComplete => {
+                if let Err(error) = self.finish_format() {
+                    tracing::error!(%error, "Background formatting failed");
+                    self.active_format_request = None;
+                    self.format_status = None;
+                    self.action_error = Some(concise_error(&error));
+                    self.request_redraw();
+                }
+            }
+            AppEvent::SaveComplete => {
+                if let Err(error) = self.finish_save(event_loop) {
+                    tracing::error!(%error, "Background save failed; notes remain dirty");
+                    self.closing = false;
+                    self.save_error = Some(concise_error(&error));
+                    self.request_redraw();
+                }
+            }
+            AppEvent::GlobalHotkeyToggle => {
+                if !self.shell.is_recording_hotkey() {
+                    self.toggle_window();
+                }
+            }
+            AppEvent::ActivateInstance => {
+                self.show_window();
+            }
+            AppEvent::Tray(action) => self.handle_tray_action(event_loop, action),
+        }
+    }
+
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_some() {
+            return;
+        }
+        wisp_ui::configure_accessory_app();
+        let saved_position = if self.session.config.remember_window_position {
+            self.session
+                .config
+                .window_x
+                .zip(self.session.config.window_y)
+        } else {
+            None
+        };
+        let window = match Window::new_at(
+            event_loop,
+            self.session.config.window_width,
+            self.session.config.window_height,
+            saved_position,
+        ) {
+            Ok(window) => window,
+            Err(error) => {
+                self.fail(
+                    event_loop,
+                    format!("failed to create native window: {error}"),
+                );
+                return;
+            }
+        };
+        window.inner().set_ime_allowed(true);
+        window.set_always_on_top(self.session.config.always_on_top);
+        let mut renderer = match UiRenderer::new(&window, self.shell.theme) {
+            Ok(renderer) => renderer,
+            Err(error) => {
+                self.fail(
+                    event_loop,
+                    format!("failed to initialize the WinC renderer: {error}"),
+                );
+                return;
+            }
+        };
+        // Renderer creation and all subsequent use remain on this event-loop thread.
+        renderer.resize();
+        self.renderer = Some(renderer);
+        self.window = Some(window);
+        self.window_visible = true;
+
+        if let Some(dispatch) = self.hotkey_dispatch.clone() {
+            match GlobalHotkeyController::new(dispatch) {
+                Ok(mut controller) => {
+                    let configured = self.session.config.hotkey_toggle.clone();
+                    match controller.apply(&configured) {
+                        Ok(canonical) => {
+                            self.session.set_hotkey_toggle(&canonical);
+                            self.hotkey_display = hotkey::format_hotkey_display(&canonical);
+                            self.hotkey_status =
+                                hotkey::platform_hotkey_hint(&canonical).map(str::to_owned);
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "Could not register configured global hotkey");
+                            self.hotkey_status = Some(concise_error(&error));
+                        }
+                    }
+                    self.hotkey = Some(controller);
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "Global hotkey manager unavailable");
+                    self.hotkey_status = Some(concise_error(&error));
+                }
+            }
+        }
+
+        if let Some(proxy) = self.event_proxy.clone() {
+            match TrayController::new(
+                &self.hotkey_display,
+                self.session.config.always_on_top,
+                move |action| {
+                    let _ = proxy.send_event(AppEvent::Tray(action));
+                },
+            ) {
+                Ok(tray) => {
+                    self.tray = Some(tray);
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "System tray / menu bar icon unavailable");
+                }
+            }
+        }
+        if !self.session.config.editor_font_family.is_empty()
+            || !self.session.config.ui_font_family.is_empty()
+        {
+            if let Err(error) = self.prepare_font_catalog() {
+                tracing::warn!(%error, "Could not load configured fonts; keeping the default fonts");
+                self.action_error = Some(concise_error(&error));
+            }
+        }
+        self.shell.request_reveal_caret();
+        self.request_redraw();
+        tracing::info!("Native Wisp window and WinC renderer are ready");
+    }
+
+    fn window_event(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        window_id: WindowId,
+        event: WindowEvent,
+    ) {
+        if self.window.as_ref().map(|window| window.inner().id()) != Some(window_id) {
+            return;
+        }
+
+        let language_detection_revision_before = self.session.model.language_detection_revision();
+        let language_detection_pending_before = self.session.model.has_pending_language_detection();
+        let result = match event {
+            WindowEvent::CloseRequested => {
+                if self.tray.is_some() && !self.closing {
+                    self.hide_window();
+                } else {
+                    self.begin_quit(event_loop);
+                }
+                Ok(())
+            }
+            WindowEvent::Moved(position) => {
+                let minimized = self.window.as_ref().is_some_and(Window::is_minimized);
+                if self.window_visible && !minimized {
+                    self.session.set_window_position(position.x, position.y);
+                }
+                Ok(())
+            }
+            WindowEvent::Resized(size) => {
+                if let Some(renderer) = self.renderer.as_mut() {
+                    renderer.resize();
+                }
+                if size.width > 0 && size.height > 0 {
+                    let scale = self
+                        .window
+                        .as_ref()
+                        .map(|window| window.inner().scale_factor())
+                        .unwrap_or(1.0);
+                    let width = (f64::from(size.width) / scale).round() as u32;
+                    let height = (f64::from(size.height) / scale).round() as u32;
+                    self.session.set_window_size(width, height);
+                }
+                self.request_redraw();
+                Ok(())
+            }
+            WindowEvent::ScaleFactorChanged { .. } => {
+                if let Some(renderer) = self.renderer.as_mut() {
+                    renderer.resize();
+                }
+                self.request_redraw();
+                Ok(())
+            }
+            WindowEvent::RedrawRequested => self.redraw(),
+            WindowEvent::ModifiersChanged(modifiers) => {
+                self.modifiers = modifiers.state();
+                Ok(())
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                let result = self.handle_key(event);
+                self.request_redraw();
+                result
+            }
+            WindowEvent::Ime(Ime::Preedit(text, cursor)) => {
+                if self.shell.palette_is_open()
+                    || self.shell.settings_search_focused()
+                    || self.shell.language_menu_is_open()
+                    || (!self.shell.settings_is_open()
+                        && (self.shell.editor_focused
+                            || self.shell.search_focused
+                            || self.shell.sidebar_view == SidebarView::Tools))
+                {
+                    self.shell.set_preedit(text, cursor);
+                } else {
+                    self.shell.clear_preedit();
+                }
+                self.reset_caret();
+                self.request_redraw();
+                Ok(())
+            }
+            WindowEvent::Ime(Ime::Commit(text)) => {
+                let result = self.handle_ime_commit(text);
+                self.request_redraw();
+                result
+            }
+            WindowEvent::Ime(Ime::Disabled) => {
+                self.shell.clear_preedit();
+                self.request_redraw();
+                Ok(())
+            }
+            WindowEvent::Ime(Ime::Enabled) => Ok(()),
+            WindowEvent::CursorMoved { position, .. } => {
+                if let Some((x, y)) = self.logical_pointer(position.x, position.y) {
+                    self.pointer = Some((x, y));
+                    let hover_changed = self.shell.pointer_moved(x, y);
+                    self.update_sidebar_drag(x);
+                    let drag_result = self.update_editor_drag(x, y);
+                    self.sync_cursor_icon(x, y);
+                    match drag_result {
+                        Ok(drag_changed) => {
+                            if hover_changed || self.sidebar_dragging || drag_changed {
+                                self.request_redraw();
+                            }
+                            Ok(())
+                        }
+                        Err(err) => Err(err),
+                    }
+                } else {
+                    Ok(())
+                }
+            }
+            WindowEvent::CursorLeft { .. } => {
+                self.pointer = None;
+                if self.shell.pointer_left() {
+                    self.request_redraw();
+                }
+                Ok(())
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Right,
+                ..
+            } => {
+                self.sidebar_dragging = false;
+                self.editor_drag = None;
+                self.drag_scrolled_at = None;
+                let mut result = Ok(());
+                if !self.shell.settings_is_open() && self.session.model.has_open_documents() {
+                    if let Some((x, y)) = self.pointer {
+                        if self.shell.editor_viewport_rect().contains(x, y) {
+                            self.cancel_ime_composition();
+                            if let Some((block_index, line, column)) =
+                                self.shell.editor_position_at(x, y, None)
+                            {
+                                let current_block = self
+                                    .session
+                                    .model
+                                    .workspace()
+                                    .current_document()
+                                    .map(|doc| doc.current_block_index);
+                                let keep_selection = current_block == Some(block_index)
+                                    && self
+                                        .session
+                                        .model
+                                        .editor()
+                                        .is_ok_and(|ed| !ed.selection.is_cursor());
+                                if !keep_selection {
+                                    result = self.session.model.select_block(block_index).and_then(
+                                        |_| self.session.model.move_cursor_to(line, column),
+                                    );
+                                }
+                            }
+                            if result.is_ok() {
+                                self.shell.open_editor_context_menu(x, y);
+                                self.request_redraw();
+                            }
+                        }
+                    }
+                }
+                result
+            }
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Left,
+                ..
+            } => {
+                let pointer_result = match state {
+                    ElementState::Pressed => self.handle_pointer_down(),
+                    ElementState::Released => {
+                        self.sidebar_dragging = false;
+                        self.editor_drag = None;
+                        self.drag_scrolled_at = None;
+                        if let Some((x, y)) = self.pointer {
+                            self.sync_cursor_icon(x, y);
+                            match self.shell.pointer_up(x, y) {
+                                Some(action) => self.apply_ui_action(action),
+                                None => Ok(()),
+                            }
+                        } else {
+                            Ok(())
+                        }
+                    }
+                };
+                self.request_redraw();
+                pointer_result
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let scale = self
+                    .window
+                    .as_ref()
+                    .map(|window| window.inner().scale_factor() as f32)
+                    .unwrap_or(1.0);
+                let (logical_x, logical_y) = match delta {
+                    MouseScrollDelta::LineDelta(x, y) => (x * SCROLL_LINES, y * SCROLL_LINES),
+                    MouseScrollDelta::PixelDelta(position) => {
+                        (position.x as f32 / scale, position.y as f32 / scale)
+                    }
+                };
+                let mut changed = false;
+                if self.modifiers.shift_key() && logical_x.abs() <= f32::EPSILON {
+                    changed |= self.shell.scroll_horizontal(logical_y);
+                } else {
+                    if logical_y.abs() > f32::EPSILON {
+                        changed |= self.shell.wheel(logical_y);
+                    }
+                    if logical_x.abs() > f32::EPSILON {
+                        changed |= self.shell.scroll_horizontal(logical_x);
+                    }
+                }
+                if changed {
+                    self.request_redraw();
+                }
+                Ok(())
+            }
+            WindowEvent::Focused(focused) => {
+                self.handle_window_focus_change(focused);
+                Ok(())
+            }
+            WindowEvent::Occluded(occluded) => {
+                self.occluded = occluded;
+                if let Some(renderer) = self.renderer.as_mut() {
+                    renderer.set_occluded(occluded);
+                    renderer.set_foreground(self.window_focused && !occluded);
+                }
+                if !occluded {
+                    self.request_redraw();
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        };
+
+        if let Err(error) = result {
+            // Stale hit regions or another recoverable controller error must not close the
+            // window and discard unsaved edits. Surface it and keep the event loop alive.
+            tracing::error!(%error, "Wisp interaction failed");
+            self.action_error = Some(concise_error(&error));
+            self.request_redraw();
+        }
+        self.update_language_detection_schedule(
+            language_detection_revision_before,
+            language_detection_pending_before,
+        );
+        if self.quit_requested {
+            self.quit_requested = false;
+            self.begin_quit(event_loop);
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let now = Instant::now();
+        if self
+            .language_detection_due
+            .is_some_and(|deadline| now >= deadline)
+        {
+            let changed = self
+                .session
+                .model
+                .refresh_language_detections(LANGUAGE_DETECT_BATCH);
+            self.language_detection_due = self
+                .session
+                .model
+                .has_pending_language_detection()
+                .then_some(now);
+            if changed {
+                self.request_redraw();
+            }
+        }
+        let save_interval = self.session.auto_save_interval();
+        let save_due = self.last_save_attempt + save_interval;
+        if self.session.needs_save() && !self.worker.is_busy() && now >= save_due {
+            if let Err(error) = self.save_now() {
+                tracing::error!(%error, "Autosave failed; notes remain dirty");
+                self.request_redraw();
+            }
+        }
+
+        let caret_active = self.shell.editor_focused
+            || self.shell.search_focused
+            || self.shell.find_is_focused()
+            || self.shell.language_menu_is_open()
+            || self.shell.settings_search_focused()
+            || (self.shell.sidebar_view == SidebarView::Tools
+                && !self.shell.settings_is_open()
+                && !self.shell.palette_is_open());
+        if self.window_focused && !self.occluded && caret_active && now >= self.next_caret_blink {
+            self.shell.caret_visible = !self.shell.caret_visible;
+            self.next_caret_blink = now + CARET_BLINK;
+            self.request_redraw();
+        }
+
+        if let Some(renderer) = self.renderer.as_mut() {
+            if renderer
+                .purgeable_at()
+                .is_some_and(|deadline| now >= deadline)
+            {
+                renderer.make_idle_purgeable();
+            }
+        }
+
+        if self.editor_drag.is_some() {
+            if let Some((x, y)) = self.pointer {
+                if self.drag_scrolled_at.is_some() {
+                    if let Ok(true) = self.update_editor_drag(x, y) {
+                        self.request_redraw();
+                    }
+                }
+            }
+        }
+
+        let mut wake_at = None;
+        if self.editor_drag.is_some() && self.drag_scrolled_at.is_some() {
+            wake_at = Some(now + DRAG_SCROLL_FRAME);
+        }
+        if self.session.needs_save() && !self.worker.is_busy() {
+            let deadline = self.last_save_attempt + save_interval;
+            wake_at = Some(match wake_at {
+                Some(current) => current.min(deadline),
+                None => deadline,
+            });
+        }
+        if self.window_focused && !self.occluded && caret_active {
+            wake_at = Some(match wake_at {
+                Some(deadline) => deadline.min(self.next_caret_blink),
+                None => self.next_caret_blink,
+            });
+        }
+        if let Some(deadline) = self.language_detection_due {
+            wake_at = Some(match wake_at {
+                Some(current) => current.min(deadline),
+                None => deadline,
+            });
+        }
+        if let Some(deadline) = self.renderer.as_ref().and_then(UiRenderer::purgeable_at) {
+            wake_at = Some(match wake_at {
+                Some(current) => current.min(deadline),
+                None => deadline,
+            });
+        }
+        event_loop.set_control_flow(match wake_at {
+            Some(deadline) => ControlFlow::WaitUntil(deadline),
+            None => ControlFlow::Wait,
+        });
+    }
+}
+
+fn theme_from_config(theme: &str) -> ThemeMode {
+    if theme.eq_ignore_ascii_case("light") || theme.eq_ignore_ascii_case("day") {
+        ThemeMode::Light
+    } else {
+        ThemeMode::Dark
+    }
+}
+
+fn concise_error(error: &anyhow::Error) -> String {
+    let message = error.to_string();
+    let mut chars = message.chars();
+    let clipped: String = chars.by_ref().take(72).collect();
+    if chars.next().is_some() {
+        format!("{clipped}…")
+    } else {
+        clipped
+    }
+}
