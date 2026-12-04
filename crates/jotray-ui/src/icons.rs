@@ -271,6 +271,64 @@ pub fn check(frame: &mut Painter<'_, '_>, (cx, cy): (f32, f32), color: Color, cl
     );
 }
 
+/// Draw a compact overlapping-pages copy icon.
+pub fn copy(
+    frame: &mut Painter<'_, '_>,
+    (cx, cy): (f32, f32),
+    size: f32,
+    color: Color,
+    clip: Rect,
+) {
+    let half = size * 0.5;
+    let front_x = cx - half * 0.15;
+    let front_y = cy - half * 0.15;
+    let w = size * 0.62;
+    let h = size * 0.72;
+    let x0 = front_x - w * 0.5;
+    let y0 = front_y - h * 0.5;
+    let back_x = x0 + size * 0.24;
+    let back_y = y0 + size * 0.22;
+    frame.stroke(
+        &[
+            Stroke::Line(x0, y0, x0 + w, y0),
+            Stroke::Line(x0 + w, y0, x0 + w, y0 + h),
+            Stroke::Line(x0 + w, y0 + h, x0, y0 + h),
+            Stroke::Line(x0, y0 + h, x0, y0),
+            Stroke::Line(back_x + w, back_y, back_x + w, back_y + h),
+            Stroke::Line(back_x + w, back_y + h, back_x, back_y + h),
+        ],
+        STROKE,
+        color,
+        clip,
+    );
+}
+
+/// Draw a compact vertical arrow pointing up or down.
+pub fn arrow_vertical(
+    frame: &mut Painter<'_, '_>,
+    (cx, cy): (f32, f32),
+    size: f32,
+    up: bool,
+    color: Color,
+    clip: Rect,
+) {
+    let h = size * 0.5;
+    let head = size * 0.32;
+    let tip_y = if up { cy - h } else { cy + h };
+    let tail_y = if up { cy + h } else { cy - h };
+    let wing_y = if up { tip_y + head } else { tip_y - head };
+    frame.stroke(
+        &[
+            Stroke::Line(cx, tail_y, cx, tip_y),
+            Stroke::Line(cx - head, wing_y, cx, tip_y),
+            Stroke::Line(cx + head, wing_y, cx, tip_y),
+        ],
+        STROKE,
+        color,
+        clip,
+    );
+}
+
 fn gear_shape((cx, cy): (f32, f32), (root, tip, hub): (f32, f32, f32)) -> [Stroke; 33] {
     let step = PI / 4.0;
     let (base, top) = (step * 0.3, step * 0.17);

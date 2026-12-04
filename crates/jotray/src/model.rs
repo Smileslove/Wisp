@@ -381,6 +381,50 @@ impl AppModel {
         self.delete_block(index)
     }
 
+    /// Move a block within the active note from `from` to `to`, preserving active block
+    /// identity and syncing any unsaved edits first.
+    pub fn move_block(&mut self, from: usize, to: usize) -> Result<bool> {
+        let Some(document) = self.workspace.current_document() else {
+            return Ok(false);
+        };
+        if from >= document.blocks.len() || to >= document.blocks.len() || from == to {
+            return Ok(false);
+        }
+        self.sync_active_block()?;
+        let moved = self
+            .workspace
+            .current_document_mut()
+            .context("workspace has no active note")?
+            .move_block(from, to)
+            .with_context(|| format!("failed to move block {from} -> {to}"))?;
+        if moved {
+            self.rebuild_indices();
+            self.active_unsynced = false;
+            self.ensure_current_editor()?;
+            self.content_revision += 1;
+            self.mark_metadata_changed();
+        }
+        Ok(moved)
+    }
+
+    /// Return the full up-to-date text of `block_index` in the active note
+    /// (reading the live editor Rope when `block_index` is active).
+    pub fn block_text(&self, block_index: usize) -> Result<Option<String>> {
+        let Some(document) = self.workspace.current_document() else {
+            return Ok(None);
+        };
+        if block_index >= document.blocks.len() {
+            return Ok(None);
+        }
+        if block_index == document.current_block_index {
+            return Ok(Some(self.editor()?.get_content()));
+        }
+        Ok(document
+            .blocks
+            .get(block_index)
+            .map(|block| block.content.clone()))
+    }
+
     /// Rename a note in the workspace.
     pub fn rename_document(&mut self, index: usize, name: impl Into<String>) -> Result<bool> {
         let trimmed = name.into().trim().to_owned();

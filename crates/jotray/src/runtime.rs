@@ -763,6 +763,16 @@ impl JotrayApp {
             UiAction::SelectBlock(index) => {
                 self.cancel_ime_composition();
                 self.session.model.select_block(index)?;
+                if let Some(block_id) = self
+                    .session
+                    .model
+                    .workspace()
+                    .current_document()
+                    .and_then(|doc| doc.blocks.get(index))
+                    .map(|b| b.id.clone())
+                {
+                    self.shell.expand_block(&block_id);
+                }
                 self.shell.editor_focused = true;
             }
             UiAction::NewBlock => {
@@ -772,8 +782,62 @@ impl JotrayApp {
             }
             UiAction::DeleteBlock(index) => {
                 self.cancel_ime_composition();
+                if let Some(block_id) = self
+                    .session
+                    .model
+                    .workspace()
+                    .current_document()
+                    .and_then(|doc| doc.blocks.get(index))
+                    .map(|b| b.id.clone())
+                {
+                    self.shell.expand_block(&block_id);
+                }
                 self.session.model.delete_block(index)?;
                 self.shell.editor_focused = self.session.model.has_open_documents();
+            }
+            UiAction::CopyBlock(index) => {
+                self.copy_full_block(index)?;
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::ToggleCollapseBlock(index) => {
+                self.cancel_ime_composition();
+                if let Some(block_id) = self
+                    .session
+                    .model
+                    .workspace()
+                    .current_document()
+                    .and_then(|doc| doc.blocks.get(index))
+                    .map(|b| b.id.clone())
+                {
+                    let collapsed = self.shell.toggle_block_collapsed(&block_id);
+                    if !collapsed {
+                        self.session.model.select_block(index)?;
+                        self.shell.editor_focused = true;
+                    }
+                }
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::MoveBlockUp(index) => {
+                if index > 0 {
+                    self.cancel_ime_composition();
+                    self.session.model.move_block(index, index - 1)?;
+                    self.shell.request_reveal_caret();
+                }
+            }
+            UiAction::MoveBlockDown(index) => {
+                let count = self
+                    .session
+                    .model
+                    .workspace()
+                    .current_document()
+                    .map_or(0, |doc| doc.blocks.len());
+                if index + 1 < count {
+                    self.cancel_ime_composition();
+                    self.session.model.move_block(index, index + 1)?;
+                    self.shell.request_reveal_caret();
+                }
             }
             UiAction::StartRenameDocument(index) => {
                 self.cancel_ime_composition();
@@ -1690,6 +1754,28 @@ impl JotrayApp {
                     self.apply_ui_action(UiAction::DeleteBlock(index))?;
                 }
             }
+            Command::MoveBlockUp if self.session.model.has_open_documents() => {
+                if let Some(index) = self
+                    .session
+                    .model
+                    .workspace()
+                    .current_document()
+                    .map(|document| document.current_block_index)
+                {
+                    self.apply_ui_action(UiAction::MoveBlockUp(index))?;
+                }
+            }
+            Command::MoveBlockDown if self.session.model.has_open_documents() => {
+                if let Some(index) = self
+                    .session
+                    .model
+                    .workspace()
+                    .current_document()
+                    .map(|document| document.current_block_index)
+                {
+                    self.apply_ui_action(UiAction::MoveBlockDown(index))?;
+                }
+            }
             Command::ToggleWordWrap => {
                 let next = !self.session.config.word_wrap;
                 self.apply_ui_action(UiAction::SetWordWrap(next))?;
@@ -1761,6 +1847,18 @@ impl JotrayApp {
             let evaluated = math::evaluate_math_block(&content);
             self.math_cache.insert(block_id, (rev, evaluated));
         }
+    }
+
+    fn copy_full_block(&mut self, block_index: usize) -> Result<()> {
+        let Some(text) = self.session.model.block_text(block_index)? else {
+            return Ok(());
+        };
+        let line_count = text.split('\n').count().max(1);
+        if let Ok(cb) = self.clipboard_mut() {
+            let _ = cb.set_text(text);
+        }
+        self.format_status = Some(format!("已复制整块（{line_count} 行）"));
+        Ok(())
     }
 
     fn copy_math_annotation(&mut self, block_index: usize, line: usize) -> Result<()> {
@@ -1849,6 +1947,50 @@ impl JotrayApp {
             PaletteCommandId::SwitchToMathBlock => {
                 if self.session.model.has_open_documents() {
                     self.apply_ui_action(UiAction::SetLanguage("math"))?;
+                }
+            }
+            PaletteCommandId::BlockCopy => {
+                if let Some(index) = self
+                    .session
+                    .model
+                    .workspace()
+                    .current_document()
+                    .map(|doc| doc.current_block_index)
+                {
+                    self.apply_ui_action(UiAction::CopyBlock(index))?;
+                }
+            }
+            PaletteCommandId::BlockToggleCollapse => {
+                if let Some(index) = self
+                    .session
+                    .model
+                    .workspace()
+                    .current_document()
+                    .map(|doc| doc.current_block_index)
+                {
+                    self.apply_ui_action(UiAction::ToggleCollapseBlock(index))?;
+                }
+            }
+            PaletteCommandId::BlockMoveUp => {
+                if let Some(index) = self
+                    .session
+                    .model
+                    .workspace()
+                    .current_document()
+                    .map(|doc| doc.current_block_index)
+                {
+                    self.apply_ui_action(UiAction::MoveBlockUp(index))?;
+                }
+            }
+            PaletteCommandId::BlockMoveDown => {
+                if let Some(index) = self
+                    .session
+                    .model
+                    .workspace()
+                    .current_document()
+                    .map(|doc| doc.current_block_index)
+                {
+                    self.apply_ui_action(UiAction::MoveBlockDown(index))?;
                 }
             }
             PaletteCommandId::AppFormat => {
@@ -4211,6 +4353,62 @@ mod tests {
             jotray_ui::UiModel::block_line_annotation(&view, active_block, 2),
             Some("= 2,560 MB")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn block_quick_actions_copy_collapse_and_reorder_blocks() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let session = PersistentSession::load(Some(directory.path()))?;
+        let mut app = JotrayApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+
+        app.session.model.insert("first block\nline 2")?;
+        app.apply_ui_action(UiAction::NewBlock)?;
+        app.session.model.insert("second block")?;
+
+        let first_id = app
+            .session
+            .model
+            .workspace()
+            .current_document()
+            .expect("doc")
+            .blocks[0]
+            .id
+            .clone();
+        let second_id = app
+            .session
+            .model
+            .workspace()
+            .current_document()
+            .expect("doc")
+            .blocks[1]
+            .id
+            .clone();
+
+        // 1. Collapse block 0; collapsed state tracks stable block ID across reorder.
+        app.apply_ui_action(UiAction::ToggleCollapseBlock(0))?;
+        assert!(app.shell.is_block_collapsed(&first_id));
+
+        // 2. Move active block 1 up to index 0 via shortcut command.
+        app.run_command(Command::MoveBlockUp)?;
+        let doc = app
+            .session
+            .model
+            .workspace()
+            .current_document()
+            .expect("doc");
+        assert_eq!(doc.blocks[0].id, second_id);
+        assert_eq!(doc.blocks[1].id, first_id);
+        assert_eq!(doc.current_block_index, 0);
+        assert!(app.shell.is_block_collapsed(&first_id));
+
+        // 3. Selecting the collapsed block auto-expands it.
+        app.apply_ui_action(UiAction::SelectBlock(1))?;
+        assert!(!app.shell.is_block_collapsed(&first_id));
+
+        // 4. Copy full block sets user-visible status confirmation.
+        app.apply_ui_action(UiAction::CopyBlock(1))?;
+        assert_eq!(app.format_status.as_deref(), Some("已复制整块（2 行）"));
         Ok(())
     }
 }

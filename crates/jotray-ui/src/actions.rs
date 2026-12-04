@@ -69,6 +69,14 @@ pub enum UiAction {
     NewBlock,
     /// Delete a block by index within the active document.
     DeleteBlock(usize),
+    /// Copy the full text of a block by index within the active document.
+    CopyBlock(usize),
+    /// Collapse or expand a block by index within the active document.
+    ToggleCollapseBlock(usize),
+    /// Move a block up by one position within the active document.
+    MoveBlockUp(usize),
+    /// Move a block down by one position within the active document.
+    MoveBlockDown(usize),
     /// Begin inline renaming for a workspace document in the sidebar.
     StartRenameDocument(usize),
     /// Keep keyboard/IME focus on the active sidebar inline rename field.

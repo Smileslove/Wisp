@@ -3,6 +3,7 @@
 //! Retained interaction state for the shell.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::sync::OnceLock;
 
 use crate::layout::{Layout, ShellMetrics, DEFAULT_SIDEBAR_WIDTH};
@@ -1100,6 +1101,7 @@ pub struct ShellState {
     pub(crate) settings: SettingsState,
     pub(crate) find: FindState,
     pub(crate) palette: PaletteState,
+    collapsed_blocks: HashSet<String>,
 }
 
 impl ShellState {
@@ -1142,6 +1144,7 @@ impl ShellState {
             settings: SettingsState::default(),
             find: FindState::default(),
             palette: PaletteState::default(),
+            collapsed_blocks: HashSet::new(),
         }
     }
 
@@ -2440,6 +2443,26 @@ impl ShellState {
     pub fn palette_sync_count(&mut self, item_count: usize) {
         self.palette.total_items = item_count;
         self.palette.clamp_indices();
+    }
+
+    /// Whether a block with the given stable ID is currently collapsed to a summary row.
+    pub fn is_block_collapsed(&self, block_id: &str) -> bool {
+        self.collapsed_blocks.contains(block_id)
+    }
+
+    /// Toggle collapse state for `block_id`, returning `true` if the block is now collapsed.
+    pub fn toggle_block_collapsed(&mut self, block_id: &str) -> bool {
+        if self.collapsed_blocks.remove(block_id) {
+            false
+        } else {
+            self.collapsed_blocks.insert(block_id.to_owned());
+            true
+        }
+    }
+
+    /// Ensure `block_id` is expanded, returning `true` if its state changed.
+    pub fn expand_block(&mut self, block_id: &str) -> bool {
+        self.collapsed_blocks.remove(block_id)
     }
 
     /// Whether the floating in-block find/replace bar is visible.

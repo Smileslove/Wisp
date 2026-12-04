@@ -89,6 +89,33 @@ impl Document {
         Ok(block)
     }
 
+    /// Move a block from `from` to `to`, keeping the active block selection attached
+    /// to the same logical block.
+    pub fn move_block(&mut self, from: usize, to: usize) -> Result<bool> {
+        if from >= self.blocks.len() || to >= self.blocks.len() {
+            return Err(crate::error::Error::Other(format!(
+                "Block move indices ({from} -> {to}) out of bounds"
+            )));
+        }
+        if from == to {
+            return Ok(false);
+        }
+
+        let active_id = self
+            .blocks
+            .get(self.current_block_index)
+            .map(|block| block.id.clone());
+        let block = self.blocks.remove(from);
+        self.blocks.insert(to, block);
+        if let Some(active_id) = active_id {
+            if let Some(new_idx) = self.blocks.iter().position(|b| b.id == active_id) {
+                self.current_block_index = new_idx;
+            }
+        }
+        self.modified_at = Utc::now();
+        Ok(true)
+    }
+
     /// Get the currently active block
     pub fn current_block(&self) -> Option<&Block> {
         self.blocks.get(self.current_block_index)

@@ -15,7 +15,7 @@ use jotray_syntax::{highlight_line, Language, LineState, Token, TokenKind, MAX_L
 
 use crate::backend::{Color, Faux, FontKind, Painter, Stroke};
 use crate::cache::{LineVisual, LineVisualKey, SyntaxRun, TextSourceKey, TextSourceKind};
-use crate::icons;
+use crate::icons::{self, Direction};
 use crate::layout::{
     Layout, ShellMetrics, BLOCK_BOTTOM_PAD, BLOCK_TOP_PAD, LINE_HEIGHT_RATIO, RADIUS_ROW,
 };
@@ -25,7 +25,9 @@ use crate::{
     Rect, SelectionView, ShellState, SyntaxLine, UiModel,
 };
 
-use super::common::{centered_baseline, draw_hover, hovered, push_clipped_hit};
+use super::common::{
+    centered_baseline, draw_elided, draw_hover, draw_outline, hovered, push_clipped_hit,
+};
 use super::tabs::document_is_open;
 use super::DrawOutput;
 
@@ -520,9 +522,16 @@ pub(super) fn draw_blocks(
     for (block_index, &line_count) in line_counts.iter().enumerate() {
         let active = block_index == document.current_block_index;
         let wrap_layout = if let Some(block) = model.block(document_index, block_index) {
-            compute_block_wrap_layout(
-                frame, block, active, line_count, editor, state, options, metrics, wrap_width,
-            )
+            if state.is_block_collapsed(block.id) {
+                BlockWrapLayout {
+                    visual_rows: 1,
+                    row_offsets: None,
+                }
+            } else {
+                compute_block_wrap_layout(
+                    frame, block, active, line_count, editor, state, options, metrics, wrap_width,
+                )
+            }
         } else {
             BlockWrapLayout {
                 visual_rows: line_count.max(1),
@@ -558,11 +567,12 @@ pub(super) fn draw_blocks(
                 continue;
             };
             let active = block_index == document.current_block_index;
+            let collapsed = state.is_block_collapsed(block.id);
             let block_height = block_height(wrap_layout.visual_rows, metrics);
             let block_rect = Rect::new(viewport.x, block_y, viewport.w, block_height);
 
             // Compute exact active caret content Y even if currently scrolled offscreen.
-            if active {
+            if active && !collapsed {
                 if let Some(editor) = editor {
                     let caret_line = editor.selection.end.line.min(line_count.saturating_sub(1));
                     let base_visual_row = wrap_layout
@@ -601,42 +611,60 @@ pub(super) fn draw_blocks(
                     frame.rect_clipped(gutter, palette.gutter_tint, 0.0, viewport);
                     frame.rect_clipped(gutter_separator, palette.gutter_separator, 0.0, viewport);
                 }
-                push_clipped_hit(
-                    &mut output.hits,
-                    block_rect,
-                    viewport,
-                    HitTarget::SelectBlock(block_index),
-                );
-                if !active || editor.is_none() {
-                    state.render_caches.borrow_mut().offsets.ensure(block);
+                if collapsed {
+                    draw_collapsed_block_summary(
+                        frame,
+                        layout,
+                        block,
+                        block_index,
+                        active,
+                        line_count,
+                        editor,
+                        block_rect,
+                        columns,
+                        metrics,
+                        palette,
+                        viewport,
+                        &mut output.hits,
+                    );
+                } else {
+                    push_clipped_hit(
+                        &mut output.hits,
+                        block_rect,
+                        viewport,
+                        HitTarget::SelectBlock(block_index),
+                    );
+                    if !active || editor.is_none() {
+                        state.render_caches.borrow_mut().offsets.ensure(block);
+                    }
+                    draw_block_lines(
+                        frame,
+                        layout,
+                        model,
+                        block,
+                        block_index,
+                        active,
+                        line_count,
+                        wrap_layout,
+                        block_y + BLOCK_TOP_PAD,
+                        wrap_width,
+                        scroll_x,
+                        editor,
+                        state,
+                        options,
+                        metrics,
+                        columns,
+                        block_background,
+                        palette,
+                        viewport,
+                        text_clip,
+                        &mut output.hits,
+                        &mut output.caret_rect,
+                        &mut syntax_budget,
+                        &mut output.syntax_pending,
+                        &mut max_line_width,
+                    );
                 }
-                draw_block_lines(
-                    frame,
-                    layout,
-                    model,
-                    block,
-                    block_index,
-                    active,
-                    line_count,
-                    wrap_layout,
-                    block_y + BLOCK_TOP_PAD,
-                    wrap_width,
-                    scroll_x,
-                    editor,
-                    state,
-                    options,
-                    metrics,
-                    columns,
-                    block_background,
-                    palette,
-                    viewport,
-                    text_clip,
-                    &mut output.hits,
-                    &mut output.caret_rect,
-                    &mut syntax_budget,
-                    &mut output.syntax_pending,
-                    &mut max_line_width,
-                );
                 frame.rect_clipped(
                     Rect::new(
                         block_rect.x,
@@ -648,33 +676,20 @@ pub(super) fn draw_blocks(
                     0.0,
                     viewport,
                 );
-                if document.block_count > 1 && hovered(state, block_rect.intersect(viewport)) {
-                    let btn_size = layout.metrics.scale(20.0);
-                    let visible_top = block_rect.y.max(viewport.y);
-                    let delete_rect = Rect::new(
-                        viewport.right() - btn_size - layout.metrics.scale(8.0),
-                        visible_top + layout.metrics.scale(4.0),
-                        btn_size,
-                        btn_size,
+                if hovered(state, block_rect.intersect(viewport)) {
+                    draw_block_quick_actions(
+                        frame,
+                        layout,
+                        block_rect,
+                        viewport,
+                        columns,
+                        block_index,
+                        document.block_count,
+                        collapsed,
+                        state,
+                        palette,
+                        &mut output.hits,
                     );
-                    if delete_rect.bottom() <= block_rect.bottom()
-                        && delete_rect.x > columns.text_left
-                    {
-                        draw_hover(frame, delete_rect, state, palette, RADIUS_ROW);
-                        icons::close(
-                            frame,
-                            super::common::center(delete_rect),
-                            layout.metrics.scale(8.0),
-                            palette.text_dim,
-                            viewport,
-                        );
-                        push_clipped_hit(
-                            &mut output.hits,
-                            delete_rect,
-                            viewport,
-                            HitTarget::DeleteBlock(block_index),
-                        );
-                    }
                 }
             }
             content_y += block_height;
@@ -717,6 +732,242 @@ pub(super) fn draw_blocks(
     } else {
         (max_line_width + BLOCK_SIDE_PAD - text_clip.w).max(0.0)
     };
+}
+
+fn draw_collapsed_block_summary(
+    frame: &mut Painter<'_, '_>,
+    layout: &Layout,
+    block: BlockView<'_>,
+    block_index: usize,
+    active: bool,
+    line_count: usize,
+    editor: Option<EditorView<'_>>,
+    block_rect: Rect,
+    columns: EditorColumns,
+    metrics: EditorMetrics,
+    palette: &Palette,
+    viewport: Rect,
+    hits: &mut Vec<HitRegion>,
+) {
+    let row = Rect::new(
+        columns.text_left,
+        block_rect.y + BLOCK_TOP_PAD,
+        (viewport.right() - columns.text_left - BLOCK_SIDE_PAD).max(0.0),
+        metrics.line_height,
+    );
+    let mut x = row.x;
+
+    // Expand chevron
+    let chevron_size = layout.metrics.scale(8.0);
+    icons::chevron(
+        frame,
+        (x + chevron_size * 0.5, row.y + row.h * 0.5),
+        chevron_size,
+        Direction::Right,
+        palette.text_muted,
+        viewport,
+    );
+    x += chevron_size + layout.metrics.scale(8.0);
+
+    // Language badge pill
+    let lang = language_label(block);
+    let badge_font = layout.metrics.ui_font_small;
+    let badge_text_w = frame.measure(FontKind::Ui, badge_font, lang.as_ref());
+    let badge_w = badge_text_w + layout.metrics.scale(10.0);
+    let badge_h = (row.h - 2.0).min(layout.metrics.scale(20.0)).max(14.0);
+    let badge = Rect::new(x, row.y + (row.h - badge_h) * 0.5, badge_w, badge_h);
+    frame.rect_clipped(badge, palette.group_bg, 4.0, viewport);
+    let badge_base = centered_baseline(frame, FontKind::Ui, badge_font, badge);
+    frame.text(
+        FontKind::Ui,
+        badge_font,
+        badge.x + layout.metrics.scale(5.0),
+        badge_base,
+        lang.as_ref(),
+        palette.text_muted,
+        viewport,
+    );
+    x = badge.right() + layout.metrics.scale(8.0);
+
+    // Line count indicator
+    let count_label = format!("{line_count} 行");
+    let count_w = frame.measure(FontKind::Ui, badge_font, &count_label);
+    let count_base = centered_baseline(frame, FontKind::Ui, badge_font, row);
+    frame.text(
+        FontKind::Ui,
+        badge_font,
+        x,
+        count_base,
+        &count_label,
+        palette.text_dim,
+        viewport,
+    );
+    x += count_w + layout.metrics.scale(10.0);
+
+    // First non-empty line preview
+    let preview = collapsed_preview_line(block, active, editor);
+    if !preview.is_empty() && x < row.right() {
+        let preview_base = centered_baseline(frame, FontKind::Mono, metrics.font_size, row);
+        draw_elided(
+            frame,
+            FontKind::Mono,
+            metrics.font_size,
+            x,
+            preview_base,
+            &preview,
+            (row.right() - x).max(0.0),
+            palette.text_dim,
+            viewport,
+        );
+    }
+
+    push_clipped_hit(
+        hits,
+        block_rect,
+        viewport,
+        HitTarget::ToggleCollapseBlock(block_index),
+    );
+}
+
+fn collapsed_preview_line(
+    block: BlockView<'_>,
+    active: bool,
+    editor: Option<EditorView<'_>>,
+) -> String {
+    if let Some(editor) = editor.filter(|_| active) {
+        let limit = editor.text.line_count().min(16);
+        for idx in 0..limit {
+            if let Some(line) = editor.text.line(idx) {
+                let trimmed = line.trim();
+                if !trimmed.is_empty() {
+                    return trimmed.chars().take(120).collect();
+                }
+            }
+        }
+        return String::new();
+    }
+    block
+        .stored_text
+        .lines()
+        .take(16)
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(|line| line.chars().take(120).collect())
+        .unwrap_or_default()
+}
+
+fn draw_block_quick_actions(
+    frame: &mut Painter<'_, '_>,
+    layout: &Layout,
+    block_rect: Rect,
+    viewport: Rect,
+    columns: EditorColumns,
+    block_index: usize,
+    block_count: usize,
+    collapsed: bool,
+    state: &ShellState,
+    palette: &Palette,
+    hits: &mut Vec<HitRegion>,
+) {
+    #[derive(Clone, Copy)]
+    enum QuickIcon {
+        Collapse,
+        Expand,
+        Copy,
+        MoveUp,
+        MoveDown,
+        Delete,
+    }
+
+    let mut buttons: Vec<(QuickIcon, HitTarget)> = Vec::with_capacity(5);
+    buttons.push((
+        if collapsed {
+            QuickIcon::Expand
+        } else {
+            QuickIcon::Collapse
+        },
+        HitTarget::ToggleCollapseBlock(block_index),
+    ));
+    buttons.push((QuickIcon::Copy, HitTarget::CopyBlock(block_index)));
+    if block_count > 1 && block_index > 0 {
+        buttons.push((QuickIcon::MoveUp, HitTarget::MoveBlockUp(block_index)));
+    }
+    if block_count > 1 && block_index + 1 < block_count {
+        buttons.push((QuickIcon::MoveDown, HitTarget::MoveBlockDown(block_index)));
+    }
+    if block_count > 1 {
+        buttons.push((QuickIcon::Delete, HitTarget::DeleteBlock(block_index)));
+    }
+
+    let btn_size = layout.metrics.scale(20.0);
+    let gap = layout.metrics.scale(2.0);
+    let pad = layout.metrics.scale(3.0);
+    let bar_w =
+        pad * 2.0 + buttons.len() as f32 * btn_size + buttons.len().saturating_sub(1) as f32 * gap;
+    let bar_h = pad * 2.0 + btn_size;
+    let visible_top = block_rect.y.max(viewport.y);
+    let bar = Rect::new(
+        viewport.right() - bar_w - layout.metrics.scale(8.0),
+        visible_top + layout.metrics.scale(4.0),
+        bar_w,
+        bar_h,
+    );
+    if bar.bottom() > block_rect.bottom() + 2.0 || bar.x <= columns.text_left {
+        return;
+    }
+
+    let bar_radius = layout.metrics.scale(6.0);
+    frame.rect_clipped(bar, palette.group_bg, bar_radius, viewport);
+    draw_outline(frame, bar, palette.border, bar_radius, viewport);
+
+    let icon_size = layout.metrics.scale(9.0);
+    for (idx, (icon, target)) in buttons.into_iter().enumerate() {
+        let btn = Rect::new(
+            bar.x + pad + idx as f32 * (btn_size + gap),
+            bar.y + pad,
+            btn_size,
+            btn_size,
+        );
+        let is_hovered = hovered(state, btn.intersect(viewport));
+        if is_hovered {
+            frame.rect_clipped(btn, palette.hover, RADIUS_ROW, viewport);
+        }
+        let color = if is_hovered {
+            palette.text
+        } else {
+            palette.text_muted
+        };
+        let center_pt = super::common::center(btn);
+        match icon {
+            QuickIcon::Collapse => icons::chevron(
+                frame,
+                center_pt,
+                icon_size,
+                Direction::Down,
+                color,
+                viewport,
+            ),
+            QuickIcon::Expand => icons::chevron(
+                frame,
+                center_pt,
+                icon_size,
+                Direction::Right,
+                color,
+                viewport,
+            ),
+            QuickIcon::Copy => icons::copy(frame, center_pt, icon_size, color, viewport),
+            QuickIcon::MoveUp => {
+                icons::arrow_vertical(frame, center_pt, icon_size, true, color, viewport)
+            }
+            QuickIcon::MoveDown => {
+                icons::arrow_vertical(frame, center_pt, icon_size, false, color, viewport)
+            }
+            QuickIcon::Delete => {
+                icons::close(frame, center_pt, layout.metrics.scale(8.0), color, viewport)
+            }
+        }
+        push_clipped_hit(hits, btn, viewport, target);
+    }
 }
 
 fn caret_segment_index(segments: &[WrapSegment], column: usize) -> usize {
