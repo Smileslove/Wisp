@@ -552,15 +552,27 @@ fn draw_body(
                     &mut output.hits,
                     &mut choice_anchor,
                 ),
-                SettingsPage::Shortcuts => draw_shortcuts(
-                    frame,
-                    layout.body,
-                    start,
-                    model.shortcuts(),
-                    "",
-                    metrics,
-                    palette,
-                ),
+                SettingsPage::Shortcuts => {
+                    let next_y = draw_global_hotkey_section(
+                        frame,
+                        layout.body,
+                        start,
+                        model,
+                        state,
+                        metrics,
+                        palette,
+                        &mut output.hits,
+                    ) + metrics.scale(SECTION_GAP);
+                    draw_shortcuts(
+                        frame,
+                        layout.body,
+                        next_y,
+                        model.shortcuts(),
+                        "",
+                        metrics,
+                        palette,
+                    )
+                }
             }
         };
     });
@@ -651,6 +663,12 @@ fn draw_search_results(
             hits,
             choice_anchor,
         ) + SettingsMetrics::new(state.settings.ui_font_size).scale(SECTION_GAP);
+    }
+    if global_hotkey_matches(query) {
+        any = true;
+        let metrics = SettingsMetrics::new(state.settings.ui_font_size);
+        y = draw_global_hotkey_section(frame, clip, y, model, state, metrics, palette, hits)
+            + metrics.scale(SECTION_GAP);
     }
     let shortcuts = model
         .shortcuts()
@@ -1806,6 +1824,175 @@ fn draw_shortcuts(
         index = end;
     }
     y - metrics.scale(SECTION_GAP)
+}
+
+fn global_hotkey_matches(query: &str) -> bool {
+    text_matches_settings_query(
+        query,
+        &[
+            "全局",
+            "热键",
+            "呼出",
+            "隐藏",
+            "快捷键",
+            "自定义",
+            "global",
+            "hotkey",
+            "shortcut",
+            "toggle",
+        ],
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_global_hotkey_section(
+    frame: &mut Painter<'_, '_>,
+    clip: Rect,
+    y: f32,
+    model: &dyn UiModel,
+    state: &ShellState,
+    metrics: SettingsMetrics,
+    palette: &Palette,
+    hits: &mut Vec<crate::HitRegion>,
+) -> f32 {
+    let title_row = Rect::new(
+        clip.x + metrics.scale(BODY_PAD),
+        y,
+        (clip.w - metrics.scale(BODY_PAD * 2.0)).max(0.0),
+        metrics.grow(SECTION_TITLE),
+    );
+    frame.text(
+        FontKind::Ui,
+        metrics.small_font(),
+        title_row.x,
+        centered_baseline(frame, FontKind::Ui, metrics.small_font(), title_row),
+        "全局热键",
+        palette.text_dim,
+        clip,
+    );
+    let group = Rect::new(
+        clip.x + metrics.scale(BODY_PAD),
+        title_row.bottom(),
+        (clip.w - metrics.scale(BODY_PAD * 2.0)).max(0.0),
+        metrics.grow(SETTING_ROW),
+    );
+    frame.rect_clipped(group, palette.group_bg, metrics.radius(), clip);
+
+    let recording = state.settings.recording_hotkey;
+    let display = model.global_hotkey_display();
+    let key_label = if recording {
+        "请按下组合键…"
+    } else if display.trim().is_empty() {
+        "未设置"
+    } else {
+        display
+    };
+    let status = model.global_hotkey_status();
+    let description = if recording {
+        "需包含 ⌘ / Ctrl / ⌥，按 ⌫ 清除，按 Esc 取消"
+    } else {
+        status.unwrap_or("在任意应用中一键呼出或隐藏窗口（点击右侧自定义）")
+    };
+    let desc_color = if recording || status.is_some() {
+        palette.accent
+    } else {
+        palette.text_muted
+    };
+
+    let control_height = metrics.grow(28.0);
+    let reset_width = metrics.scale(48.0);
+    let gap = metrics.scale(6.0);
+    let key_btn_width =
+        (frame.measure(FontKind::Ui, metrics.small_font(), key_label) + metrics.scale(22.0)).clamp(
+            metrics.scale(84.0),
+            (group.w * 0.36).max(metrics.scale(84.0)),
+        );
+    let reset_rect = Rect::new(
+        group.right() - metrics.scale(SETTING_INSET) - reset_width,
+        group.y + (group.h - control_height) / 2.0,
+        reset_width,
+        control_height,
+    );
+    let key_rect = Rect::new(
+        reset_rect.x - gap - key_btn_width,
+        reset_rect.y,
+        key_btn_width,
+        control_height,
+    );
+
+    let label_x = group.x + metrics.scale(SETTING_INSET);
+    let label_room = (key_rect.x - label_x - metrics.scale(14.0)).max(0.0);
+    let label_pad = metrics.scale(5.0);
+    let label_height = ((group.h - label_pad * 2.0) / 2.0).max(0.0);
+    let top = Rect::new(label_x, group.y + label_pad, label_room, label_height);
+    let bottom = Rect::new(label_x, top.bottom(), label_room, label_height);
+    draw_elided(
+        frame,
+        FontKind::Ui,
+        metrics.font(),
+        top.x,
+        centered_baseline(frame, FontKind::Ui, metrics.font(), top),
+        "呼出 / 隐藏 Jotray",
+        top.w,
+        palette.text,
+        clip,
+    );
+    draw_elided(
+        frame,
+        FontKind::Ui,
+        metrics.small_font(),
+        bottom.x,
+        centered_baseline(frame, FontKind::Ui, metrics.small_font(), bottom),
+        description,
+        bottom.w,
+        desc_color,
+        clip,
+    );
+
+    let key_bg = if recording {
+        palette.selected
+    } else if hovered(state, key_rect) {
+        palette.hover
+    } else {
+        palette.editor_bg
+    };
+    frame.rect_clipped(key_rect, key_bg, metrics.radius(), clip);
+    draw_outline(
+        frame,
+        key_rect,
+        if recording {
+            palette.accent
+        } else {
+            palette.border
+        },
+        metrics.radius(),
+        clip,
+    );
+    draw_centered(
+        frame,
+        key_rect,
+        key_label,
+        metrics,
+        if recording {
+            palette.accent
+        } else {
+            palette.text
+        },
+        clip,
+    );
+    push_clipped_hit(hits, key_rect, clip, HitTarget::StartRecordGlobalHotkey);
+
+    let reset_bg = if hovered(state, reset_rect) {
+        palette.hover
+    } else {
+        palette.editor_bg
+    };
+    frame.rect_clipped(reset_rect, reset_bg, metrics.radius(), clip);
+    draw_outline(frame, reset_rect, palette.border, metrics.radius(), clip);
+    draw_centered(frame, reset_rect, "重置", metrics, palette.text_muted, clip);
+    push_clipped_hit(hits, reset_rect, clip, HitTarget::ResetGlobalHotkey);
+
+    group.bottom()
 }
 
 fn shortcut_matches(shortcut: &ShortcutView<'_>, query: &str) -> bool {

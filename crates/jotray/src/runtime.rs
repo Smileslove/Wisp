@@ -4,9 +4,11 @@
 //! this module owns keyboard semantics, clipboard access, persistence, and event routing.
 
 use crate::format_worker::{FormatJob, FormatToken, FormatWorker};
+use crate::hotkey::{self, GlobalHotkeyController, HotkeyDispatchState};
 use crate::model::{LineEnding as ModelLineEnding, PersistentSession};
 use crate::save::SaveWorker;
 use crate::shortcuts::{self, Command};
+use crate::tray::{TrayAction, TrayController};
 use crate::ui_bridge::{model_indent, model_line_ending, AppView};
 use anyhow::{bail, Context, Result};
 use arboard::Clipboard;
@@ -56,7 +58,13 @@ pub fn run_desktop(data_dir: Option<PathBuf>) -> Result<()> {
     let format_worker = FormatWorker::new(move || {
         let _ = format_proxy.send_event(AppEvent::FormatComplete);
     })?;
+    let hotkey_dispatch = HotkeyDispatchState::new();
+    let hotkey_proxy = proxy.clone();
+    hotkey::install_event_handler(Arc::clone(&hotkey_dispatch), move || {
+        let _ = hotkey_proxy.send_event(AppEvent::GlobalHotkeyToggle);
+    });
     let mut app = JotrayApp::new(session, worker, format_worker);
+    app.hotkey_dispatch = Some(hotkey_dispatch);
     app.event_proxy = Some(proxy);
     let event_result = event_loop.run_app(&mut app);
 
@@ -98,6 +106,8 @@ enum AppEvent {
     SaveComplete,
     FormatComplete,
     FontsLoaded,
+    GlobalHotkeyToggle,
+    Tray(TrayAction),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,11 +134,18 @@ struct JotrayApp {
     active_format_request: Option<u64>,
     format_status: Option<String>,
     closing: bool,
+    quit_requested: bool,
+    window_visible: bool,
     save_requested: bool,
     shell: ShellState,
     window: Option<Window>,
     renderer: Option<UiRenderer>,
     event_proxy: Option<EventLoopProxy<AppEvent>>,
+    hotkey_dispatch: Option<Arc<HotkeyDispatchState>>,
+    hotkey: Option<GlobalHotkeyController>,
+    hotkey_display: String,
+    hotkey_status: Option<String>,
+    tray: Option<TrayController>,
     font_catalog_started: bool,
     modifiers: ModifiersState,
     clipboard: Option<Clipboard>,
@@ -159,6 +176,7 @@ impl JotrayApp {
             .model
             .has_pending_language_detection()
             .then_some(now);
+        let hotkey_display = hotkey::format_hotkey_display(&session.config.hotkey_toggle);
         Self {
             session,
             worker,
@@ -167,11 +185,18 @@ impl JotrayApp {
             active_format_request: None,
             format_status: None,
             closing: false,
+            quit_requested: false,
+            window_visible: true,
             save_requested: false,
             shell,
             window: None,
             renderer: None,
             event_proxy: None,
+            hotkey_dispatch: None,
+            hotkey: None,
+            hotkey_display,
+            hotkey_status: None,
+            tray: None,
             font_catalog_started: false,
             modifiers: ModifiersState::empty(),
             clipboard: None,
@@ -203,6 +228,138 @@ impl JotrayApp {
     fn request_redraw(&self) {
         if let Some(window) = &self.window {
             window.inner().request_redraw();
+        }
+    }
+
+    fn set_hotkey_suspended(&self, suspended: bool) {
+        if let Some(controller) = &self.hotkey {
+            controller.set_suspended(suspended);
+        } else if let Some(dispatch) = &self.hotkey_dispatch {
+            dispatch.set_suspended(suspended);
+        }
+    }
+
+    fn update_global_hotkey(&mut self, spec: &str) -> bool {
+        let trimmed = spec.trim();
+        let canonical = if let Some(controller) = self.hotkey.as_mut() {
+            match controller.apply(trimmed) {
+                Ok(canonical) => canonical,
+                Err(error) => {
+                    tracing::warn!(%error, "Failed to apply custom global hotkey");
+                    self.hotkey_status = Some(concise_error(&error));
+                    return false;
+                }
+            }
+        } else if trimmed.is_empty() {
+            String::new()
+        } else {
+            match hotkey::parse_hotkey_spec(trimmed) {
+                Ok((canonical, _)) => canonical,
+                Err(error) => {
+                    self.hotkey_status = Some(concise_error(&error));
+                    return false;
+                }
+            }
+        };
+
+        self.session.set_hotkey_toggle(&canonical);
+        self.hotkey_display = hotkey::format_hotkey_display(&canonical);
+        self.hotkey_status = hotkey::platform_hotkey_hint(&canonical).map(str::to_owned);
+        if let Some(tray) = &self.tray {
+            tray.update_hotkey_label(&self.hotkey_display);
+        }
+        true
+    }
+
+    fn show_window(&mut self) {
+        self.window_visible = true;
+        if let Some(window) = &self.window {
+            if window.is_minimized() {
+                window.set_minimized(false);
+            }
+            window.set_visible(true);
+            window.request_focus();
+        }
+        self.window_focused = true;
+        self.occluded = false;
+        self.normalize_restored_focus();
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.set_occluded(false);
+            renderer.set_foreground(true);
+        }
+        self.reset_caret();
+        self.request_redraw();
+    }
+
+    fn hide_window(&mut self) {
+        self.cancel_ime_composition();
+        self.sidebar_dragging = false;
+        self.editor_drag = None;
+        self.drag_scrolled_at = None;
+        if let Err(error) = self.save_now() {
+            tracing::error!(%error, "Background save failed while hiding Jotray");
+        }
+        if let Some(window) = &self.window {
+            window.set_visible(false);
+        }
+        self.window_visible = false;
+        self.window_focused = false;
+        self.shell.editor_focused = false;
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.set_foreground(false);
+        }
+    }
+
+    fn toggle_window(&mut self) {
+        if self.window_visible && self.window_focused {
+            self.hide_window();
+        } else {
+            self.show_window();
+        }
+    }
+
+    fn begin_quit(&mut self, event_loop: &ActiveEventLoop) {
+        self.closing = true;
+        self.format_worker.cancel();
+        self.active_format_request = None;
+        self.format_status = None;
+        match self.save_now() {
+            Ok(()) => {
+                if !self.worker.is_busy() && !self.session.needs_save() {
+                    event_loop.exit();
+                }
+            }
+            Err(error) => {
+                self.closing = false;
+                // A failed save deliberately prevents exit and retains dirty state.
+                tracing::error!(%error, "Could not save notes; keeping Jotray open");
+                self.request_redraw();
+            }
+        }
+    }
+
+    fn handle_tray_action(&mut self, event_loop: &ActiveEventLoop, action: TrayAction) {
+        match action {
+            TrayAction::ToggleWindow => self.toggle_window(),
+            TrayAction::NewNote => {
+                self.show_window();
+                if let Err(error) = self.apply_ui_action(UiAction::NewDocument) {
+                    tracing::error!(%error, "Tray new-note action failed");
+                    self.action_error = Some(concise_error(&error));
+                }
+                self.request_redraw();
+            }
+            TrayAction::OpenSettings => {
+                self.show_window();
+                if !self.shell.settings_is_open() {
+                    if let Err(error) = self.apply_ui_action(UiAction::ToggleSettingsMenu) {
+                        tracing::error!(%error, "Tray settings action failed");
+                        self.action_error = Some(concise_error(&error));
+                    }
+                }
+                self.request_redraw();
+            }
+            TrayAction::Quit => self.begin_quit(event_loop),
         }
     }
 
@@ -466,7 +623,8 @@ impl JotrayApp {
         } else {
             String::new()
         };
-        let view = AppView::from_config(&self.session.model, &self.session.config)?;
+        let view = AppView::from_config(&self.session.model, &self.session.config)?
+            .with_global_hotkey(&self.hotkey_display, self.hotkey_status.as_deref());
         let drawn = self.shell.draw(renderer, &view, &status);
         if !drawn {
             self.request_redraw();
@@ -847,6 +1005,25 @@ impl JotrayApp {
                 self.request_redraw();
                 return Ok(());
             }
+            UiAction::StartRecordGlobalHotkey => {
+                if self.shell.is_recording_hotkey() {
+                    self.shell.stop_recording_hotkey();
+                    self.set_hotkey_suspended(false);
+                } else {
+                    self.hotkey_status = None;
+                    self.shell.start_recording_hotkey();
+                    self.set_hotkey_suspended(true);
+                }
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::ResetGlobalHotkey => {
+                self.shell.stop_recording_hotkey();
+                self.set_hotkey_suspended(false);
+                self.update_global_hotkey(hotkey::default_hotkey_spec());
+                self.request_redraw();
+                return Ok(());
+            }
             UiAction::FindClose => {
                 self.cancel_ime_composition();
                 self.shell.close_find();
@@ -875,6 +1052,9 @@ impl JotrayApp {
                 }
                 self.sidebar_dragging = false;
                 self.shell.apply_local(action);
+                if !self.shell.is_recording_hotkey() {
+                    self.set_hotkey_suspended(false);
+                }
                 if self.shell.settings_is_open() {
                     self.prepare_font_catalog()?;
                 }
@@ -978,7 +1158,7 @@ impl JotrayApp {
             _ => None,
         };
         if self.shell.settings_is_open() {
-            return self.handle_settings_key(logical_key, command, text);
+            return self.handle_settings_key(logical_key, physical_key, command, text);
         }
         if self.shell.language_menu_is_open() {
             return self.handle_language_menu_key(logical_key, command, text);
@@ -1424,6 +1604,9 @@ impl JotrayApp {
                 let next = !self.session.config.word_wrap;
                 self.apply_ui_action(UiAction::SetWordWrap(next))?;
             }
+            Command::Quit => {
+                self.quit_requested = true;
+            }
             Command::CloseTab if self.session.model.has_open_documents() => {
                 self.apply_ui_action(UiAction::CloseDocument(
                     self.session.model.workspace().current_document_index,
@@ -1459,19 +1642,56 @@ impl JotrayApp {
     fn handle_settings_key(
         &mut self,
         logical_key: &Key,
+        physical_key: PhysicalKey,
         command: Option<Command>,
         text: Option<&str>,
     ) -> Result<()> {
+        if self.shell.is_recording_hotkey() {
+            if matches!(logical_key, Key::Named(NamedKey::Escape)) {
+                self.shell.stop_recording_hotkey();
+                self.set_hotkey_suspended(false);
+                self.hotkey_status = None;
+                return Ok(());
+            }
+            if matches!(
+                logical_key,
+                Key::Named(NamedKey::Backspace | NamedKey::Delete)
+            ) && self.modifiers.is_empty()
+            {
+                self.update_global_hotkey("");
+                self.shell.stop_recording_hotkey();
+                self.set_hotkey_suspended(false);
+                return Ok(());
+            }
+            match hotkey::record_hotkey_from_winit(logical_key, physical_key, self.modifiers) {
+                Ok(None) => {}
+                Ok(Some(spec)) => {
+                    if self.update_global_hotkey(&spec) {
+                        self.shell.stop_recording_hotkey();
+                        self.set_hotkey_suspended(false);
+                    }
+                }
+                Err(error) => {
+                    self.hotkey_status = Some(concise_error(&error));
+                }
+            }
+            return Ok(());
+        }
         if matches!(logical_key, Key::Named(NamedKey::Escape)) {
             if self.shell.preedit.is_some() {
                 self.cancel_ime_composition();
             } else {
                 self.shell.dismiss_overlays();
+                self.set_hotkey_suspended(false);
                 self.normalize_restored_focus();
             }
             return Ok(());
         }
         match command {
+            Some(Command::Quit) => {
+                self.quit_requested = true;
+                return Ok(());
+            }
             Some(Command::Settings) => return self.apply_ui_action(UiAction::CloseSettings),
             Some(Command::Search | Command::Find) => {
                 return self.apply_ui_action(UiAction::FocusSettingsSearch);
@@ -1891,6 +2111,12 @@ impl ApplicationHandler<AppEvent> for JotrayApp {
                     self.request_redraw();
                 }
             }
+            AppEvent::GlobalHotkeyToggle => {
+                if !self.shell.is_recording_hotkey() {
+                    self.toggle_window();
+                }
+            }
+            AppEvent::Tray(action) => self.handle_tray_action(event_loop, action),
         }
     }
 
@@ -1898,10 +2124,19 @@ impl ApplicationHandler<AppEvent> for JotrayApp {
         if self.window.is_some() {
             return;
         }
-        let window = match Window::new(
+        let saved_position = if self.session.config.remember_window_position {
+            self.session
+                .config
+                .window_x
+                .zip(self.session.config.window_y)
+        } else {
+            None
+        };
+        let window = match Window::new_at(
             event_loop,
             self.session.config.window_width,
             self.session.config.window_height,
+            saved_position,
         ) {
             Ok(window) => window,
             Err(error) => {
@@ -1927,6 +2162,45 @@ impl ApplicationHandler<AppEvent> for JotrayApp {
         renderer.resize();
         self.renderer = Some(renderer);
         self.window = Some(window);
+        self.window_visible = true;
+
+        if let Some(dispatch) = self.hotkey_dispatch.clone() {
+            match GlobalHotkeyController::new(dispatch) {
+                Ok(mut controller) => {
+                    let configured = self.session.config.hotkey_toggle.clone();
+                    match controller.apply(&configured) {
+                        Ok(canonical) => {
+                            self.session.set_hotkey_toggle(&canonical);
+                            self.hotkey_display = hotkey::format_hotkey_display(&canonical);
+                            self.hotkey_status =
+                                hotkey::platform_hotkey_hint(&canonical).map(str::to_owned);
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "Could not register configured global hotkey");
+                            self.hotkey_status = Some(concise_error(&error));
+                        }
+                    }
+                    self.hotkey = Some(controller);
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "Global hotkey manager unavailable");
+                    self.hotkey_status = Some(concise_error(&error));
+                }
+            }
+        }
+
+        if let Some(proxy) = self.event_proxy.clone() {
+            match TrayController::new(&self.hotkey_display, move |action| {
+                let _ = proxy.send_event(AppEvent::Tray(action));
+            }) {
+                Ok(tray) => {
+                    self.tray = Some(tray);
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "System tray / menu bar icon unavailable");
+                }
+            }
+        }
         if !self.session.config.editor_font_family.is_empty()
             || !self.session.config.ui_font_family.is_empty()
         {
@@ -1954,22 +2228,17 @@ impl ApplicationHandler<AppEvent> for JotrayApp {
         let language_detection_pending_before = self.session.model.has_pending_language_detection();
         let result = match event {
             WindowEvent::CloseRequested => {
-                self.closing = true;
-                self.format_worker.cancel();
-                self.active_format_request = None;
-                self.format_status = None;
-                match self.save_now() {
-                    Ok(()) => {
-                        if !self.worker.is_busy() && !self.session.needs_save() {
-                            event_loop.exit();
-                        }
-                    }
-                    Err(error) => {
-                        self.closing = false;
-                        // A failed save deliberately prevents exit and retains dirty state.
-                        tracing::error!(%error, "Could not save notes; keeping Jotray open");
-                        self.request_redraw();
-                    }
+                if self.tray.is_some() && !self.closing {
+                    self.hide_window();
+                } else {
+                    self.begin_quit(event_loop);
+                }
+                Ok(())
+            }
+            WindowEvent::Moved(position) => {
+                let minimized = self.window.as_ref().is_some_and(Window::is_minimized);
+                if self.window_visible && !minimized {
+                    self.session.set_window_position(position.x, position.y);
                 }
                 Ok(())
             }
@@ -2202,6 +2471,10 @@ impl ApplicationHandler<AppEvent> for JotrayApp {
             language_detection_revision_before,
             language_detection_pending_before,
         );
+        if self.quit_requested {
+            self.quit_requested = false;
+            self.begin_quit(event_loop);
+        }
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
@@ -3349,6 +3622,84 @@ mod tests {
         app.apply_ui_action(UiAction::FindClose)?;
         assert!(!app.shell.find_is_open());
         assert!(app.shell.editor_focused);
+        Ok(())
+    }
+
+    #[test]
+    fn custom_global_hotkey_recording_window_geometry_and_visibility_toggle_work() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut app = offscreen_app(directory.path())?;
+
+        // 1. Open settings -> Shortcuts page and verify the global hotkey controls render.
+        app.apply_ui_action(UiAction::ToggleSettingsMenu)?;
+        app.apply_ui_action(UiAction::SelectSettingsPage(
+            jotray_ui::SettingsPage::Shortcuts,
+        ))?;
+        app.redraw()?;
+        assert!(app
+            .shell
+            .hit_regions()
+            .iter()
+            .any(|(_, target)| *target == UiAction::StartRecordGlobalHotkey));
+        assert!(app
+            .shell
+            .hit_regions()
+            .iter()
+            .any(|(_, target)| *target == UiAction::ResetGlobalHotkey));
+
+        // 2. Record a custom global hotkey (Cmd+Alt+J) and persist it.
+        app.apply_ui_action(UiAction::StartRecordGlobalHotkey)?;
+        assert!(app.shell.is_recording_hotkey());
+        app.modifiers = ModifiersState::SUPER | ModifiersState::ALT;
+        app.handle_key_input(
+            &Key::Character("j".into()),
+            PhysicalKey::Code(KeyCode::KeyJ),
+            None,
+        )?;
+        assert!(!app.shell.is_recording_hotkey());
+        assert_eq!(app.session.config.hotkey_toggle, "Cmd+Alt+J");
+        assert!(app.hotkey_status.is_none());
+
+        // 3. Persist window size & position and verify round-trip reload.
+        app.session.set_window_size(1120, 760);
+        app.session.set_window_position(140, 96);
+        assert!(app.session.save()?);
+
+        let reloaded = PersistentSession::load(Some(directory.path()))?;
+        assert_eq!(reloaded.config.hotkey_toggle, "Cmd+Alt+J");
+        assert_eq!(reloaded.config.window_width, 1120);
+        assert_eq!(reloaded.config.window_height, 760);
+        assert_eq!(reloaded.config.window_x, Some(140));
+        assert_eq!(reloaded.config.window_y, Some(96));
+
+        // 4. Clearing via Backspace disables the hotkey; Reset restores platform default.
+        app.apply_ui_action(UiAction::StartRecordGlobalHotkey)?;
+        app.modifiers = ModifiersState::empty();
+        app.handle_key_input(
+            &Key::Named(NamedKey::Backspace),
+            PhysicalKey::Code(KeyCode::Backspace),
+            None,
+        )?;
+        assert!(!app.shell.is_recording_hotkey());
+        assert_eq!(app.session.config.hotkey_toggle, "");
+        assert_eq!(app.hotkey_display, "未设置");
+
+        app.apply_ui_action(UiAction::ResetGlobalHotkey)?;
+        assert_eq!(
+            app.session.config.hotkey_toggle,
+            hotkey::default_hotkey_spec()
+        );
+
+        // 5. Close settings and verify toggle_window hides and restores visibility.
+        app.apply_ui_action(UiAction::CloseSettings)?;
+        assert!(app.window_visible);
+        app.window_focused = true;
+        app.toggle_window();
+        assert!(!app.window_visible);
+        assert!(!app.window_focused);
+        app.toggle_window();
+        assert!(app.window_visible);
+        assert!(app.window_focused);
         Ok(())
     }
 }

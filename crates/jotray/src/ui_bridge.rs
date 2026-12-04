@@ -74,6 +74,8 @@ pub struct AppView<'a> {
     show_line_numbers: bool,
     word_wrap: bool,
     typography: TypographyOptions<'a>,
+    global_hotkey_display: &'a str,
+    global_hotkey_status: Option<&'a str>,
     editor_text: Option<EditorText<'a>>,
 }
 
@@ -93,8 +95,17 @@ impl<'a> AppView<'a> {
             show_line_numbers: true,
             word_wrap: EditorOptions::default().word_wrap,
             typography: TypographyOptions::default(),
+            global_hotkey_display: "",
+            global_hotkey_status: None,
             editor_text,
         })
+    }
+
+    /// Attach the formatted global hotkey label and optional status message for settings UI.
+    pub fn with_global_hotkey(mut self, display: &'a str, status: Option<&'a str>) -> Self {
+        self.global_hotkey_display = display;
+        self.global_hotkey_status = status;
+        self
     }
 
     /// Project persisted display settings without exposing storage types to the UI.
@@ -191,6 +202,14 @@ impl UiModel for AppView<'_> {
 
     fn shortcuts(&self) -> &[ShortcutView<'static>] {
         crate::shortcuts::SHORTCUTS
+    }
+
+    fn global_hotkey_display(&self) -> &str {
+        self.global_hotkey_display
+    }
+
+    fn global_hotkey_status(&self) -> Option<&str> {
+        self.global_hotkey_status
     }
 
     fn typography(&self) -> TypographyOptions<'_> {

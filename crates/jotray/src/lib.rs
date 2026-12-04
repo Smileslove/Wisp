@@ -2,11 +2,13 @@
 
 pub mod cli;
 mod format_worker;
+mod hotkey;
 pub mod model;
 pub mod preview;
 mod runtime;
 pub mod save;
 mod shortcuts;
+mod tray;
 pub mod ui_bridge;
 
 use anyhow::Result;

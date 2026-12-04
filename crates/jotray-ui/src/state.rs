@@ -292,6 +292,7 @@ pub(crate) struct SettingsState {
     pub(crate) ui_font_size: u32,
     pub(crate) last_card: Rect,
     pub(crate) last_body: Rect,
+    pub(crate) recording_hotkey: bool,
     choice_return: Option<ChoiceReturn>,
     before: FocusSnapshot,
 }
@@ -316,6 +317,7 @@ impl Default for SettingsState {
             ui_font_size: 14,
             last_card: Rect::default(),
             last_body: Rect::default(),
+            recording_hotkey: false,
             choice_return: None,
             before: FocusSnapshot::default(),
         }
@@ -1300,6 +1302,7 @@ impl ShellState {
                 if self.settings.open {
                     self.settings.close_choice();
                     self.settings.selected = page;
+                    self.settings.recording_hotkey = false;
                     self.settings.query.clear();
                     self.settings.query_all_selected = false;
                     self.settings.focused = SettingsFocus::Page(page);
@@ -1316,6 +1319,7 @@ impl ShellState {
                         self.settings.font_picker.query_all_selected = false;
                     } else {
                         self.settings.search_focused = true;
+                        self.settings.recording_hotkey = false;
                         self.settings.focused = SettingsFocus::Search;
                         self.settings.query_all_selected = false;
                         self.settings.close_choice();
@@ -1590,6 +1594,27 @@ impl ShellState {
     /// Whether the modal settings panel is currently open.
     pub fn settings_is_open(&self) -> bool {
         self.settings.open
+    }
+
+    /// Whether the settings shortcuts page is currently recording a custom global hotkey.
+    pub fn is_recording_hotkey(&self) -> bool {
+        self.settings.open && self.settings.recording_hotkey
+    }
+
+    /// Enter keyboard recording mode for the customizable global toggle hotkey.
+    pub fn start_recording_hotkey(&mut self) {
+        if self.settings.open {
+            self.settings.recording_hotkey = true;
+            self.settings.search_focused = false;
+            self.settings.query_all_selected = false;
+            self.settings.close_choice();
+            self.clear_preedit();
+        }
+    }
+
+    /// Exit keyboard recording mode for the global toggle hotkey.
+    pub fn stop_recording_hotkey(&mut self) {
+        self.settings.recording_hotkey = false;
     }
 
     /// Whether keyboard and IME text currently belong to settings search.
@@ -2084,6 +2109,7 @@ impl ShellState {
         self.settings.query.clear();
         self.settings.query_all_selected = false;
         self.settings.search_focused = false;
+        self.settings.recording_hotkey = false;
         self.settings.scroll_y = 0.0;
         self.settings.max_scroll_y = 0.0;
         self.settings.choice = None;

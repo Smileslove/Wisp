@@ -332,6 +332,14 @@ pub trait UiModel {
     fn shortcuts(&self) -> &[ShortcutView<'static>] {
         &[]
     }
+    /// Formatted global toggle hotkey displayed in the shortcuts settings page.
+    fn global_hotkey_display(&self) -> &str {
+        ""
+    }
+    /// Optional status or registration error for the global toggle hotkey.
+    fn global_hotkey_status(&self) -> Option<&str> {
+        None
+    }
     /// Number of search results for the shell's current query.
     fn search_result_count(&self) -> usize;
     /// Borrow one search result by result-list index.

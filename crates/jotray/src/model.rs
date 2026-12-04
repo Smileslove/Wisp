@@ -2007,6 +2007,26 @@ impl PersistentSession {
         }
     }
 
+    /// Store the physical outer window position for the next launch.
+    pub fn set_window_position(&mut self, x: i32, y: i32) {
+        if !self.config.remember_window_position {
+            return;
+        }
+        if (self.config.window_x, self.config.window_y) != (Some(x), Some(y)) {
+            self.config.set_window_position(x, y);
+            self.config_revision += 1;
+        }
+    }
+
+    /// Store the customized global toggle hotkey string (empty disables it).
+    pub fn set_hotkey_toggle(&mut self, hotkey: impl Into<String>) {
+        let next = hotkey.into();
+        if self.config.hotkey_toggle != next {
+            self.config.hotkey_toggle = next;
+            self.config_revision += 1;
+        }
+    }
+
     /// Configured autosave interval with a nonzero lower bound.
     pub fn auto_save_interval(&self) -> Duration {
         Duration::from_millis(u64::from(self.config.auto_save_ms.max(1)))

@@ -47,12 +47,16 @@ pub enum UiAction {
     CloseSettings,
     /// Select one of the settings panel's three pages.
     SelectSettingsPage(SettingsPage),
-    /// Move keyboard and IME focus to the settings search field.
+    /// Focus the settings search field.
     FocusSettingsSearch,
     /// Clear the settings search query.
     ClearSettingsSearch,
     /// Open or close a select-style settings choice list.
     ToggleSettingsChoice(SettingsChoice),
+    /// Enter keyboard recording mode for the customizable global toggle hotkey.
+    StartRecordGlobalHotkey,
+    /// Restore the platform default global toggle hotkey.
+    ResetGlobalHotkey,
     /// Show or hide the complete sidebar island.
     ToggleSidebar,
     /// Create a new workspace document.
