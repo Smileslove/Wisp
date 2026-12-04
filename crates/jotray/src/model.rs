@@ -1271,6 +1271,72 @@ impl AppModel {
         &self.open_document_ids
     }
 
+    /// Restore previously persisted open tab IDs in display order, ignoring any
+    /// deleted or duplicate IDs and ensuring the active document is an open tab.
+    pub fn restore_open_document_ids(&mut self, saved_ids: &[String]) {
+        if saved_ids.is_empty() {
+            return;
+        }
+        let mut seen = HashSet::new();
+        let mut valid = Vec::new();
+        for id in saved_ids {
+            if self.workspace.documents.iter().any(|doc| &doc.id == id) && seen.insert(id.as_str())
+            {
+                valid.push(id.clone());
+            }
+        }
+        if valid.is_empty() {
+            return;
+        }
+        self.open_document_ids = valid;
+        let current_is_open = self
+            .workspace
+            .current_document()
+            .is_some_and(|doc| self.open_document_ids.iter().any(|id| id == &doc.id));
+        if !current_is_open {
+            if let Some(first_id) = self.open_document_ids.first() {
+                if let Some(index) = self
+                    .workspace
+                    .documents
+                    .iter()
+                    .position(|doc| &doc.id == first_id)
+                {
+                    let _ = self.select_document(index);
+                }
+            }
+        }
+    }
+
+    /// Return the active editor caret `(line, column)`, or `(0, 0)` when unavailable.
+    pub fn active_cursor_position(&self) -> (usize, usize) {
+        self.editor()
+            .map(|editor| editor.selection.end)
+            .unwrap_or((0, 0))
+    }
+
+    /// Restore the active editor caret `(line, column)`, safely clamped to document bounds.
+    pub fn restore_cursor_position(&mut self, line: usize, column: usize) {
+        if let Ok(editor) = self.editor_mut() {
+            let max_line = editor.content.len_lines().saturating_sub(1);
+            let target_line = line.min(max_line);
+            let line_len = editor
+                .content
+                .get_line(target_line)
+                .map(|slice| {
+                    let mut len = slice.len_chars();
+                    if len > 0 && slice.char(len - 1) == '\n' {
+                        len -= 1;
+                        if len > 0 && slice.char(len - 1) == '\r' {
+                            len -= 1;
+                        }
+                    }
+                    len
+                })
+                .unwrap_or(0);
+            editor.move_cursor_to((target_line, column.min(line_len)));
+        }
+    }
+
     /// Close a tab while retaining its content, selection, and undo history.
     pub fn close_document(&mut self, index: usize) -> Result<bool> {
         let id = self
@@ -1902,7 +1968,7 @@ impl PersistentSession {
             }
         };
 
-        let (model, new_workspace) = match config.last_workspace_id.as_deref() {
+        let (mut model, new_workspace) = match config.last_workspace_id.as_deref() {
             Some(id) => {
                 let workspace = storage.load_workspace(id).with_context(|| {
                     format!(
@@ -1913,6 +1979,10 @@ impl PersistentSession {
             }
             None => (AppModel::empty()?, true),
         };
+        if !new_workspace {
+            model.restore_open_document_ids(&config.open_tab_ids);
+            model.restore_cursor_position(config.last_cursor_line, config.last_cursor_column);
+        }
 
         // Do not persist here. Merely diagnosing bad data must be non-destructive.
         let invalid_indent = ![0, 2, 4, 8].contains(&config.indent_spaces);
@@ -2135,6 +2205,31 @@ impl PersistentSession {
     pub fn set_follow_cursor_screen(&mut self, follow: bool) {
         if self.config.follow_cursor_screen != follow {
             self.config.follow_cursor_screen = follow;
+            self.config_revision += 1;
+        }
+    }
+
+    /// Persist whether Jotray launches automatically at OS login.
+    pub fn set_launch_at_login(&mut self, enabled: bool) {
+        if self.config.launch_at_login != enabled {
+            self.config.launch_at_login = enabled;
+            self.config_revision += 1;
+        }
+    }
+
+    /// Snapshot open tab order, active cursor position, and collapsed block IDs into config.
+    pub fn sync_session_state(&mut self, collapsed_block_ids: Vec<String>) {
+        let open_tabs = self.model.open_document_ids().to_vec();
+        let (cursor_line, cursor_column) = self.model.active_cursor_position();
+        if self.config.open_tab_ids != open_tabs
+            || self.config.last_cursor_line != cursor_line
+            || self.config.last_cursor_column != cursor_column
+            || self.config.collapsed_block_ids != collapsed_block_ids
+        {
+            self.config.open_tab_ids = open_tabs;
+            self.config.last_cursor_line = cursor_line;
+            self.config.last_cursor_column = cursor_column;
+            self.config.collapsed_block_ids = collapsed_block_ids;
             self.config_revision += 1;
         }
     }

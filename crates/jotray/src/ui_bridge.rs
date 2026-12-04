@@ -157,6 +157,7 @@ impl<'a> AppView<'a> {
         view.window_options = WindowOptions {
             always_on_top: config.always_on_top,
             follow_cursor_screen: config.follow_cursor_screen,
+            launch_at_login: config.launch_at_login,
         };
         view.typography = TypographyOptions {
             editor_font_family: &config.editor_font_family,

@@ -214,6 +214,8 @@ pub enum UiAction {
     SetAlwaysOnTop(bool),
     /// Enable or disable moving the window to the cursor's display on popup.
     SetFollowCursorScreen(bool),
+    /// Enable or disable automatic launch at OS login.
+    SetLaunchAtLogin(bool),
     /// Place the editor selection in the active document.
     EditorPosition {
         /// Block index within the active document.

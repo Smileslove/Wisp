@@ -527,6 +527,7 @@ fn draw_body(
                         SettingKind::Sidebar,
                         SettingKind::AlwaysOnTop,
                         SettingKind::FollowCursorScreen,
+                        SettingKind::LaunchAtLogin,
                         SettingKind::UiFont,
                         SettingKind::UiFontSize,
                     ],
@@ -629,6 +630,7 @@ fn draw_search_results(
                 SettingKind::Sidebar,
                 SettingKind::AlwaysOnTop,
                 SettingKind::FollowCursorScreen,
+                SettingKind::LaunchAtLogin,
                 SettingKind::UiFont,
                 SettingKind::UiFontSize,
             ][..],
@@ -798,6 +800,7 @@ fn draw_setting_row(
         SettingKind::Sidebar => ("显示侧栏", "显示笔记与搜索区域"),
         SettingKind::AlwaysOnTop => ("始终置顶", "悬浮于其他应用与全屏窗口之上"),
         SettingKind::FollowCursorScreen => ("跟随鼠标屏幕", "呼出时自动移至鼠标所在显示器"),
+        SettingKind::LaunchAtLogin => ("开机自动启动", "登录系统后自动在菜单栏后台启动"),
         SettingKind::UiFont => ("界面字体", "使用已安装的系统字体"),
         SettingKind::UiFontSize => ("界面字号", "10–24"),
         SettingKind::EditorFont => ("正文字体", "中文 Aa 0123"),
@@ -811,6 +814,7 @@ fn draw_setting_row(
         SettingKind::Sidebar
         | SettingKind::AlwaysOnTop
         | SettingKind::FollowCursorScreen
+        | SettingKind::LaunchAtLogin
         | SettingKind::LineNumbers
         | SettingKind::WordWrap => metrics.scale(40.0),
         SettingKind::UiFont | SettingKind::EditorFont => metrics.scale(176.0),
@@ -892,6 +896,17 @@ fn draw_setting_row(
             state.settings.window_options.follow_cursor_screen,
             state.settings.keyboard && state.settings.focused == SettingsFocus::FollowCursorScreen,
             HitTarget::SetFollowCursorScreen(!state.settings.window_options.follow_cursor_screen),
+            palette,
+            clip,
+            hits,
+        ),
+        SettingKind::LaunchAtLogin => draw_toggle(
+            frame,
+            control,
+            metrics,
+            state.settings.window_options.launch_at_login,
+            state.settings.keyboard && state.settings.focused == SettingsFocus::LaunchAtLogin,
+            HitTarget::SetLaunchAtLogin(!state.settings.window_options.launch_at_login),
             palette,
             clip,
             hits,

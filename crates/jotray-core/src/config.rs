@@ -74,6 +74,26 @@ pub struct Config {
     /// Whether toggling the window moves it to the screen currently containing the mouse cursor
     #[serde(default = "default_true")]
     pub follow_cursor_screen: bool,
+
+    /// Whether Jotray registers to launch automatically when signing into the OS
+    #[serde(default)]
+    pub launch_at_login: bool,
+
+    /// Persisted open document tab IDs in display order for session restoration
+    #[serde(default)]
+    pub open_tab_ids: Vec<String>,
+
+    /// Last active block cursor line (0-based) for session restoration
+    #[serde(default)]
+    pub last_cursor_line: usize,
+
+    /// Last active block cursor column (0-based Unicode scalar offset) for session restoration
+    #[serde(default)]
+    pub last_cursor_column: usize,
+
+    /// Stable block IDs that were collapsed in the previous session
+    #[serde(default)]
+    pub collapsed_block_ids: Vec<String>,
 }
 
 impl Default for Config {
@@ -102,6 +122,11 @@ impl Default for Config {
             window_y: None,
             always_on_top: true,
             follow_cursor_screen: true,
+            launch_at_login: false,
+            open_tab_ids: Vec::new(),
+            last_cursor_line: 0,
+            last_cursor_column: 0,
+            collapsed_block_ids: Vec::new(),
         }
     }
 }

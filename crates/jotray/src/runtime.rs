@@ -3,6 +3,7 @@
 //! Dependencies: `jotray-ui` provides layout, drawing, hit testing, and the native window;
 //! this module owns keyboard semantics, clipboard access, persistence, and event routing.
 
+use crate::autostart;
 use crate::diff::{self, DiffOptions, DiffResult};
 use crate::format_worker::{FormatJob, FormatToken, FormatWorker};
 use crate::hotkey::{self, GlobalHotkeyController, HotkeyDispatchState};
@@ -69,7 +70,8 @@ pub fn run_desktop(data_dir: Option<PathBuf>) -> Result<()> {
         }
     };
 
-    let session = PersistentSession::load(data_dir.as_deref())?;
+    let mut session = PersistentSession::load(data_dir.as_deref())?;
+    session.config.launch_at_login = autostart::is_enabled();
     let event_loop = EventLoop::<AppEvent>::with_user_event()
         .build()
         .context("failed to create the native event loop")?;
@@ -113,6 +115,8 @@ pub fn run_desktop(data_dir: Option<PathBuf>) -> Result<()> {
         }
         Err(error) => Some(error),
     };
+    app.session
+        .sync_session_state(app.shell.collapsed_block_ids());
     if app.session.needs_save() {
         app.session
             .save()
@@ -208,6 +212,7 @@ impl JotrayApp {
         let theme = theme_from_config(&session.config.theme);
         let mut shell = ShellState::new(theme);
         shell.sidebar_visible = session.config.sidebar_visible;
+        shell.restore_collapsed_blocks(&session.config.collapsed_block_ids);
         let now = Instant::now();
         let language_detection_due = session
             .model
@@ -453,6 +458,8 @@ impl JotrayApp {
     }
 
     fn save_now(&mut self) -> Result<()> {
+        self.session
+            .sync_session_state(self.shell.collapsed_block_ids());
         self.save_requested = true;
         if self.worker.is_busy() {
             return Ok(());
@@ -933,6 +940,19 @@ impl JotrayApp {
             UiAction::SetFollowCursorScreen(enabled) => {
                 self.session.set_follow_cursor_screen(enabled);
             }
+            UiAction::SetLaunchAtLogin(enabled) => match autostart::set_enabled(enabled) {
+                Ok(()) => {
+                    self.session.set_launch_at_login(enabled);
+                    self.format_status = Some(if enabled {
+                        "已开启开机自动启动".to_owned()
+                    } else {
+                        "已关闭开机自动启动".to_owned()
+                    });
+                }
+                Err(error) => {
+                    self.action_error = Some(concise_error(&error));
+                }
+            },
             UiAction::CloseDocument(index) => {
                 self.cancel_ime_composition();
                 self.session.model.close_document(index)?;
@@ -4759,6 +4779,55 @@ mod tests {
         assert!(saved_note.contains("- port = 3000"));
         assert!(saved_note.contains("+ port = 8080"));
         assert!(saved_note.contains("+ extra"));
+        Ok(())
+    }
+
+    #[test]
+    fn session_state_restores_tabs_cursor_and_collapsed_blocks_across_restart() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let (reordered_tabs, collapsed_id) = {
+            let session = PersistentSession::load(Some(directory.path()))?;
+            let mut app =
+                JotrayApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+
+            app.session
+                .model
+                .insert("note one line 0\nnote one line 1")?;
+            app.apply_ui_action(UiAction::NewBlock)?;
+            app.session.model.insert("block 1 line 0\nblock 1 line 1")?;
+            app.apply_ui_action(UiAction::ToggleCollapseBlock(0))?;
+
+            // Create two more notes, close one, and reorder the remaining tabs
+            app.apply_ui_action(UiAction::NewDocument)?;
+            app.session.model.insert("second note\nhello jotray")?;
+            app.apply_ui_action(UiAction::NewDocument)?;
+            app.session.model.insert("third note")?;
+            app.apply_ui_action(UiAction::CloseDocument(2))?;
+            app.apply_ui_action(UiAction::ReorderDocument { from: 1, to: 0 })?;
+
+            // Place active cursor at (1, 6) inside the active note ("second note\nhello jotray")
+            app.session.model.select_document(1)?;
+            app.session.model.move_cursor_to(1, 6)?;
+
+            let collapsed_id = app.session.model.workspace().documents[0].blocks[0]
+                .id
+                .clone();
+            let tabs = app.session.model.open_document_ids().to_vec();
+            app.session
+                .sync_session_state(app.shell.collapsed_block_ids());
+            app.session.save()?;
+            (tabs, collapsed_id)
+        };
+
+        // Reload in a brand-new session and verify full restoration
+        let reloaded = PersistentSession::load(Some(directory.path()))?;
+        let app2 = JotrayApp::new(reloaded, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+        assert_eq!(
+            app2.session.model.open_document_ids(),
+            reordered_tabs.as_slice()
+        );
+        assert_eq!(app2.session.model.active_cursor_position(), (1, 6));
+        assert!(app2.shell.is_block_collapsed(&collapsed_id));
         Ok(())
     }
 }

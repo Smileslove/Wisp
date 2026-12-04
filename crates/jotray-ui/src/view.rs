@@ -214,6 +214,8 @@ pub struct WindowOptions {
     pub always_on_top: bool,
     /// Whether showing the window follows the display containing the mouse cursor.
     pub follow_cursor_screen: bool,
+    /// Whether Jotray launches automatically at OS login.
+    pub launch_at_login: bool,
 }
 
 impl Default for WindowOptions {
@@ -221,6 +223,7 @@ impl Default for WindowOptions {
         Self {
             always_on_top: true,
             follow_cursor_screen: true,
+            launch_at_login: false,
         }
     }
 }

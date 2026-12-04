@@ -80,6 +80,7 @@ pub(crate) enum SettingKind {
     Sidebar,
     AlwaysOnTop,
     FollowCursorScreen,
+    LaunchAtLogin,
     UiFont,
     UiFontSize,
     EditorFont,
@@ -96,6 +97,7 @@ impl SettingKind {
             | Self::Sidebar
             | Self::AlwaysOnTop
             | Self::FollowCursorScreen
+            | Self::LaunchAtLogin
             | Self::UiFont
             | Self::UiFontSize => SettingsPage::Appearance,
             Self::EditorFont
@@ -144,6 +146,18 @@ pub(crate) fn setting_matches_query(setting: SettingKind, query: &str) -> bool {
             "screen",
             "display",
             "follow cursor",
+        ],
+        SettingKind::LaunchAtLogin => &[
+            "外观",
+            "窗口",
+            "开机自动启动",
+            "开机自启",
+            "登录启动",
+            "自动启动",
+            "launch",
+            "login",
+            "autostart",
+            "startup",
         ],
         SettingKind::UiFont => &["外观", "界面字体", "字体", "interface font", "ui font"],
         SettingKind::UiFontSize => &[
@@ -265,6 +279,7 @@ pub(crate) enum SettingsFocus {
     Sidebar,
     AlwaysOnTop,
     FollowCursorScreen,
+    LaunchAtLogin,
     UiFont,
     UiFontSizeDecrease,
     UiFontSizeIncrease,
@@ -609,6 +624,9 @@ impl SettingsState {
         if visible(SettingKind::FollowCursorScreen) {
             values.push(SettingsFocus::FollowCursorScreen);
         }
+        if visible(SettingKind::LaunchAtLogin) {
+            values.push(SettingsFocus::LaunchAtLogin);
+        }
         if visible(SettingKind::UiFont) {
             values.push(SettingsFocus::UiFont);
         }
@@ -653,6 +671,9 @@ impl SettingsState {
             }
             SettingsFocus::FollowCursorScreen => {
                 HitTarget::SetFollowCursorScreen(!self.window_options.follow_cursor_screen)
+            }
+            SettingsFocus::LaunchAtLogin => {
+                HitTarget::SetLaunchAtLogin(!self.window_options.launch_at_login)
             }
             SettingsFocus::UiFont => HitTarget::ToggleSettingsChoice(SettingsChoice::UiFont),
             SettingsFocus::UiFontSizeDecrease if ui_size > 10 => {
@@ -726,6 +747,7 @@ impl SettingsState {
             HitTarget::ToggleSidebar => SettingsFocus::Sidebar,
             HitTarget::SetAlwaysOnTop(_) => SettingsFocus::AlwaysOnTop,
             HitTarget::SetFollowCursorScreen(_) => SettingsFocus::FollowCursorScreen,
+            HitTarget::SetLaunchAtLogin(_) => SettingsFocus::LaunchAtLogin,
             HitTarget::ToggleSettingsChoice(SettingsChoice::UiFont) => SettingsFocus::UiFont,
             HitTarget::SetUiFontSize(value) if value < self.ui_font_size.clamp(10, 24) => {
                 SettingsFocus::UiFontSizeDecrease
@@ -763,6 +785,7 @@ impl SettingsState {
             SettingsFocus::Sidebar => Some(SettingKind::Sidebar),
             SettingsFocus::AlwaysOnTop => Some(SettingKind::AlwaysOnTop),
             SettingsFocus::FollowCursorScreen => Some(SettingKind::FollowCursorScreen),
+            SettingsFocus::LaunchAtLogin => Some(SettingKind::LaunchAtLogin),
             SettingsFocus::UiFont => Some(SettingKind::UiFont),
             SettingsFocus::UiFontSizeDecrease | SettingsFocus::UiFontSizeIncrease => {
                 Some(SettingKind::UiFontSize)
@@ -795,6 +818,7 @@ impl SettingsState {
                     SettingKind::Sidebar,
                     SettingKind::AlwaysOnTop,
                     SettingKind::FollowCursorScreen,
+                    SettingKind::LaunchAtLogin,
                     SettingKind::UiFont,
                     SettingKind::UiFontSize,
                 ][..],
@@ -2505,6 +2529,23 @@ impl ShellState {
     /// Ensure `block_id` is expanded, returning `true` if its state changed.
     pub fn expand_block(&mut self, block_id: &str) -> bool {
         self.collapsed_blocks.remove(block_id)
+    }
+
+    /// Return all currently collapsed block IDs in deterministic sorted order.
+    pub fn collapsed_block_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self.collapsed_blocks.iter().cloned().collect();
+        ids.sort();
+        ids
+    }
+
+    /// Restore collapsed block IDs from a previous session.
+    pub fn restore_collapsed_blocks(&mut self, ids: &[String]) {
+        self.collapsed_blocks.clear();
+        for id in ids {
+            if !id.is_empty() {
+                self.collapsed_blocks.insert(id.clone());
+            }
+        }
     }
 
     /// Whether the floating in-block find/replace bar is visible.
