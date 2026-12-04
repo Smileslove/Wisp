@@ -127,30 +127,11 @@ impl Storage {
         location::default_path()
     }
 
-    /// Create storage at the default location.
-    ///
-    /// When the default directory is absent or completely empty, this preserves
-    /// the first populated legacy Fleek directory while migrating a complete copy.
-    /// The system-local `Fleek`/`fleek` directory takes priority over `~/.fleek`.
-    #[allow(clippy::should_implement_trait)] // Resolving the home directory can fail, so this constructor is fallible.
+    /// Create storage at Wisp's platform-local default location.
+    #[allow(clippy::should_implement_trait)] // Resolving the data directory can fail, so this constructor is fallible.
     pub fn default() -> Result<Self> {
         let path = Self::default_path()?;
-        let legacy_paths = location::legacy_paths()?;
-        let legacy_paths = [
-            legacy_paths[0].as_path(),
-            legacy_paths[1].as_path(),
-            legacy_paths[2].as_path(),
-        ];
-        Self::default_from_candidates(&path, &legacy_paths)
-    }
-
-    #[cfg(test)]
-    fn default_at(path: &Path, legacy_path: &Path) -> Result<Self> {
-        Self::default_from_candidates(path, &[legacy_path])
-    }
-
-    fn default_from_candidates(path: &Path, legacy_paths: &[&Path]) -> Result<Self> {
-        location::initialize_default(path, legacy_paths, || Self::new(path))
+        Self::new(&path)
     }
 
     /// Prepare an owned save snapshot.
