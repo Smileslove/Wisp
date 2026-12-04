@@ -615,14 +615,13 @@ fn offscreen_blocks_route_padding_empty_rows_boundaries_and_caret_after_scroll()
         let mut renderer =
             UiRenderer::offscreen(width, height, scale, shell.theme).map_err(anyhow::Error::msg)?;
         let hits = render_shell(&model, &mut shell, &mut renderer, 4)?;
-        let layout = shell.layout(width, height);
         assert!(shell.max_scroll_y() > 0.0);
 
         let first_block = hit_rect(&hits, UiAction::SelectBlock(0))?;
         let first_row = editor_row_rect(&hits, 0, 0)?;
         let first_last_row = editor_row_rect(&hits, 0, 2)?;
-        assert!(first_row.y > first_block.y);
-        assert!(first_last_row.bottom() < first_block.bottom());
+        assert!((first_row.y - first_block.y).abs() < 0.01);
+        assert!((first_last_row.bottom() - first_block.bottom()).abs() < 0.01);
         assert_eq!(
             click_target(
                 &mut shell,
@@ -639,18 +638,6 @@ fn offscreen_blocks_route_padding_empty_rows_boundaries_and_caret_after_scroll()
                 column: 0,
             }
         );
-        let first_x = first_block.x + first_block.w * 0.75;
-        assert_eq!(
-            shell.pointer_down(first_x, (first_block.y + first_row.y) / 2.0),
-            Some(UiAction::SelectBlock(0))
-        );
-        assert_eq!(
-            shell.pointer_down(
-                first_x,
-                (first_last_row.bottom() + first_block.bottom()) / 2.0,
-            ),
-            Some(UiAction::SelectBlock(0))
-        );
 
         let first_empty = hit_rect(&hits, UiAction::SelectBlock(1))?;
         let first_empty_row = editor_row_rect(&hits, 1, 0)?;
@@ -658,21 +645,19 @@ fn offscreen_blocks_route_padding_empty_rows_boundaries_and_caret_after_scroll()
         let second_empty_row = editor_row_rect(&hits, 2, 0)?;
         assert!(first_empty_row.h > 0.0);
         assert!((first_empty_row.h - second_empty_row.h).abs() < 0.01);
-        assert!(first_empty.h > first_empty_row.h);
+        assert!((first_empty.h - first_empty_row.h).abs() < 0.01);
         assert!((first_empty.h - second_empty.h).abs() < 0.01);
         assert!((first_empty.bottom() - second_empty.y).abs() < 0.01);
 
-        let empty_x = first_empty.x + first_empty.w * 0.75;
-        let first_empty_padding = shell
-            .pointer_down(empty_x, (first_empty.y + first_empty_row.y) / 2.0)
-            .context("empty-block top padding was not clickable")?;
-        assert_eq!(first_empty_padding, UiAction::SelectBlock(1));
+        let first_empty_select = shell
+            .pointer_down(first_empty.x + 2.0, first_empty.y + first_empty.h / 2.0)
+            .context("empty-block gutter was not clickable")?;
         assert_eq!(
-            shell.pointer_down(
-                empty_x,
-                (first_empty_row.bottom() + first_empty.bottom()) / 2.0,
-            ),
-            Some(UiAction::SelectBlock(1))
+            first_empty_select,
+            UiAction::EditorGutter {
+                block_index: 1,
+                line: 0,
+            }
         );
         let second_empty_body = click_target(
             &mut shell,
@@ -687,33 +672,24 @@ fn offscreen_blocks_route_padding_empty_rows_boundaries_and_caret_after_scroll()
         let boundary_x = first_empty.x + first_empty.w * 0.75;
         assert_eq!(
             shell.pointer_down(boundary_x, second_empty.y - 0.25),
-            Some(UiAction::SelectBlock(1))
+            Some(UiAction::EditorPosition {
+                block_index: 1,
+                line: 0,
+                column: 0,
+            })
         );
         assert_eq!(
-            shell.pointer_down(boundary_x, second_empty.y),
-            Some(UiAction::SelectBlock(2))
-        );
-
-        let bottom_pad = first_block.bottom() - first_last_row.bottom();
-        assert!(bottom_pad > 0.0);
-        shell.scroll_y = first_last_row.bottom() - layout.editor_viewport.y + bottom_pad / 2.0;
-        let padding_hits = render_shell(&model, &mut shell, &mut renderer, 4)?;
-        let clipped_padding = hit_rect(&padding_hits, UiAction::SelectBlock(0))?;
-        assert!(clipped_padding.h > 0.0);
-        assert!(!padding_hits
-            .iter()
-            .any(|(_, target)| matches!(target, UiAction::EditorPosition { block_index: 0, .. })));
-        assert_eq!(
-            shell.pointer_down(
-                clipped_padding.x + clipped_padding.w * 0.75,
-                clipped_padding.y + clipped_padding.h / 2.0,
-            ),
-            Some(UiAction::SelectBlock(0))
+            shell.pointer_down(boundary_x, second_empty.y + 0.25),
+            Some(UiAction::EditorPosition {
+                block_index: 2,
+                line: 0,
+                column: 0,
+            })
         );
 
         shell.scroll_y = 0.0;
-        let UiAction::SelectBlock(block_index) = first_empty_padding else {
-            anyhow::bail!("empty padding returned {first_empty_padding:?}");
+        let UiAction::EditorGutter { block_index, .. } = first_empty_select else {
+            anyhow::bail!("empty gutter returned {first_empty_select:?}");
         };
         model.select_block(block_index)?;
         assert_eq!(model.editor()?.get_content(), "");
@@ -800,7 +776,7 @@ fn adaptive_gutter_uses_offscreen_and_unsynced_line_counts_without_horizontal_ju
     let mut short = Block::new("text");
     short.set_content("short");
     document.add_block(short);
-    for index in 0..12 {
+    for index in 0..20 {
         let mut filler = Block::new("text");
         filler.set_content(format!("filler {index}"));
         document.add_block(filler);

@@ -19,6 +19,7 @@ fn settings_only_save_preserves_note_files_and_ignores_unchanged_values() -> Res
     let note_before = std::fs::read(&block_path)?;
 
     session.set_editor_font_size(18);
+    session.set_editor_line_height_percent(200);
     session.set_editor_font_family("Menlo");
     session.set_ui_font_family("PingFang SC");
     session.set_ui_font_size(16);
@@ -43,6 +44,7 @@ fn settings_only_save_preserves_note_files_and_ignores_unchanged_values() -> Res
 
     let mut reloaded = PersistentSession::load(Some(directory.path()))?;
     assert_eq!(reloaded.config.font_size, 18);
+    assert_eq!(reloaded.config.line_height_percent, 200);
     assert_eq!(reloaded.config.editor_font_family, "Menlo");
     assert_eq!(reloaded.config.ui_font_family, "PingFang SC");
     assert_eq!(reloaded.config.ui_font_size, 16);
@@ -52,6 +54,7 @@ fn settings_only_save_preserves_note_files_and_ignores_unchanged_values() -> Res
     assert!(!reloaded.needs_save());
 
     reloaded.set_editor_font_size(18);
+    reloaded.set_editor_line_height_percent(200);
     reloaded.set_editor_font_family(" Menlo ");
     reloaded.set_ui_font_family("PingFang SC");
     reloaded.set_ui_font_size(16);

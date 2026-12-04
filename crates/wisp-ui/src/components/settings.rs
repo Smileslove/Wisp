@@ -545,6 +545,7 @@ fn draw_body(
                     &[
                         SettingKind::EditorFont,
                         SettingKind::EditorFontSize,
+                        SettingKind::EditorLineHeight,
                         SettingKind::Indent,
                         SettingKind::LineNumbers,
                         SettingKind::WordWrap,
@@ -641,6 +642,7 @@ fn draw_search_results(
             &[
                 SettingKind::EditorFont,
                 SettingKind::EditorFontSize,
+                SettingKind::EditorLineHeight,
                 SettingKind::Indent,
                 SettingKind::LineNumbers,
                 SettingKind::WordWrap,
@@ -795,19 +797,43 @@ fn draw_setting_row(
     hits: &mut Vec<crate::HitRegion>,
     choice_anchor: &mut Option<(SettingsChoice, Rect)>,
 ) {
-    let (title, description) = match setting {
-        SettingKind::Theme => ("主题", "选择浅色或深色外观"),
-        SettingKind::Sidebar => ("显示侧栏", "显示笔记与搜索区域"),
-        SettingKind::AlwaysOnTop => ("始终置顶", "钉住窗口悬浮上方；关闭时点击其他软件自动隐藏"),
-        SettingKind::FollowCursorScreen => ("跟随鼠标屏幕", "呼出时自动移至鼠标所在显示器"),
-        SettingKind::LaunchAtLogin => ("开机自动启动", "登录系统后自动在菜单栏后台启动"),
-        SettingKind::UiFont => ("界面字体", "使用已安装的系统字体"),
-        SettingKind::UiFontSize => ("界面字号", "10–24"),
-        SettingKind::EditorFont => ("正文字体", "中文 Aa 0123"),
-        SettingKind::EditorFontSize => ("编辑器字号", "10–32"),
-        SettingKind::Indent => ("缩进", "制表符或空格宽度"),
-        SettingKind::LineNumbers => ("显示行号", "显示编辑器行号栏"),
-        SettingKind::WordWrap => ("自动换行", "长行按窗口宽度自动折行显示"),
+    let (title, description): (&str, std::borrow::Cow<'static, str>) = match setting {
+        SettingKind::Theme => ("主题", std::borrow::Cow::Borrowed("选择浅色或深色外观")),
+        SettingKind::Sidebar => ("显示侧栏", std::borrow::Cow::Borrowed("显示笔记与搜索区域")),
+        SettingKind::AlwaysOnTop => (
+            "始终置顶",
+            std::borrow::Cow::Borrowed("钉住窗口悬浮上方；关闭时点击其他软件自动隐藏"),
+        ),
+        SettingKind::FollowCursorScreen => (
+            "跟随鼠标屏幕",
+            std::borrow::Cow::Borrowed("呼出时自动移至鼠标所在显示器"),
+        ),
+        SettingKind::LaunchAtLogin => (
+            "开机自动启动",
+            std::borrow::Cow::Borrowed("登录系统后自动在菜单栏后台启动"),
+        ),
+        SettingKind::UiFont => (
+            "界面字体",
+            std::borrow::Cow::Borrowed("使用已安装的系统字体"),
+        ),
+        SettingKind::UiFontSize => ("界面字号", std::borrow::Cow::Borrowed("10–24")),
+        SettingKind::EditorFont => ("正文字体", std::borrow::Cow::Borrowed("中文 Aa 0123")),
+        SettingKind::EditorFontSize => ("编辑器字号", std::borrow::Cow::Borrowed("10–32")),
+        SettingKind::EditorLineHeight => {
+            let px = (state.settings.options.clamped_font_size() as f32
+                * state.settings.options.line_height_ratio())
+            .round() as u32;
+            (
+                "编辑器行高",
+                std::borrow::Cow::Owned(format!("字号的倍数（当前约 {px} px）")),
+            )
+        }
+        SettingKind::Indent => ("缩进", std::borrow::Cow::Borrowed("制表符或空格宽度")),
+        SettingKind::LineNumbers => ("显示行号", std::borrow::Cow::Borrowed("显示编辑器行号栏")),
+        SettingKind::WordWrap => (
+            "自动换行",
+            std::borrow::Cow::Borrowed("长行按窗口宽度自动折行显示"),
+        ),
     };
     let control_width = match setting {
         SettingKind::Theme => metrics.scale(112.0),
@@ -819,6 +845,7 @@ fn draw_setting_row(
         | SettingKind::WordWrap => metrics.scale(40.0),
         SettingKind::UiFont | SettingKind::EditorFont => metrics.scale(176.0),
         SettingKind::UiFontSize | SettingKind::EditorFontSize => metrics.scale(98.0),
+        SettingKind::EditorLineHeight => metrics.scale(106.0),
         SettingKind::Indent => metrics.scale(112.0),
     }
     .min((row.w * 0.62).max(0.0));
@@ -857,7 +884,7 @@ fn draw_setting_row(
         metrics.small_font(),
         bottom.x,
         centered_baseline(frame, description_kind, metrics.small_font(), bottom),
-        description,
+        description.as_ref(),
         bottom.w,
         palette.text_muted,
         clip,
@@ -946,6 +973,9 @@ fn draw_setting_row(
         }
         SettingKind::EditorFontSize => {
             draw_font_size_control(frame, control, metrics, true, state, palette, clip, hits)
+        }
+        SettingKind::EditorLineHeight => {
+            draw_line_height_control(frame, control, metrics, state, palette, clip, hits)
         }
         SettingKind::Indent => {
             draw_indent_control(frame, control, metrics, state, palette, clip, hits);
@@ -1195,6 +1225,116 @@ fn draw_font_size_control(
             } else {
                 HitTarget::SetUiFontSize(value + 1)
             },
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_line_height_control(
+    frame: &mut Painter<'_, '_>,
+    control: Rect,
+    metrics: SettingsMetrics,
+    state: &ShellState,
+    palette: &Palette,
+    clip: Rect,
+    hits: &mut Vec<crate::HitRegion>,
+) {
+    let value = state.settings.options.clamped_line_height_percent();
+    let minimum = crate::layout::MIN_LINE_HEIGHT_PERCENT;
+    let maximum = crate::layout::MAX_LINE_HEIGHT_PERCENT;
+    let step = crate::layout::LINE_HEIGHT_PERCENT_STEP;
+    frame.rect_clipped(control, palette.editor_bg, metrics.radius(), clip);
+    draw_outline(frame, control, palette.border, metrics.radius(), clip);
+    let button = control.h;
+    let minus = Rect::new(control.x, control.y, button, button);
+    let plus = Rect::new(control.right() - button, control.y, button, button);
+    for (rect, enabled, focused) in [
+        (
+            minus,
+            value > minimum,
+            state.settings.keyboard
+                && state.settings.focused == SettingsFocus::EditorLineHeightDecrease,
+        ),
+        (
+            plus,
+            value < maximum,
+            state.settings.keyboard
+                && state.settings.focused == SettingsFocus::EditorLineHeightIncrease,
+        ),
+    ] {
+        if enabled && hovered(state, rect) {
+            frame.rect_clipped(
+                rect.inset(metrics.scale(2.0), metrics.scale(2.0)),
+                palette.hover,
+                metrics.scale(4.0),
+                clip,
+            );
+        }
+        if focused {
+            focus_outline(
+                frame,
+                rect.inset(metrics.scale(1.0), metrics.scale(1.0)),
+                metrics,
+                palette,
+                clip,
+            );
+        }
+    }
+    let cy = control.y + control.h / 2.0;
+    frame.stroke(
+        &[Stroke::Line(
+            minus.x + metrics.scale(9.0),
+            cy,
+            minus.right() - metrics.scale(9.0),
+            cy,
+        )],
+        metrics.scale(1.25),
+        if value > minimum {
+            palette.text
+        } else {
+            palette.text_dim
+        },
+        clip,
+    );
+    icons::plus(
+        frame,
+        center(plus),
+        metrics.scale(10.0),
+        if value < maximum {
+            palette.text
+        } else {
+            palette.text_dim
+        },
+        clip,
+    );
+    let label = format!("{:.1}x", value as f32 / 100.0);
+    draw_centered(
+        frame,
+        Rect::new(
+            minus.right(),
+            control.y,
+            (plus.x - minus.right()).max(0.0),
+            control.h,
+        ),
+        &label,
+        metrics,
+        palette.text,
+        clip,
+    );
+    if value > minimum {
+        push_clipped_hit(
+            hits,
+            minus,
+            clip,
+            HitTarget::SetEditorLineHeight(value.saturating_sub(step).max(minimum)),
+        );
+    }
+    if value < maximum {
+        push_clipped_hit(
+            hits,
+            plus,
+            clip,
+            HitTarget::SetEditorLineHeight((value + step).min(maximum)),
         );
     }
 }

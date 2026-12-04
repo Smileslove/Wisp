@@ -14,6 +14,10 @@ pub struct Config {
     /// Editor font size in logical pixels (clamped to 10-32 when loaded or set)
     pub font_size: u32,
 
+    /// Editor line-height multiplier in percent (clamped to 120-250; default 170 = 1.7x)
+    #[serde(default = "default_line_height_percent")]
+    pub line_height_percent: u32,
+
     /// Editor font family; empty keeps the platform monospace default.
     #[serde(default)]
     pub editor_font_family: String,
@@ -101,6 +105,7 @@ impl Default for Config {
         Self {
             theme: "dark".to_string(),
             font_size: 14,
+            line_height_percent: default_line_height_percent(),
             editor_font_family: String::new(),
             ui_font_family: String::new(),
             ui_font_size: default_ui_font_size(),
@@ -142,6 +147,7 @@ impl Config {
         let content = std::fs::read_to_string(path)?;
         let mut config: Self = toml::from_str(&content)?;
         config.set_font_size(config.font_size);
+        config.set_line_height_percent(config.line_height_percent);
         config.set_ui_font_size(config.ui_font_size);
         Ok(config)
     }
@@ -160,6 +166,11 @@ impl Config {
     /// Set the font size
     pub fn set_font_size(&mut self, size: u32) {
         self.font_size = size.clamp(10, 32);
+    }
+
+    /// Set the editor line-height multiplier in percent (120-250, i.e. 1.2x-2.5x).
+    pub fn set_line_height_percent(&mut self, percent: u32) {
+        self.line_height_percent = percent.clamp(120, 250);
     }
 
     /// Set interface text size without changing the editor's size.
@@ -191,6 +202,10 @@ fn default_indent_spaces() -> u8 {
     4
 }
 
+fn default_line_height_percent() -> u32 {
+    170
+}
+
 fn default_ui_font_size() -> u32 {
     14
 }
@@ -208,6 +223,7 @@ mod tests {
         let config = Config::default();
         assert_eq!(config.theme, "dark");
         assert_eq!(config.font_size, 14);
+        assert_eq!(config.line_height_percent, 170);
         assert!(config.show_line_numbers);
         assert!(config.word_wrap);
         assert!(config.sidebar_visible);
@@ -226,6 +242,13 @@ mod tests {
         // Test clamping
         config.set_font_size(100);
         assert_eq!(config.font_size, 32);
+
+        config.set_line_height_percent(200);
+        assert_eq!(config.line_height_percent, 200);
+        config.set_line_height_percent(50);
+        assert_eq!(config.line_height_percent, 120);
+        config.set_line_height_percent(500);
+        assert_eq!(config.line_height_percent, 250);
     }
 
     #[test]
@@ -258,6 +281,7 @@ remember_window_position = false
         assert!(loaded.editor_font_family.is_empty());
         assert!(loaded.ui_font_family.is_empty());
         assert_eq!(loaded.ui_font_size, 14);
+        assert_eq!(loaded.line_height_percent, 170);
         assert!(loaded.show_line_numbers);
         assert!(loaded.word_wrap);
         assert!(loaded.sidebar_visible);

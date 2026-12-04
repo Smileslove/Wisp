@@ -214,12 +214,14 @@ mod tests {
     fn block_height_counts_every_line() {
         assert_eq!(
             block_height(3, EditorMetrics::new(EditorOptions::default())),
-            BLOCK_TOP_PAD + LINE_HEIGHT * 3.0 + BLOCK_BOTTOM_PAD
+            LINE_HEIGHT * 3.0
         );
+        assert_eq!(BLOCK_TOP_PAD, 0.0);
+        assert_eq!(BLOCK_BOTTOM_PAD, 0.0);
     }
 
     #[test]
-    fn block_padding_selects_while_empty_line_positions_win() {
+    fn block_height_matches_lines_without_vertical_padding_and_empty_line_positions_win() {
         let mut model = MockModel::mixed();
         model.documents[0].blocks[1].text.clear();
         let state = ShellState::default();
@@ -236,21 +238,23 @@ mod tests {
         let first = block_rect(0);
         let second = block_rect(1);
         assert_eq!(first.bottom(), second.y);
-        assert_eq!(
-            hit(&output.hits, first.x + 2.0, first.y + BLOCK_TOP_PAD / 2.0),
-            Some(HitTarget::SelectBlock(0))
+        assert!(
+            (second.h - LINE_HEIGHT).abs() < 1e-4,
+            "single-line block height must equal one line height without vertical padding"
         );
         assert_eq!(
-            hit(
-                &output.hits,
-                first.x + 2.0,
-                first.bottom() - BLOCK_BOTTOM_PAD / 2.0,
-            ),
-            Some(HitTarget::SelectBlock(0))
+            hit(&output.hits, first.x + 2.0, first.y + 1.0),
+            Some(HitTarget::EditorGutter {
+                block_index: 0,
+                line: 0,
+            })
         );
         assert_eq!(
-            hit(&output.hits, second.x + 2.0, first.bottom()),
-            Some(HitTarget::SelectBlock(1))
+            hit(&output.hits, second.x + 2.0, first.bottom() + 1.0),
+            Some(HitTarget::EditorGutter {
+                block_index: 1,
+                line: 0,
+            })
         );
 
         let (empty_line, empty_target) = output
@@ -266,6 +270,8 @@ mod tests {
             })
             .copied()
             .expect("empty block must retain one positionable editor line");
+        assert_eq!(empty_line.y, second.y);
+        assert_eq!(empty_line.bottom(), second.bottom());
         assert_eq!(
             hit(&output.hits, center(empty_line).0, center(empty_line).1),
             Some(empty_target)

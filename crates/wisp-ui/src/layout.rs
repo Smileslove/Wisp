@@ -48,14 +48,22 @@ pub const CODE_FONT: f32 = 14.0;
 pub const UI_FONT: f32 = 14.0;
 /// Secondary UI font size.
 pub const UI_FONT_SMALL: f32 = UI_FONT - 1.0;
-/// Winc's 13px-to-20px line-height ratio.
-pub const LINE_HEIGHT_RATIO: f32 = 20.0 / 13.0;
-/// Code line height using Winc's original proportional metric.
+/// Default editor line-height multiplier in percent (170 = 1.7x).
+pub const DEFAULT_LINE_HEIGHT_PERCENT: u32 = 170;
+/// Minimum configurable editor line-height multiplier in percent (120 = 1.2x).
+pub const MIN_LINE_HEIGHT_PERCENT: u32 = 120;
+/// Maximum configurable editor line-height multiplier in percent (250 = 2.5x).
+pub const MAX_LINE_HEIGHT_PERCENT: u32 = 250;
+/// Step size for editor line-height adjustments in percent (10 = 0.1x).
+pub const LINE_HEIGHT_PERCENT_STEP: u32 = 10;
+/// Default editor line-height ratio.
+pub const LINE_HEIGHT_RATIO: f32 = DEFAULT_LINE_HEIGHT_PERCENT as f32 / 100.0;
+/// Default code line height in logical pixels.
 pub const LINE_HEIGHT: f32 = CODE_FONT * LINE_HEIGHT_RATIO;
 /// Vertical breathing room before a block's first editor line.
-pub const BLOCK_TOP_PAD: f32 = 8.0;
+pub const BLOCK_TOP_PAD: f32 = 0.0;
 /// Vertical breathing room after a block's last line.
-pub const BLOCK_BOTTOM_PAD: f32 = 8.0;
+pub const BLOCK_BOTTOM_PAD: f32 = 0.0;
 
 /// Minimum configurable interface font size.
 pub const MIN_UI_FONT_SIZE: u32 = 10;

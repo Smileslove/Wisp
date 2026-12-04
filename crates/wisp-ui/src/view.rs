@@ -237,6 +237,8 @@ pub struct EditorOptions {
     pub indent: IndentStyle,
     /// Editor text size in logical pixels.
     pub font_size: u32,
+    /// Editor line-height multiplier in percent (120-250; default 170 = 1.7x).
+    pub line_height_percent: u32,
     /// Whether line numbers and the complete number gutter are visible.
     pub show_line_numbers: bool,
     /// Whether long lines soft-wrap to the editor viewport width.
@@ -249,6 +251,7 @@ impl Default for EditorOptions {
             line_ending: LineEnding::default(),
             indent: IndentStyle::default(),
             font_size: 14,
+            line_height_percent: crate::layout::DEFAULT_LINE_HEIGHT_PERCENT,
             show_line_numbers: true,
             word_wrap: true,
         }
@@ -259,6 +262,19 @@ impl EditorOptions {
     /// Font size clamped to the range exposed by the settings panel.
     pub fn clamped_font_size(self) -> u32 {
         self.font_size.clamp(10, 32)
+    }
+
+    /// Line-height multiplier in percent clamped to the range exposed by the settings panel.
+    pub fn clamped_line_height_percent(self) -> u32 {
+        self.line_height_percent.clamp(
+            crate::layout::MIN_LINE_HEIGHT_PERCENT,
+            crate::layout::MAX_LINE_HEIGHT_PERCENT,
+        )
+    }
+
+    /// Line-height multiplier ratio derived from [`Self::clamped_line_height_percent`].
+    pub fn line_height_ratio(self) -> f32 {
+        self.clamped_line_height_percent() as f32 / 100.0
     }
 }
 

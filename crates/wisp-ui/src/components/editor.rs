@@ -16,9 +16,7 @@ use wisp_syntax::{highlight_line, Language, LineState, Token, TokenKind, MAX_LIN
 use crate::backend::{Color, Faux, FontKind, Painter, Stroke};
 use crate::cache::{LineVisual, LineVisualKey, SyntaxRun, TextSourceKey, TextSourceKind};
 use crate::icons::{self, Direction};
-use crate::layout::{
-    Layout, ShellMetrics, BLOCK_BOTTOM_PAD, BLOCK_TOP_PAD, LINE_HEIGHT_RATIO, RADIUS_ROW,
-};
+use crate::layout::{Layout, ShellMetrics, BLOCK_BOTTOM_PAD, BLOCK_TOP_PAD, RADIUS_ROW};
 use crate::theme::{mix, Palette};
 use crate::{
     BlockView, DocumentView, EditorOptions, EditorView, HitRegion, HitTarget, IndentStyle, Preedit,
@@ -121,7 +119,7 @@ impl EditorMetrics {
         let font_size = options.clamped_font_size() as f32;
         Self {
             font_size,
-            line_height: font_size * LINE_HEIGHT_RATIO,
+            line_height: font_size * options.line_height_ratio(),
             number_font_size: (font_size - 1.0).max(9.0),
         }
     }
@@ -899,16 +897,36 @@ fn draw_block_quick_actions(
         buttons.push((QuickIcon::Delete, HitTarget::DeleteBlock(block_index)));
     }
 
-    let btn_size = layout.metrics.scale(20.0);
+    let base_btn_size = layout.metrics.scale(20.0);
     let gap = layout.metrics.scale(2.0);
-    let pad = layout.metrics.scale(3.0);
+    let base_pad = layout.metrics.scale(3.0);
+    let visible_top = block_rect.y.max(viewport.y);
+    let visible_bottom = block_rect.bottom().min(viewport.bottom());
+    let visible_h = (visible_bottom - visible_top).max(0.0);
+    let base_bar_h = base_pad * 2.0 + base_btn_size;
+    let base_margin = layout.metrics.scale(4.0);
+
+    let (btn_size, pad, bar_y) = if visible_h >= base_bar_h + base_margin * 2.0 {
+        (base_btn_size, base_pad, visible_top + base_margin)
+    } else {
+        let compact_pad = layout.metrics.scale(1.0).min(base_pad);
+        let compact_btn = (visible_h - compact_pad * 2.0 - 2.0).min(base_btn_size);
+        if compact_btn < 14.0 {
+            return;
+        }
+        let compact_h = compact_pad * 2.0 + compact_btn;
+        (
+            compact_btn,
+            compact_pad,
+            visible_top + ((visible_h - compact_h) * 0.5).max(0.0),
+        )
+    };
     let bar_w =
         pad * 2.0 + buttons.len() as f32 * btn_size + buttons.len().saturating_sub(1) as f32 * gap;
     let bar_h = pad * 2.0 + btn_size;
-    let visible_top = block_rect.y.max(viewport.y);
     let bar = Rect::new(
         viewport.right() - bar_w - layout.metrics.scale(8.0),
-        visible_top + layout.metrics.scale(4.0),
+        bar_y,
         bar_w,
         bar_h,
     );
@@ -1786,9 +1804,10 @@ mod tests {
 
     #[test]
     fn exact_boundary_rounding_advances_the_first_visible_line() {
+        const WINC_RATIO: f32 = 20.0 / 13.0;
         let clip_top = 46.0_f32;
-        let line_height = 12.0_f32 * LINE_HEIGHT_RATIO;
-        let top = clip_top - 561.846_1_f32 + BLOCK_TOP_PAD;
+        let line_height = 12.0_f32 * WINC_RATIO;
+        let top = clip_top - 561.846_1_f32 + 8.0;
 
         assert_eq!(
             (((clip_top - top) / line_height).floor() as usize),
@@ -1798,8 +1817,8 @@ mod tests {
         assert_eq!(first_visible_line(top, clip_top, line_height, 100), 30);
 
         let clip_top = 54.0_f32;
-        let line_height = 14.0_f32 * LINE_HEIGHT_RATIO;
-        let top = clip_top - 51.076_92_f32 + BLOCK_TOP_PAD;
+        let line_height = 14.0_f32 * WINC_RATIO;
+        let top = clip_top - 51.076_92_f32 + 8.0;
         assert_eq!(
             (((clip_top - top) / line_height).floor() as usize),
             1,

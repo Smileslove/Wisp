@@ -76,6 +76,7 @@ pub struct AppView<'a> {
     model: &'a AppModel,
     indent: ModelIndentStyle,
     font_size: u32,
+    line_height_percent: u32,
     show_line_numbers: bool,
     word_wrap: bool,
     window_options: WindowOptions,
@@ -106,6 +107,7 @@ impl<'a> AppView<'a> {
             model,
             indent,
             font_size: EditorOptions::default().font_size,
+            line_height_percent: EditorOptions::default().line_height_percent,
             show_line_numbers: true,
             word_wrap: EditorOptions::default().word_wrap,
             window_options: WindowOptions::default(),
@@ -169,6 +171,7 @@ impl<'a> AppView<'a> {
     pub fn from_config(model: &'a AppModel, config: &'a Config) -> Result<Self> {
         let mut view = Self::new(model, config.indent_spaces)?;
         view.font_size = config.font_size.clamp(10, 32);
+        view.line_height_percent = config.line_height_percent.clamp(120, 250);
         view.show_line_numbers = config.show_line_numbers;
         view.word_wrap = config.word_wrap;
         view.window_options = WindowOptions {
@@ -257,6 +260,7 @@ impl UiModel for AppView<'_> {
             line_ending: ui_line_ending(self.model.line_ending()),
             indent: ui_indent(self.indent),
             font_size: self.font_size,
+            line_height_percent: self.line_height_percent,
             show_line_numbers: self.show_line_numbers,
             word_wrap: self.word_wrap,
         }

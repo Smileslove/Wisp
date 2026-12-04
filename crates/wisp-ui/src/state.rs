@@ -85,6 +85,7 @@ pub(crate) enum SettingKind {
     UiFontSize,
     EditorFont,
     EditorFontSize,
+    EditorLineHeight,
     Indent,
     LineNumbers,
     WordWrap,
@@ -102,6 +103,7 @@ impl SettingKind {
             | Self::UiFontSize => SettingsPage::Appearance,
             Self::EditorFont
             | Self::EditorFontSize
+            | Self::EditorLineHeight
             | Self::Indent
             | Self::LineNumbers
             | Self::WordWrap => SettingsPage::Editor,
@@ -184,6 +186,15 @@ pub(crate) fn setting_matches_query(setting: SettingKind, query: &str) -> bool {
         SettingKind::EditorFontSize => {
             &["编辑器", "字号", "字体大小", "editor font size", "10", "32"]
         }
+        SettingKind::EditorLineHeight => &[
+            "编辑器",
+            "行高",
+            "行距",
+            "editor line height",
+            "line height",
+            "1.2",
+            "2.5",
+        ],
         SettingKind::Indent => &["编辑器", "缩进", "制表符", "空格", "tab", "spaces"],
         SettingKind::LineNumbers => &["编辑器", "行号", "line numbers", "gutter"],
         SettingKind::WordWrap => &["编辑器", "自动换行", "折行", "换行", "word wrap", "wrap"],
@@ -290,6 +301,8 @@ pub(crate) enum SettingsFocus {
     EditorFont,
     EditorFontSizeDecrease,
     EditorFontSizeIncrease,
+    EditorLineHeightDecrease,
+    EditorLineHeightIncrease,
     FontChoice(SettingsChoice),
     Indent,
     IndentChoice(IndentStyle),
@@ -649,6 +662,12 @@ impl SettingsState {
                 SettingsFocus::EditorFontSizeIncrease,
             ]);
         }
+        if visible(SettingKind::EditorLineHeight) {
+            values.extend([
+                SettingsFocus::EditorLineHeightDecrease,
+                SettingsFocus::EditorLineHeightIncrease,
+            ]);
+        }
         if visible(SettingKind::Indent) {
             values.push(SettingsFocus::Indent);
         }
@@ -664,6 +683,7 @@ impl SettingsState {
 
     fn action_for_focus(&self) -> Option<HitTarget> {
         let editor_size = self.options.clamped_font_size();
+        let line_height = self.options.clamped_line_height_percent();
         let ui_size = self.ui_font_size.clamp(10, 24);
         Some(match self.focused {
             SettingsFocus::Search => HitTarget::FocusSettingsSearch,
@@ -697,6 +717,26 @@ impl SettingsState {
                 HitTarget::SetEditorFontSize(editor_size + 1)
             }
             SettingsFocus::EditorFontSizeDecrease | SettingsFocus::EditorFontSizeIncrease => {
+                return None
+            }
+            SettingsFocus::EditorLineHeightDecrease
+                if line_height > crate::layout::MIN_LINE_HEIGHT_PERCENT =>
+            {
+                HitTarget::SetEditorLineHeight(
+                    line_height
+                        .saturating_sub(crate::layout::LINE_HEIGHT_PERCENT_STEP)
+                        .max(crate::layout::MIN_LINE_HEIGHT_PERCENT),
+                )
+            }
+            SettingsFocus::EditorLineHeightIncrease
+                if line_height < crate::layout::MAX_LINE_HEIGHT_PERCENT =>
+            {
+                HitTarget::SetEditorLineHeight(
+                    (line_height + crate::layout::LINE_HEIGHT_PERCENT_STEP)
+                        .min(crate::layout::MAX_LINE_HEIGHT_PERCENT),
+                )
+            }
+            SettingsFocus::EditorLineHeightDecrease | SettingsFocus::EditorLineHeightIncrease => {
                 return None
             }
             SettingsFocus::FontChoice(SettingsChoice::EditorFont) => {
@@ -764,6 +804,12 @@ impl SettingsState {
                 SettingsFocus::EditorFontSizeDecrease
             }
             HitTarget::SetEditorFontSize(_) => SettingsFocus::EditorFontSizeIncrease,
+            HitTarget::SetEditorLineHeight(value)
+                if value < self.options.clamped_line_height_percent() =>
+            {
+                SettingsFocus::EditorLineHeightDecrease
+            }
+            HitTarget::SetEditorLineHeight(_) => SettingsFocus::EditorLineHeightIncrease,
             HitTarget::SetEditorFontFamily(family) => {
                 self.font_picker.selected_name = Some(family);
                 self.font_picker.preferred_name = Some(family);
@@ -797,6 +843,9 @@ impl SettingsState {
             SettingsFocus::EditorFont => Some(SettingKind::EditorFont),
             SettingsFocus::EditorFontSizeDecrease | SettingsFocus::EditorFontSizeIncrease => {
                 Some(SettingKind::EditorFontSize)
+            }
+            SettingsFocus::EditorLineHeightDecrease | SettingsFocus::EditorLineHeightIncrease => {
+                Some(SettingKind::EditorLineHeight)
             }
             SettingsFocus::FontChoice(SettingsChoice::EditorFont) => Some(SettingKind::EditorFont),
             SettingsFocus::FontChoice(SettingsChoice::UiFont) => Some(SettingKind::UiFont),
@@ -832,6 +881,7 @@ impl SettingsState {
                 &[
                     SettingKind::EditorFont,
                     SettingKind::EditorFontSize,
+                    SettingKind::EditorLineHeight,
                     SettingKind::Indent,
                     SettingKind::LineNumbers,
                     SettingKind::WordWrap,
@@ -2891,6 +2941,8 @@ impl ShellState {
         let options = model.options();
         let editor_size_changed =
             self.settings.options.clamped_font_size() != options.clamped_font_size();
+        let line_height_changed = self.settings.options.clamped_line_height_percent()
+            != options.clamped_line_height_percent();
         let word_wrap_changed = self.settings.options.word_wrap != options.word_wrap;
         self.settings.options = options;
         self.settings.window_options = model.window_options();
@@ -2898,7 +2950,12 @@ impl ShellState {
             self.scroll_x = 0.0;
             self.max_scroll_x = 0.0;
         }
-        if fonts_changed || ui_size_changed || editor_size_changed || word_wrap_changed {
+        if fonts_changed
+            || ui_size_changed
+            || editor_size_changed
+            || line_height_changed
+            || word_wrap_changed
+        {
             self.hits.clear();
             self.tab_slots.clear();
             self.caret_rect = None;

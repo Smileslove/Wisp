@@ -159,6 +159,9 @@ impl WispApp {
             UiAction::ToggleTheme => self.toggle_theme(),
             UiAction::SetTheme(theme) => self.set_theme(theme),
             UiAction::SetEditorFontSize(size) => self.session.set_editor_font_size(size),
+            UiAction::SetEditorLineHeight(percent) => {
+                self.session.set_editor_line_height_percent(percent)
+            }
             UiAction::SetEditorFontFamily(family) => {
                 self.session.set_editor_font_family(family);
                 self.shell.apply_local(action);

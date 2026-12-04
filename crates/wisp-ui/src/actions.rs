@@ -225,6 +225,8 @@ pub enum UiAction {
     SetIndent(IndentStyle),
     /// Set editor text size in logical pixels.
     SetEditorFontSize(u32),
+    /// Set editor line-height multiplier in percent (120-250).
+    SetEditorLineHeight(u32),
     /// Set the editor body font family; an empty family restores the default.
     SetEditorFontFamily(&'static str),
     /// Set the interface font family; an empty family restores the default.

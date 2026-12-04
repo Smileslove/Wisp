@@ -191,6 +191,15 @@ impl PersistentSession {
         }
     }
 
+    /// Store the editor line-height multiplier in percent for the next launch.
+    pub fn set_editor_line_height_percent(&mut self, percent: u32) {
+        let previous = self.config.line_height_percent;
+        self.config.set_line_height_percent(percent);
+        if self.config.line_height_percent != previous {
+            self.config_revision += 1;
+        }
+    }
+
     /// Store the editor family; an empty family restores the default.
     pub fn set_editor_font_family(&mut self, family: &str) {
         let family = family.trim();
