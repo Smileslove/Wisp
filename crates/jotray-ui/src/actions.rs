@@ -155,6 +155,34 @@ pub enum UiAction {
         /// Zero-based logical line.
         line: usize,
     },
+    /// Cut the active selection or current line from the editor context menu.
+    EditorCut,
+    /// Copy the active selection or current line from the editor context menu.
+    EditorCopy,
+    /// Paste clipboard text from the editor context menu.
+    EditorPaste,
+    /// Select all text in the active block from the editor context menu.
+    EditorSelectAll,
+    /// Format the selection or active block from the editor context menu.
+    EditorFormat,
+    /// Focus the in-block find query input.
+    FindFocusQuery,
+    /// Focus the in-block replace input.
+    FindFocusReplace,
+    /// Jump to the next match in the active block.
+    FindNext,
+    /// Jump to the previous match in the active block.
+    FindPrev,
+    /// Toggle case sensitivity for in-block find and replace.
+    FindToggleCase,
+    /// Toggle visibility of the replace input row in the find bar.
+    FindToggleReplace,
+    /// Replace the currently selected match in the active block.
+    FindReplaceOne,
+    /// Replace all matches in the active block in one undoable batch.
+    FindReplaceAll,
+    /// Close the in-block find/replace bar.
+    FindClose,
 }
 
 /// Compatibility name for existing shell integrations.

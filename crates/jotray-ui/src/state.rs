@@ -46,6 +46,30 @@ pub(crate) struct RenameState {
     pub(crate) all_selected: bool,
 }
 
+/// Which text input inside the in-block find/replace bar owns keyboard focus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum FindFocus {
+    #[default]
+    Query,
+    Replace,
+}
+
+/// State for the floating in-block find and replace bar.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct FindState {
+    pub(crate) open: bool,
+    pub(crate) focused: bool,
+    pub(crate) show_replace: bool,
+    pub(crate) focus: FindFocus,
+    pub(crate) query: String,
+    pub(crate) replacement: String,
+    pub(crate) query_all_selected: bool,
+    pub(crate) replace_all_selected: bool,
+    pub(crate) case_sensitive: bool,
+    pub(crate) match_count: usize,
+    pub(crate) current_match: Option<usize>,
+}
+
 /// Static setting rows shared by filtering, focus traversal, and painting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SettingKind {
@@ -790,6 +814,7 @@ pub(crate) enum OpenMenu {
     Language,
     LineEnding,
     Indent,
+    EditorContext { x: i32, y: i32 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -951,6 +976,7 @@ pub struct ShellState {
     caret_rect: Option<Rect>,
     reveal_caret: bool,
     pub(crate) settings: SettingsState,
+    pub(crate) find: FindState,
 }
 
 impl ShellState {
@@ -991,6 +1017,7 @@ impl ShellState {
             caret_rect: None,
             reveal_caret: false,
             settings: SettingsState::default(),
+            find: FindState::default(),
         }
     }
 
@@ -1894,6 +1921,10 @@ impl ShellState {
             self.close_settings();
             return true;
         }
+        if self.find.open {
+            self.close_find();
+            return true;
+        }
         if self.search_focused {
             self.search_focused = false;
             self.search_all_selected = false;
@@ -2093,6 +2124,213 @@ impl ShellState {
         self.search_focused = false;
         self.search_all_selected = false;
         self.clear_preedit();
+    }
+
+    /// Open the editor context menu anchored at logical window coordinates `(x, y)`.
+    pub fn open_editor_context_menu(&mut self, x: f32, y: f32) {
+        self.clear_preedit();
+        self.search_focused = false;
+        self.open_menu = Some(OpenMenu::EditorContext {
+            x: x.round() as i32,
+            y: y.round() as i32,
+        });
+    }
+
+    /// Close any open popup menu (language, line ending, indent, or context menu).
+    pub fn close_popup_menu(&mut self) {
+        self.close_open_menu();
+    }
+
+    /// Whether the floating in-block find/replace bar is visible.
+    pub fn find_is_open(&self) -> bool {
+        self.find.open
+    }
+
+    /// Whether keyboard/IME input currently belongs to the find/replace bar.
+    pub fn find_is_focused(&self) -> bool {
+        self.find.open && self.find.focused
+    }
+
+    /// Whether the replace input row is visible in the find bar.
+    pub fn find_show_replace(&self) -> bool {
+        self.find.show_replace
+    }
+
+    /// Whether the replace field (rather than query field) is focused inside the find bar.
+    pub fn find_focus_is_replace(&self) -> bool {
+        self.find.focus == FindFocus::Replace
+    }
+
+    /// Current in-block find query string.
+    pub fn find_query(&self) -> &str {
+        &self.find.query
+    }
+
+    /// Current in-block replacement string.
+    pub fn find_replacement(&self) -> &str {
+        &self.find.replacement
+    }
+
+    /// Whether in-block find/replace is case-sensitive.
+    pub fn find_case_sensitive(&self) -> bool {
+        self.find.case_sensitive
+    }
+
+    /// Open and focus the in-block find/replace bar, optionally seeding the query.
+    pub fn open_find(&mut self, show_replace: bool, initial_query: Option<&str>) {
+        self.close_open_menu();
+        self.clear_preedit();
+        self.search_focused = false;
+        self.renaming_document = None;
+        self.find.open = true;
+        self.find.focused = true;
+        if show_replace {
+            self.find.show_replace = true;
+        }
+        self.find.focus = FindFocus::Query;
+        if let Some(seed) = initial_query {
+            if !seed.is_empty() {
+                self.find.query = seed.to_owned();
+            }
+        }
+        self.find.query_all_selected = !self.find.query.is_empty();
+        self.find.replace_all_selected = false;
+        self.editor_focused = false;
+    }
+
+    /// Close the in-block find/replace bar.
+    pub fn close_find(&mut self) {
+        self.find.open = false;
+        self.find.focused = false;
+        self.find.query_all_selected = false;
+        self.find.replace_all_selected = false;
+        self.clear_preedit();
+    }
+
+    /// Move focus inside the open find bar to the query (`replace == false`) or replace field.
+    pub fn find_set_focus(&mut self, replace: bool) {
+        if !self.find.open {
+            return;
+        }
+        self.clear_preedit();
+        self.find.focused = true;
+        self.editor_focused = false;
+        self.search_focused = false;
+        if replace {
+            self.find.show_replace = true;
+            self.find.focus = FindFocus::Replace;
+            self.find.replace_all_selected = !self.find.replacement.is_empty();
+            self.find.query_all_selected = false;
+        } else {
+            self.find.focus = FindFocus::Query;
+            self.find.query_all_selected = !self.find.query.is_empty();
+            self.find.replace_all_selected = false;
+        }
+    }
+
+    /// Blur the find bar inputs without closing the bar (e.g. when clicking back into the editor).
+    pub fn find_blur(&mut self) {
+        self.find.focused = false;
+        self.find.query_all_selected = false;
+        self.find.replace_all_selected = false;
+    }
+
+    /// Toggle case sensitivity for in-block find/replace.
+    pub fn find_toggle_case(&mut self) {
+        self.find.case_sensitive = !self.find.case_sensitive;
+    }
+
+    /// Toggle visibility of the replace input row.
+    pub fn find_toggle_replace(&mut self) {
+        self.find.show_replace = !self.find.show_replace;
+        if !self.find.show_replace && self.find.focus == FindFocus::Replace {
+            self.find.focus = FindFocus::Query;
+        }
+    }
+
+    /// Update the painted match counter `(total, current_0based_index)`.
+    pub fn find_set_matches(&mut self, total: usize, current: Option<usize>) {
+        self.find.match_count = total;
+        self.find.current_match = current;
+    }
+
+    /// Insert text into the focused find/replace input.
+    pub fn find_insert(&mut self, text: &str) {
+        let filtered: String = text.chars().filter(|c| !matches!(c, '\n' | '\r')).collect();
+        if filtered.is_empty() {
+            return;
+        }
+        match self.find.focus {
+            FindFocus::Query => {
+                if self.find.query_all_selected {
+                    self.find.query.clear();
+                    self.find.query_all_selected = false;
+                }
+                self.find.query.push_str(&filtered);
+            }
+            FindFocus::Replace => {
+                if self.find.replace_all_selected {
+                    self.find.replacement.clear();
+                    self.find.replace_all_selected = false;
+                }
+                self.find.replacement.push_str(&filtered);
+            }
+        }
+    }
+
+    /// Backspace one character (or clear all when selected) in the focused find/replace input.
+    pub fn find_backspace(&mut self) {
+        match self.find.focus {
+            FindFocus::Query => {
+                if self.find.query_all_selected {
+                    self.find.query.clear();
+                    self.find.query_all_selected = false;
+                } else {
+                    self.find.query.pop();
+                }
+            }
+            FindFocus::Replace => {
+                if self.find.replace_all_selected {
+                    self.find.replacement.clear();
+                    self.find.replace_all_selected = false;
+                } else {
+                    self.find.replacement.pop();
+                }
+            }
+        }
+    }
+
+    /// Select all text in the focused find/replace input.
+    pub fn find_select_all(&mut self) {
+        match self.find.focus {
+            FindFocus::Query => self.find.query_all_selected = !self.find.query.is_empty(),
+            FindFocus::Replace => {
+                self.find.replace_all_selected = !self.find.replacement.is_empty();
+            }
+        }
+    }
+
+    /// Return the full text of the focused find/replace input if selected or non-empty.
+    pub fn find_selected_text(&self) -> Option<&str> {
+        let text = match self.find.focus {
+            FindFocus::Query => self.find.query.as_str(),
+            FindFocus::Replace => self.find.replacement.as_str(),
+        };
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// Clear the focused find/replace input (used by Cut).
+    pub fn find_clear_focused(&mut self) {
+        match self.find.focus {
+            FindFocus::Query => {
+                self.find.query.clear();
+                self.find.query_all_selected = false;
+            }
+            FindFocus::Replace => {
+                self.find.replacement.clear();
+                self.find.replace_all_selected = false;
+            }
+        }
     }
 
     fn close_open_menu(&mut self) {
@@ -2478,7 +2716,9 @@ impl ShellState {
                 | HitTarget::FocusSearch
                 | HitTarget::FocusRenameInput
                 | HitTarget::FocusSettingsSearch
-                | HitTarget::FocusLanguageSearch,
+                | HitTarget::FocusLanguageSearch
+                | HitTarget::FindFocusQuery
+                | HitTarget::FindFocusReplace,
             ) => CursorKind::Text,
             Some(HitTarget::EditorGutter { .. }) => CursorKind::Default,
             Some(_) => CursorKind::Pointer,
@@ -2517,6 +2757,12 @@ fn is_overlay_action(action: HitTarget) -> bool {
             | HitTarget::SetLanguage(_)
             | HitTarget::SetLineEnding(_)
             | HitTarget::SetIndent(_)
+            | HitTarget::EditorCut
+            | HitTarget::EditorCopy
+            | HitTarget::EditorPaste
+            | HitTarget::EditorSelectAll
+            | HitTarget::EditorFormat
+            | HitTarget::NewBlock
     )
 }
 
@@ -2529,6 +2775,12 @@ fn is_menu_selection(action: HitTarget) -> bool {
             | HitTarget::SetLanguage(_)
             | HitTarget::SetLineEnding(_)
             | HitTarget::SetIndent(_)
+            | HitTarget::EditorCut
+            | HitTarget::EditorCopy
+            | HitTarget::EditorPaste
+            | HitTarget::EditorSelectAll
+            | HitTarget::EditorFormat
+            | HitTarget::NewBlock
     )
 }
 

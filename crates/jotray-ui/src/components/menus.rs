@@ -8,8 +8,8 @@ use crate::backend::{FontKind, Painter, Stroke};
 use crate::icons;
 use crate::layout::{Layout, ShellMetrics, RADIUS_ROW, RADIUS_TAB};
 use crate::state::{
-    filtered_language_choices, language_hint_matches as state_language_hint_matches, OpenMenu,
-    AUTO_LANGUAGE_HINT,
+    filtered_language_choices, language_hint_matches as state_language_hint_matches, FindFocus,
+    OpenMenu, AUTO_LANGUAGE_HINT,
 };
 use crate::theme::Palette;
 use crate::{HitRegion, HitTarget, IndentStyle, LineEnding, Rect, ShellState, UiModel};
@@ -49,6 +49,9 @@ pub(super) fn draw_overlays(
     let metrics = layout.metrics;
     let popup_pad = metrics.scale(POPUP_PAD);
     let popup_row_height = metrics.menu_row_height;
+    if state.find.open && !state.settings_is_open() {
+        draw_find_bar(frame, layout, state, palette, output);
+    }
     let Some(menu) = state.open_menu else {
         return;
     };
@@ -128,7 +131,428 @@ pub(super) fn draw_overlays(
                 output.hits.push((row, HitTarget::SetIndent(value)));
             }
         }
+        OpenMenu::EditorContext { x, y } => {
+            draw_editor_context_menu(frame, layout, state, palette, output, x as f32, y as f32);
+        }
     }
+}
+
+fn draw_editor_context_menu(
+    frame: &mut Painter<'_, '_>,
+    layout: &Layout,
+    state: &ShellState,
+    palette: &Palette,
+    output: &mut DrawOutput,
+    anchor_x: f32,
+    anchor_y: f32,
+) {
+    let metrics = layout.metrics;
+    let pad = metrics.scale(POPUP_PAD);
+    let row_h = metrics.menu_row_height;
+    let sep_h = metrics.scale(9.0);
+    let width = metrics.scale(188.0);
+    let mac = cfg!(target_os = "macos");
+    let items: &[Option<(&str, &str, HitTarget)>] = &[
+        Some((
+            "剪切",
+            if mac { "⌘X" } else { "Ctrl+X" },
+            HitTarget::EditorCut,
+        )),
+        Some((
+            "复制",
+            if mac { "⌘C" } else { "Ctrl+C" },
+            HitTarget::EditorCopy,
+        )),
+        Some((
+            "粘贴",
+            if mac { "⌘V" } else { "Ctrl+V" },
+            HitTarget::EditorPaste,
+        )),
+        Some((
+            "全选",
+            if mac { "⌘A" } else { "Ctrl+A" },
+            HitTarget::EditorSelectAll,
+        )),
+        None,
+        Some((
+            "格式化",
+            if mac { "⇧⌥F" } else { "Shift+Alt+F" },
+            HitTarget::EditorFormat,
+        )),
+        Some((
+            "新建块",
+            if mac { "⌘⇧N" } else { "Ctrl+Shift+N" },
+            HitTarget::NewBlock,
+        )),
+    ];
+    let body_h: f32 = items
+        .iter()
+        .map(|item| if item.is_some() { row_h } else { sep_h })
+        .sum();
+    let total_h = pad * 2.0 + body_h;
+    let margin = metrics.scale(8.0);
+    let x = anchor_x
+        .min((layout.window.right() - width - margin).max(margin))
+        .max(margin);
+    let y = if anchor_y + total_h <= layout.window.bottom() - margin {
+        anchor_y.max(margin)
+    } else {
+        (anchor_y - total_h).max(margin)
+    };
+    let card = Rect::new(x, y, width, total_h);
+    draw_popup(frame, card, palette, layout.window);
+
+    let mut cursor_y = card.y + pad;
+    let text_x = card.x + pad + metrics.scale(10.0);
+    let shortcut_right = card.right() - pad - metrics.scale(10.0);
+    for item in items {
+        let Some((label, shortcut, target)) = *item else {
+            let line_y = (cursor_y + sep_h * 0.5).floor();
+            frame.rect_clipped(
+                Rect::new(
+                    card.x + pad + 6.0,
+                    line_y,
+                    (card.w - pad * 2.0 - 12.0).max(0.0),
+                    1.0,
+                ),
+                palette.border,
+                0.0,
+                card,
+            );
+            cursor_y += sep_h;
+            continue;
+        };
+        let row = Rect::new(card.x + pad, cursor_y, (card.w - pad * 2.0).max(0.0), row_h);
+        if hovered(state, row) {
+            frame.rect_clipped(row, palette.hover, metrics.scale(RADIUS_ROW), card);
+        }
+        let baseline = centered_baseline(frame, FontKind::Ui, metrics.ui_font_small, row);
+        let shortcut_w = frame.measure(FontKind::Ui, metrics.ui_font_small, shortcut);
+        let label_max_w = (shortcut_right - shortcut_w - metrics.scale(10.0) - text_x).max(0.0);
+        draw_elided(
+            frame,
+            FontKind::Ui,
+            metrics.ui_font_small,
+            text_x,
+            baseline,
+            label,
+            label_max_w,
+            palette.text,
+            card,
+        );
+        frame.text(
+            FontKind::Ui,
+            metrics.ui_font_small,
+            shortcut_right - shortcut_w,
+            baseline,
+            shortcut,
+            palette.text_muted,
+            card,
+        );
+        output.hits.push((row, target));
+        cursor_y += row_h;
+    }
+}
+
+fn draw_find_bar(
+    frame: &mut Painter<'_, '_>,
+    layout: &Layout,
+    state: &ShellState,
+    palette: &Palette,
+    output: &mut DrawOutput,
+) {
+    let vp = layout.editor_viewport;
+    if vp.w <= 80.0 || vp.h <= 40.0 {
+        return;
+    }
+    let metrics = layout.metrics;
+    let pad = metrics.scale(6.0);
+    let gap = metrics.scale(4.0);
+    let row_h = metrics.scale(26.0);
+    let btn_w = metrics.scale(24.0);
+    let count_w = metrics.scale(42.0);
+    let card_w = metrics
+        .scale(380.0)
+        .min((vp.w - metrics.scale(16.0)).max(220.0));
+    let rows = if state.find.show_replace { 2.0 } else { 1.0 };
+    let card_h = pad * 2.0 + row_h * rows + if state.find.show_replace { gap } else { 0.0 };
+    let card = Rect::new(
+        (vp.right() - card_w - metrics.scale(10.0)).max(vp.x + 4.0),
+        vp.y + metrics.scale(8.0),
+        card_w,
+        card_h,
+    );
+    draw_popup(frame, card, palette, layout.window);
+
+    let y0 = card.y + pad;
+    let right_edge = card.right() - pad;
+    let close_rect = Rect::new(right_edge - btn_w, y0, btn_w, row_h);
+    let toggle_rep_rect = Rect::new(close_rect.x - gap - btn_w, y0, btn_w, row_h);
+    let next_rect = Rect::new(toggle_rep_rect.x - gap - btn_w, y0, btn_w, row_h);
+    let prev_rect = Rect::new(next_rect.x - gap - btn_w, y0, btn_w, row_h);
+    let case_rect = Rect::new(prev_rect.x - gap - btn_w, y0, btn_w, row_h);
+    let count_rect = Rect::new(case_rect.x - gap - count_w, y0, count_w, row_h);
+    let query_rect = Rect::new(
+        card.x + pad,
+        y0,
+        (count_rect.x - gap - (card.x + pad)).max(40.0),
+        row_h,
+    );
+
+    let query_focused = state.find.focused && state.find.focus == FindFocus::Query;
+    draw_find_input(
+        frame,
+        query_rect,
+        &state.find.query,
+        "查找...",
+        query_focused,
+        state.find.query_all_selected,
+        state,
+        palette,
+        card,
+        metrics,
+        &mut output.caret_rect,
+    );
+    output.hits.push((query_rect, HitTarget::FindFocusQuery));
+
+    let count_label = if state.find.query.is_empty() {
+        String::new()
+    } else if state.find.match_count == 0 {
+        "0/0".to_owned()
+    } else {
+        let cur = state.find.current_match.map_or(0, |i| i + 1);
+        format!("{cur}/{}", state.find.match_count)
+    };
+    if !count_label.is_empty() {
+        let baseline = centered_baseline(frame, FontKind::Ui, metrics.ui_font_small, count_rect);
+        let tw = frame.measure(FontKind::Ui, metrics.ui_font_small, &count_label);
+        let color = if state.find.match_count == 0 {
+            palette.accent
+        } else {
+            palette.text_muted
+        };
+        frame.text(
+            FontKind::Ui,
+            metrics.ui_font_small,
+            (count_rect.right() - tw - 2.0).max(count_rect.x),
+            baseline,
+            &count_label,
+            color,
+            card,
+        );
+    }
+
+    draw_find_btn(
+        frame,
+        case_rect,
+        "Aa",
+        state.find.case_sensitive,
+        state,
+        palette,
+        card,
+        metrics,
+    );
+    output.hits.push((case_rect, HitTarget::FindToggleCase));
+
+    draw_find_btn(frame, prev_rect, "↑", false, state, palette, card, metrics);
+    output.hits.push((prev_rect, HitTarget::FindPrev));
+
+    draw_find_btn(frame, next_rect, "↓", false, state, palette, card, metrics);
+    output.hits.push((next_rect, HitTarget::FindNext));
+
+    draw_find_btn(
+        frame,
+        toggle_rep_rect,
+        "⇄",
+        state.find.show_replace,
+        state,
+        palette,
+        card,
+        metrics,
+    );
+    output
+        .hits
+        .push((toggle_rep_rect, HitTarget::FindToggleReplace));
+
+    draw_find_btn(frame, close_rect, "×", false, state, palette, card, metrics);
+    output.hits.push((close_rect, HitTarget::FindClose));
+
+    if state.find.show_replace {
+        let y1 = y0 + row_h + gap;
+        let all_w = metrics.scale(48.0);
+        let one_w = metrics.scale(48.0);
+        let all_rect = Rect::new(right_edge - all_w, y1, all_w, row_h);
+        let one_rect = Rect::new(all_rect.x - gap - one_w, y1, one_w, row_h);
+        let rep_rect = Rect::new(
+            card.x + pad,
+            y1,
+            (one_rect.x - gap - (card.x + pad)).max(40.0),
+            row_h,
+        );
+        let rep_focused = state.find.focused && state.find.focus == FindFocus::Replace;
+        draw_find_input(
+            frame,
+            rep_rect,
+            &state.find.replacement,
+            "替换为...",
+            rep_focused,
+            state.find.replace_all_selected,
+            state,
+            palette,
+            card,
+            metrics,
+            &mut output.caret_rect,
+        );
+        output.hits.push((rep_rect, HitTarget::FindFocusReplace));
+
+        draw_find_btn(
+            frame, one_rect, "替换", false, state, palette, card, metrics,
+        );
+        output.hits.push((one_rect, HitTarget::FindReplaceOne));
+
+        draw_find_btn(
+            frame, all_rect, "全部", false, state, palette, card, metrics,
+        );
+        output.hits.push((all_rect, HitTarget::FindReplaceAll));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_find_input(
+    frame: &mut Painter<'_, '_>,
+    rect: Rect,
+    text: &str,
+    placeholder: &str,
+    focused: bool,
+    all_selected: bool,
+    state: &ShellState,
+    palette: &Palette,
+    clip: Rect,
+    metrics: ShellMetrics,
+    caret_rect: &mut Option<Rect>,
+) {
+    let radius = metrics.scale(RADIUS_ROW);
+    frame.rect_clipped(rect, palette.editor_bg, radius, clip);
+    draw_outline(
+        frame,
+        rect,
+        if focused {
+            palette.accent
+        } else {
+            palette.border
+        },
+        radius,
+        clip,
+    );
+    let inner = Rect::new(
+        rect.x + metrics.scale(7.0),
+        rect.y,
+        (rect.w - metrics.scale(14.0)).max(0.0),
+        rect.h,
+    );
+    let baseline = centered_baseline(frame, FontKind::Ui, metrics.ui_font_small, rect);
+    let preedit = focused.then_some(state.preedit.as_ref()).flatten();
+    if text.is_empty() && preedit.is_none() {
+        frame.text(
+            FontKind::Ui,
+            metrics.ui_font_small,
+            inner.x,
+            baseline,
+            placeholder,
+            palette.text_dim,
+            inner,
+        );
+        if focused && state.caret_visible {
+            let caret = Rect::new(inner.x, rect.y + 4.0, 1.5, (rect.h - 8.0).max(1.0));
+            frame.rect_clipped(caret, palette.caret, 0.0, inner);
+            *caret_rect = Some(caret);
+        }
+        return;
+    }
+    let text_w = frame.measure(FontKind::Ui, metrics.ui_font_small, text);
+    let preedit_w = preedit.map_or(0.0, |p| {
+        frame.measure(
+            FontKind::Ui,
+            metrics.ui_font_small,
+            single_line(&p.text).as_ref(),
+        )
+    });
+    let total_w = text_w + preedit_w;
+    let scroll = (total_w - inner.w + 4.0).max(0.0);
+    let start_x = inner.x - scroll;
+    if focused && all_selected && !text.is_empty() {
+        frame.rect_clipped(
+            Rect::new(start_x, rect.y + 4.0, text_w, (rect.h - 8.0).max(1.0)),
+            palette.selection,
+            metrics.scale(3.0),
+            inner,
+        );
+    }
+    if !text.is_empty() {
+        frame.text(
+            FontKind::Ui,
+            metrics.ui_font_small,
+            start_x,
+            baseline,
+            text,
+            palette.text,
+            inner,
+        );
+    }
+    if let Some(preedit) = preedit {
+        let caret_x = draw_inline_preedit(
+            frame,
+            preedit,
+            metrics.ui_font_small,
+            start_x + text_w,
+            rect,
+            FontKind::Ui,
+            baseline,
+            palette,
+            inner,
+        );
+        if state.caret_visible {
+            let caret = Rect::new(caret_x, rect.y + 4.0, 1.5, (rect.h - 8.0).max(1.0));
+            frame.rect_clipped(caret, palette.caret, 0.0, inner);
+            *caret_rect = Some(caret);
+        }
+    } else if focused && state.caret_visible {
+        let caret = Rect::new(start_x + text_w, rect.y + 4.0, 1.5, (rect.h - 8.0).max(1.0));
+        frame.rect_clipped(caret, palette.caret, 0.0, inner);
+        *caret_rect = Some(caret);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_find_btn(
+    frame: &mut Painter<'_, '_>,
+    rect: Rect,
+    label: &str,
+    active: bool,
+    state: &ShellState,
+    palette: &Palette,
+    clip: Rect,
+    metrics: ShellMetrics,
+) {
+    let radius = metrics.scale(RADIUS_ROW);
+    if active {
+        frame.rect_clipped(rect, palette.selected, radius, clip);
+        draw_outline(frame, rect, palette.accent, radius, clip);
+    } else if hovered(state, rect) {
+        frame.rect_clipped(rect, palette.hover, radius, clip);
+    }
+    let baseline = centered_baseline(frame, FontKind::Ui, metrics.ui_font_small, rect);
+    let tw = frame.measure(FontKind::Ui, metrics.ui_font_small, label);
+    let color = if active { palette.accent } else { palette.text };
+    frame.text(
+        FontKind::Ui,
+        metrics.ui_font_small,
+        rect.x + ((rect.w - tw) * 0.5).max(0.0),
+        baseline,
+        label,
+        color,
+        clip,
+    );
 }
 
 fn draw_language_menu(

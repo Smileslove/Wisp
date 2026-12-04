@@ -685,6 +685,7 @@ impl JotrayApp {
                 column,
             } => {
                 self.cancel_ime_composition();
+                self.shell.find_blur();
                 let previous_block = self
                     .session
                     .model
@@ -752,6 +753,107 @@ impl JotrayApp {
                 });
                 self.drag_scrolled_at = None;
                 self.shell.editor_focused = true;
+            }
+            UiAction::EditorCut => {
+                self.shell.close_popup_menu();
+                self.shell.editor_focused = true;
+                self.cut_selection()?;
+            }
+            UiAction::EditorCopy => {
+                self.shell.close_popup_menu();
+                self.shell.editor_focused = true;
+                self.copy_selection()?;
+            }
+            UiAction::EditorPaste => {
+                self.shell.close_popup_menu();
+                self.shell.editor_focused = true;
+                self.paste()?;
+            }
+            UiAction::EditorSelectAll => {
+                self.shell.close_popup_menu();
+                self.shell.editor_focused = true;
+                self.session.model.select_all()?;
+            }
+            UiAction::EditorFormat => {
+                self.shell.close_popup_menu();
+                self.shell.editor_focused = true;
+                self.start_format()?;
+            }
+            UiAction::FindFocusQuery => {
+                self.cancel_ime_composition();
+                self.shell.find_set_focus(false);
+                self.reset_caret();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::FindFocusReplace => {
+                self.cancel_ime_composition();
+                self.shell.find_set_focus(true);
+                self.reset_caret();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::FindNext => {
+                self.run_find_step(true, false)?;
+                self.reset_caret();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::FindPrev => {
+                self.run_find_step(false, false)?;
+                self.reset_caret();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::FindToggleCase => {
+                self.shell.find_toggle_case();
+                self.run_find_step(true, true)?;
+                self.reset_caret();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::FindToggleReplace => {
+                self.shell.find_toggle_replace();
+                self.reset_caret();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::FindReplaceOne => {
+                let query = self.shell.find_query().to_owned();
+                let replacement = self.shell.find_replacement().to_owned();
+                let case_sensitive = self.shell.find_case_sensitive();
+                let (_, total, current) = self.session.model.replace_current_match(
+                    &query,
+                    &replacement,
+                    case_sensitive,
+                )?;
+                self.shell.find_set_matches(total, current);
+                self.shell.request_reveal_caret();
+                self.reset_caret();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::FindReplaceAll => {
+                let query = self.shell.find_query().to_owned();
+                let replacement = self.shell.find_replacement().to_owned();
+                let case_sensitive = self.shell.find_case_sensitive();
+                let _ =
+                    self.session
+                        .model
+                        .replace_all_matches(&query, &replacement, case_sensitive)?;
+                self.refresh_find_matches()?;
+                self.shell.request_reveal_caret();
+                self.reset_caret();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::FindClose => {
+                self.cancel_ime_composition();
+                self.shell.close_find();
+                self.shell.editor_focused = self.session.model.has_open_documents();
+                self.reset_caret();
+                self.request_redraw();
+                return Ok(());
             }
             UiAction::ShowNotes
             | UiAction::ShowSearch
@@ -887,11 +989,17 @@ impl JotrayApp {
         if matches!(logical_key, Key::Named(NamedKey::Escape)) {
             self.cancel_ime_composition();
             let was_searching = self.shell.search_focused;
+            let was_finding = self.shell.find_is_open();
             self.shell.dismiss_overlays();
-            if was_searching && !self.shell.search_focused {
+            if (was_searching && !self.shell.search_focused)
+                || (was_finding && !self.shell.find_is_open())
+            {
                 self.shell.editor_focused = self.session.model.has_open_documents();
             }
             return Ok(());
+        }
+        if self.shell.find_is_focused() {
+            return self.handle_find_key(logical_key, command, text);
         }
         if self.shell.pending_delete_document().is_some()
             && matches!(logical_key, Key::Named(NamedKey::Enter))
@@ -906,7 +1014,21 @@ impl JotrayApp {
             self.reset_caret();
             return Ok(());
         }
-        if shortcuts::primary_pressed(self.modifiers) {
+        if shortcuts::primary_pressed(self.modifiers)
+            && !matches!(
+                logical_key,
+                Key::Named(
+                    NamedKey::ArrowLeft
+                        | NamedKey::ArrowRight
+                        | NamedKey::ArrowUp
+                        | NamedKey::ArrowDown
+                        | NamedKey::Home
+                        | NamedKey::End
+                        | NamedKey::Backspace
+                        | NamedKey::Delete
+                )
+            )
+        {
             return Ok(());
         }
         // While composing, only the platform's Ime::Commit inserts text.
@@ -963,7 +1085,7 @@ impl JotrayApp {
                 } else if word_mod {
                     self.session.model.backspace_word(indent_spaces)?;
                 } else {
-                    self.session.model.backspace()?;
+                    self.session.model.backspace_smart(indent_spaces)?;
                 }
             }
             Key::Named(NamedKey::Delete) => {
@@ -1061,7 +1183,143 @@ impl JotrayApp {
             }
             _ if !alt && !primary && !ctrl => {
                 if let Some(text) = text.filter(|text| !text.is_empty()) {
-                    self.session.model.insert(text.to_owned())?;
+                    self.session.model.insert_typed(text)?;
+                }
+            }
+            _ => {}
+        }
+        self.reset_caret();
+        Ok(())
+    }
+
+    fn open_find_bar(&mut self, show_replace: bool) -> Result<()> {
+        let seed = self
+            .session
+            .model
+            .selected_text()?
+            .filter(|s| !s.is_empty() && !s.contains('\n') && !s.contains('\r'));
+        self.shell.open_find(show_replace, seed.as_deref());
+        self.refresh_find_matches()?;
+        Ok(())
+    }
+
+    fn refresh_find_matches(&mut self) -> Result<()> {
+        let query = self.shell.find_query().to_owned();
+        let case_sensitive = self.shell.find_case_sensitive();
+        let matches = self
+            .session
+            .model
+            .find_matches_in_active_block(&query, case_sensitive)?;
+        if matches.is_empty() {
+            self.shell.find_set_matches(0, None);
+            return Ok(());
+        }
+        let sel = self.session.model.editor()?.selection_offsets().range();
+        let current = matches
+            .iter()
+            .position(|&(s, e)| s == sel.start && e == sel.end);
+        self.shell.find_set_matches(matches.len(), current);
+        Ok(())
+    }
+
+    fn run_find_step(&mut self, forward: bool, include_current: bool) -> Result<()> {
+        let query = self.shell.find_query().to_owned();
+        let case_sensitive = self.shell.find_case_sensitive();
+        let (total, current) = self.session.model.find_in_active_block(
+            &query,
+            case_sensitive,
+            forward,
+            include_current,
+        )?;
+        self.shell.find_set_matches(total, current);
+        if current.is_some() {
+            self.shell.request_reveal_caret();
+        }
+        Ok(())
+    }
+
+    fn handle_find_key(
+        &mut self,
+        logical_key: &Key,
+        command: Option<Command>,
+        text: Option<&str>,
+    ) -> Result<()> {
+        if let Some(command) = command {
+            match command {
+                Command::Find => {
+                    self.open_find_bar(false)?;
+                }
+                Command::Replace => {
+                    self.open_find_bar(true)?;
+                }
+                Command::SelectAll => {
+                    self.shell.find_select_all();
+                }
+                Command::Copy | Command::Cut => {
+                    if let Some(selected) = self.shell.find_selected_text().map(str::to_owned) {
+                        self.clipboard_mut()?
+                            .set_text(selected)
+                            .context("clipboard rejected find text")?;
+                        if command == Command::Cut {
+                            let is_query = !self.shell.find_focus_is_replace();
+                            self.shell.find_clear_focused();
+                            if is_query {
+                                self.refresh_find_matches()?;
+                            }
+                        }
+                    }
+                }
+                Command::Paste => {
+                    let pasted = self
+                        .clipboard_mut()?
+                        .get_text()
+                        .context("clipboard does not contain readable text")?;
+                    let is_query = !self.shell.find_focus_is_replace();
+                    self.shell.find_insert(&pasted);
+                    if is_query {
+                        self.run_find_step(true, true)?;
+                    }
+                }
+                other => {
+                    self.run_command(other)?;
+                }
+            }
+            self.reset_caret();
+            return Ok(());
+        }
+        if shortcuts::primary_pressed(self.modifiers) || self.shell.preedit.is_some() {
+            return Ok(());
+        }
+        match logical_key {
+            Key::Named(NamedKey::Tab) => {
+                if self.shell.find_show_replace() {
+                    let next_replace = !self.shell.find_focus_is_replace();
+                    self.shell.find_set_focus(next_replace);
+                }
+            }
+            Key::Named(NamedKey::Enter) => {
+                if self.shell.find_focus_is_replace() {
+                    self.apply_ui_action(UiAction::FindReplaceOne)?;
+                } else {
+                    self.run_find_step(!self.modifiers.shift_key(), false)?;
+                }
+            }
+            Key::Named(NamedKey::Backspace | NamedKey::Delete) => {
+                let is_query = !self.shell.find_focus_is_replace();
+                self.shell.find_backspace();
+                if is_query {
+                    self.run_find_step(true, true)?;
+                }
+            }
+            _ if !self.modifiers.alt_key() => {
+                if let Some(text) =
+                    text.filter(|text| !text.is_empty() && !text.chars().any(char::is_control))
+                {
+                    let is_query = !self.shell.find_focus_is_replace();
+                    self.shell.find_insert(text);
+                    if is_query {
+                        self.run_find_step(true, true)?;
+                    }
                 }
             }
             _ => {}
@@ -1137,6 +1395,12 @@ impl JotrayApp {
             Command::Settings => self.apply_ui_action(UiAction::ToggleSettingsMenu)?,
             Command::Sidebar => self.toggle_sidebar(),
             Command::Search => self.apply_ui_action(UiAction::FocusSearch)?,
+            Command::Find if self.session.model.has_open_documents() => {
+                self.open_find_bar(false)?;
+            }
+            Command::Replace if self.session.model.has_open_documents() => {
+                self.open_find_bar(true)?;
+            }
             Command::NewNote => self.apply_ui_action(UiAction::NewDocument)?,
             Command::RenameNote if !self.session.model.workspace().documents.is_empty() => {
                 let index = self.session.model.workspace().current_document_index;
@@ -1209,7 +1473,9 @@ impl JotrayApp {
         }
         match command {
             Some(Command::Settings) => return self.apply_ui_action(UiAction::CloseSettings),
-            Some(Command::Search) => return self.apply_ui_action(UiAction::FocusSettingsSearch),
+            Some(Command::Search | Command::Find) => {
+                return self.apply_ui_action(UiAction::FocusSettingsSearch);
+            }
             Some(command) if self.shell.settings_search_focused() => {
                 match command {
                     Command::SelectAll => {
@@ -1394,6 +1660,12 @@ impl JotrayApp {
             self.shell.language_menu_insert(&text);
         } else if self.shell.is_renaming_document() {
             self.shell.rename_insert(&text);
+        } else if self.shell.find_is_focused() {
+            let is_query = !self.shell.find_focus_is_replace();
+            self.shell.find_insert(&text);
+            if is_query {
+                self.run_find_step(true, true)?;
+            }
         } else if self.shell.search_focused {
             self.shell.search_insert(&text);
         } else if self.shell.editor_focused && self.session.model.has_open_documents() {
@@ -1788,6 +2060,49 @@ impl ApplicationHandler<AppEvent> for JotrayApp {
                 Ok(())
             }
             WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Right,
+                ..
+            } => {
+                self.sidebar_dragging = false;
+                self.editor_drag = None;
+                self.drag_scrolled_at = None;
+                let mut result = Ok(());
+                if !self.shell.settings_is_open() && self.session.model.has_open_documents() {
+                    if let Some((x, y)) = self.pointer {
+                        if self.shell.editor_viewport_rect().contains(x, y) {
+                            self.cancel_ime_composition();
+                            if let Some((block_index, line, column)) =
+                                self.shell.editor_position_at(x, y, None)
+                            {
+                                let current_block = self
+                                    .session
+                                    .model
+                                    .workspace()
+                                    .current_document()
+                                    .map(|doc| doc.current_block_index);
+                                let keep_selection = current_block == Some(block_index)
+                                    && self
+                                        .session
+                                        .model
+                                        .editor()
+                                        .is_ok_and(|ed| !ed.selection.is_cursor());
+                                if !keep_selection {
+                                    result = self.session.model.select_block(block_index).and_then(
+                                        |_| self.session.model.move_cursor_to(line, column),
+                                    );
+                                }
+                            }
+                            if result.is_ok() {
+                                self.shell.open_editor_context_menu(x, y);
+                                self.request_redraw();
+                            }
+                        }
+                    }
+                }
+                result
+            }
+            WindowEvent::MouseInput {
                 state,
                 button: MouseButton::Left,
                 ..
@@ -1919,6 +2234,7 @@ impl ApplicationHandler<AppEvent> for JotrayApp {
 
         let caret_active = self.shell.editor_focused
             || self.shell.search_focused
+            || self.shell.find_is_focused()
             || self.shell.language_menu_is_open()
             || self.shell.settings_search_focused();
         if self.window_focused && !self.occluded && caret_active && now >= self.next_caret_blink {
@@ -2972,6 +3288,67 @@ mod tests {
             app.shell.cursor_kind_at(p_beta.0, p_beta.1),
             CursorKind::Text
         );
+        Ok(())
+    }
+
+    #[test]
+    fn context_menu_and_in_block_find_replace_work_end_to_end() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut app = offscreen_app(directory.path())?;
+        app.session.model.insert("Foo bar foo baz FOO")?;
+        app.redraw()?;
+
+        // 1. Editor context menu paints cut/copy/paste/select-all/format/new-block hits.
+        let vp = app.shell.editor_viewport_rect();
+        app.shell.open_editor_context_menu(vp.x + 40.0, vp.y + 40.0);
+        app.redraw()?;
+        assert!(app
+            .shell
+            .hit_regions()
+            .iter()
+            .any(|(_, target)| *target == UiAction::EditorSelectAll));
+        app.apply_ui_action(UiAction::EditorSelectAll)?;
+        assert_eq!(
+            app.session.model.selected_text()?.as_deref(),
+            Some("Foo bar foo baz FOO")
+        );
+
+        // 2. Open in-block find bar seeded with "foo", verify case-insensitive and case-sensitive counts.
+        app.session.model.move_cursor_to(0, 0)?;
+        app.open_find_bar(true)?;
+        app.shell.find_insert("foo");
+        app.run_find_step(true, true)?;
+        assert_eq!(app.session.model.selected_text()?.as_deref(), Some("Foo"));
+        app.redraw()?;
+        assert!(app
+            .shell
+            .hit_regions()
+            .iter()
+            .any(|(_, target)| *target == UiAction::FindReplaceAll));
+
+        // Toggle case-sensitive: only lowercase "foo" matches.
+        app.apply_ui_action(UiAction::FindToggleCase)?;
+        assert_eq!(app.session.model.selected_text()?.as_deref(), Some("foo"));
+
+        // Toggle back to case-insensitive and replace all 3 occurrences in one undoable batch.
+        app.apply_ui_action(UiAction::FindToggleCase)?;
+        app.shell.find_set_focus(true);
+        app.shell.find_insert("qux");
+        app.apply_ui_action(UiAction::FindReplaceAll)?;
+        assert_eq!(
+            app.session.model.editor()?.get_content(),
+            "qux bar qux baz qux"
+        );
+        assert!(app.session.model.undo()?);
+        assert_eq!(
+            app.session.model.editor()?.get_content(),
+            "Foo bar foo baz FOO"
+        );
+
+        // Closing find bar restores focus to the editor.
+        app.apply_ui_action(UiAction::FindClose)?;
+        assert!(!app.shell.find_is_open());
+        assert!(app.shell.editor_focused);
         Ok(())
     }
 }

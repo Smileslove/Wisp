@@ -845,6 +845,24 @@ impl AppModel {
         Ok(())
     }
 
+    /// Insert user-typed text with auto-pairing, selection wrapping, and closing-delimiter skip.
+    pub fn insert_typed(&mut self, text: &str) -> Result<bool> {
+        let changed = self.editor_mut()?.insert_typed(text);
+        if changed {
+            self.mark_content_changed()?;
+        }
+        Ok(changed)
+    }
+
+    /// Smart backspace: deletes empty bracket/quote pairs together and aligns space indents.
+    pub fn backspace_smart(&mut self, indent_spaces: u8) -> Result<bool> {
+        let changed = self.editor_mut()?.backspace_smart(indent_spaces);
+        if changed {
+            self.mark_content_changed()?;
+        }
+        Ok(changed)
+    }
+
     /// Delete selection or the previous word before the cursor.
     pub fn backspace_word(&mut self, indent_spaces: u8) -> Result<bool> {
         let changed = self.editor_mut()?.backspace_word(indent_spaces);
@@ -987,6 +1005,131 @@ impl AppModel {
         } else {
             Ok(None)
         }
+    }
+
+    /// Find all non-overlapping `(start_char, end_char)` matches of `query` in the active block.
+    pub fn find_matches_in_active_block(
+        &self,
+        query: &str,
+        case_sensitive: bool,
+    ) -> Result<Vec<(usize, usize)>> {
+        if query.is_empty() {
+            return Ok(Vec::new());
+        }
+        let editor = self.editor()?;
+        let text = editor.get_content();
+        Ok(find_char_matches(&text, query, case_sensitive))
+    }
+
+    /// Count matches in the active block and select the next (`forward == true`) or previous
+    /// match relative to the current selection. Returns `(total_matches, current_0based_index)`.
+    pub fn find_in_active_block(
+        &mut self,
+        query: &str,
+        case_sensitive: bool,
+        forward: bool,
+        include_current: bool,
+    ) -> Result<(usize, Option<usize>)> {
+        let matches = self.find_matches_in_active_block(query, case_sensitive)?;
+        if matches.is_empty() {
+            return Ok((0, None));
+        }
+        let sel = self.editor()?.selection_offsets();
+        let (sel_start, sel_end) = (sel.range().start, sel.range().end);
+        let chosen = if forward {
+            let start_after = if include_current { sel_start } else { sel_end };
+            matches
+                .iter()
+                .position(|&(s, _)| s >= start_after)
+                .unwrap_or(0)
+        } else {
+            let before = if include_current { sel_end } else { sel_start };
+            matches
+                .iter()
+                .rposition(|&(s, _)| s < before)
+                .unwrap_or(matches.len() - 1)
+        };
+        let (from, to) = matches[chosen];
+        let _ = self
+            .editor_mut()?
+            .set_selection_offsets(jotray_editor::CharSelection::new(from, to));
+        Ok((matches.len(), Some(chosen)))
+    }
+
+    /// Replace the currently selected match (if it matches `query`) with `replacement`, then
+    /// advance to the next match. Returns `(replaced, total_matches, current_0based_index)`.
+    pub fn replace_current_match(
+        &mut self,
+        query: &str,
+        replacement: &str,
+        case_sensitive: bool,
+    ) -> Result<(bool, usize, Option<usize>)> {
+        if query.is_empty() {
+            return Ok((false, 0, None));
+        }
+        let selected_matches = self
+            .selected_text()?
+            .is_some_and(|sel| text_equals(&sel, query, case_sensitive));
+        let replaced = if selected_matches {
+            let editor = self.editor_mut()?;
+            let before = editor.selection_offsets();
+            let range = before.range();
+            let removed = editor.content.slice(range.clone()).to_string();
+            let after =
+                jotray_editor::CharSelection::cursor(range.start + replacement.chars().count());
+            let batch = jotray_editor::EditBatch::new(
+                vec![jotray_editor::TextEdit::new(range, removed, replacement)],
+                before,
+                after,
+            );
+            editor.apply_batch(batch)?;
+            self.mark_content_changed()?;
+            true
+        } else {
+            false
+        };
+        let (total, current) = self.find_in_active_block(query, case_sensitive, true, true)?;
+        Ok((replaced, total, current))
+    }
+
+    /// Atomically replace all non-overlapping matches of `query` in the active block with
+    /// `replacement` as a single undoable edit batch. Returns the number of replacements made.
+    pub fn replace_all_matches(
+        &mut self,
+        query: &str,
+        replacement: &str,
+        case_sensitive: bool,
+    ) -> Result<usize> {
+        let matches = self.find_matches_in_active_block(query, case_sensitive)?;
+        if matches.is_empty() {
+            return Ok(0);
+        }
+        let count = matches.len();
+        let editor = self.editor_mut()?;
+        let before = editor.selection_offsets();
+        let rep_chars = replacement.chars().count();
+        let mut edits = Vec::with_capacity(count);
+        let mut delta: isize = 0;
+        let mut last_end = 0usize;
+        for (start, end) in matches {
+            let removed = editor.content.slice(start..end).to_string();
+            edits.push(jotray_editor::TextEdit::new(
+                start..end,
+                removed,
+                replacement,
+            ));
+            let post_start = start.saturating_add_signed(delta);
+            last_end = post_start + rep_chars;
+            delta += rep_chars as isize - (end - start) as isize;
+        }
+        let batch = jotray_editor::EditBatch::new(
+            edits,
+            before,
+            jotray_editor::CharSelection::cursor(last_end),
+        );
+        editor.apply_batch(batch)?;
+        self.mark_content_changed()?;
+        Ok(count)
     }
 
     /// Select the complete active block.
@@ -1508,6 +1651,63 @@ fn detect_line_ending(text: &str) -> Option<LineEnding> {
             LineEnding::Lf
         }
     })
+}
+
+fn normalize_char(c: char, case_sensitive: bool) -> char {
+    if case_sensitive {
+        c
+    } else {
+        c.to_lowercase().next().unwrap_or(c)
+    }
+}
+
+fn text_equals(a: &str, b: &str, case_sensitive: bool) -> bool {
+    if case_sensitive {
+        a == b
+    } else {
+        let mut ca = a.chars();
+        let mut cb = b.chars();
+        loop {
+            match (ca.next(), cb.next()) {
+                (Some(x), Some(y)) => {
+                    if normalize_char(x, false) != normalize_char(y, false) {
+                        return false;
+                    }
+                }
+                (None, None) => return true,
+                _ => return false,
+            }
+        }
+    }
+}
+
+fn find_char_matches(text: &str, query: &str, case_sensitive: bool) -> Vec<(usize, usize)> {
+    let needle: Vec<char> = query
+        .chars()
+        .map(|c| normalize_char(c, case_sensitive))
+        .collect();
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let haystack: Vec<char> = text
+        .chars()
+        .map(|c| normalize_char(c, case_sensitive))
+        .collect();
+    if haystack.len() < needle.len() {
+        return Vec::new();
+    }
+    let mut matches = Vec::new();
+    let mut index = 0usize;
+    let limit = haystack.len() - needle.len();
+    while index <= limit {
+        if haystack[index..index + needle.len()] == needle[..] {
+            matches.push((index, index + needle.len()));
+            index += needle.len();
+        } else {
+            index += 1;
+        }
+    }
+    matches
 }
 
 fn search_line(

@@ -391,6 +391,110 @@ impl Editor {
         self.set_winc_selection(sel.moved_to(end, extend));
     }
 
+    /// Insert user-typed text with auto-pairing, selection wrapping, and closing-delimiter
+    /// skip-over semantics. Programmatic inserts and clipboard pastes should use [`Self::insert`].
+    pub fn insert_typed(&mut self, text: &str) -> bool {
+        if text.is_empty() {
+            return false;
+        }
+        let mut chars = text.chars();
+        let Some(ch) = chars.next() else {
+            return false;
+        };
+        if chars.next().is_some() {
+            self.insert(text.to_owned());
+            return true;
+        }
+
+        let sel = self.selection_offsets();
+        let pair = match ch {
+            '(' => Some(('(', ')')),
+            '[' => Some(('[', ']')),
+            '{' => Some(('{', '}')),
+            '"' => Some(('"', '"')),
+            '\'' => Some(('\'', '\'')),
+            '`' => Some(('`', '`')),
+            _ => None,
+        };
+
+        // Non-empty selection: wrap selected text when typing an opening bracket or quote.
+        if !sel.is_cursor() {
+            if let Some((open, close)) = pair {
+                let range = sel.range();
+                let inner = self.content.slice(range.clone()).to_string();
+                let mut wrapped = String::with_capacity(inner.len() + 2);
+                wrapped.push(open);
+                wrapped.push_str(&inner);
+                wrapped.push(close);
+                let after = CharSelection::new(sel.anchor + 1, sel.head + 1);
+                let batch = EditBatch::new(vec![TextEdit::new(range, inner, wrapped)], sel, after);
+                self.commit_batch(batch);
+                return true;
+            }
+            self.insert(text.to_owned());
+            return true;
+        }
+
+        let offset = sel.head;
+        let next_char = (offset < self.content.len_chars()).then(|| self.content.char(offset));
+        let prev_char = (offset > 0).then(|| self.content.char(offset - 1));
+
+        // Skip over matching closing bracket or quote already immediately after the caret.
+        if matches!(ch, ')' | ']' | '}' | '"' | '\'' | '`') && next_char == Some(ch) {
+            self.goal_cell = None;
+            self.set_selection_offsets_unchecked(CharSelection::cursor(offset + 1));
+            return false;
+        }
+
+        // Auto-insert matching closing delimiter when followed by whitespace/delimiter/EOF.
+        if let Some((open, close)) = pair {
+            let right_ok = next_char.is_none_or(|c| {
+                c.is_whitespace() || matches!(c, ')' | ']' | '}' | ',' | ';' | ':' | '.')
+            });
+            let is_quote = open == close;
+            let left_ok = !is_quote || prev_char.is_none_or(|c| !c.is_alphanumeric() && c != '_');
+            if right_ok && left_ok {
+                let mut inserted = String::with_capacity(2);
+                inserted.push(open);
+                inserted.push(close);
+                let batch = EditBatch::new(
+                    vec![TextEdit::new(offset..offset, "", inserted)],
+                    sel,
+                    CharSelection::cursor(offset + 1),
+                );
+                self.commit_batch(batch);
+                return true;
+            }
+        }
+
+        self.insert(text.to_owned());
+        true
+    }
+
+    /// Backspace that deletes an empty bracket/quote pair together and respects space indentation.
+    pub fn backspace_smart(&mut self, indent_spaces: u8) -> bool {
+        let sel = self.winc_selection();
+        if sel.is_empty() && sel.head > 0 && sel.head < self.content.len_chars() {
+            let prev = self.content.char(sel.head - 1);
+            let next = self.content.char(sel.head);
+            let is_pair = matches!(
+                (prev, next),
+                ('(', ')') | ('[', ']') | ('{', '}') | ('"', '"') | ('\'', '\'') | ('`', '`')
+            );
+            if is_pair {
+                if let Some(tx) = winc_edit::delete_pair(&self.content, sel) {
+                    return self.commit_winc_transaction(tx);
+                }
+            }
+        }
+        let indent_unit = Self::indent_unit_string(indent_spaces);
+        let opts = Self::winc_edit_options(&indent_unit, "\n", indent_spaces);
+        let Some(tx) = winc_edit::backspace(&self.content, sel, false, &opts) else {
+            return false;
+        };
+        self.commit_winc_transaction(tx)
+    }
+
     /// Delete the selection or the previous word before the cursor.
     pub fn backspace_word(&mut self, indent_spaces: u8) -> bool {
         let indent_unit = Self::indent_unit_string(indent_spaces);
@@ -1140,5 +1244,35 @@ mod tests {
         assert_eq!(editor.get_content(), "    hello\n    ");
         assert!(editor.undo());
         assert_eq!(editor.get_content(), "    hello");
+    }
+
+    #[test]
+    fn auto_pair_wrap_selection_skip_over_and_delete_pair() {
+        let mut editor = Editor::new();
+        // Auto-pair at EOF puts caret between delimiters.
+        assert!(editor.insert_typed("("));
+        assert_eq!(editor.get_content(), "()");
+        assert_eq!(editor.selection_offsets(), CharSelection::cursor(1));
+
+        // Typing closing paren skips over instead of duplicating.
+        assert!(!editor.insert_typed(")"));
+        assert_eq!(editor.get_content(), "()");
+        assert_eq!(editor.selection_offsets(), CharSelection::cursor(2));
+
+        // Move back inside empty pair and smart-backspace deletes both delimiters.
+        editor.move_left();
+        assert!(editor.backspace_smart(2));
+        assert_eq!(editor.get_content(), "");
+
+        // Non-empty selection wrapped by quote keeps inner text selected.
+        editor.insert("hello");
+        editor
+            .set_selection_offsets(CharSelection::new(0, 5))
+            .unwrap();
+        assert!(editor.insert_typed("\""));
+        assert_eq!(editor.get_content(), "\"hello\"");
+        assert_eq!(editor.selection_offsets(), CharSelection::new(1, 6));
+        assert!(editor.undo());
+        assert_eq!(editor.get_content(), "hello");
     }
 }
