@@ -876,12 +876,13 @@ pub(crate) struct LanguageChoice {
 }
 
 pub(crate) const AUTO_LANGUAGE_HINT: &str = "auto";
+pub(crate) const MATH_LANGUAGE_HINT: &str = "math";
 
-/// Auto, plain text, and the complete pinned WinC language catalog.
+/// Auto, plain text, Math, and the complete pinned WinC language catalog.
 pub(crate) fn language_choices() -> &'static [LanguageChoice] {
     static CHOICES: OnceLock<Vec<LanguageChoice>> = OnceLock::new();
     CHOICES.get_or_init(|| {
-        let mut choices = Vec::with_capacity(jotray_syntax::Language::supported().len() + 2);
+        let mut choices = Vec::with_capacity(jotray_syntax::Language::supported().len() + 3);
         choices.push(LanguageChoice {
             label: "Auto",
             hint: AUTO_LANGUAGE_HINT,
@@ -891,6 +892,11 @@ pub(crate) fn language_choices() -> &'static [LanguageChoice] {
             label: jotray_syntax::Language::Text.display_name(),
             hint: jotray_syntax::Language::Text.canonical_id(),
             language: Some(jotray_syntax::Language::Text),
+        });
+        choices.push(LanguageChoice {
+            label: "Math",
+            hint: MATH_LANGUAGE_HINT,
+            language: None,
         });
         choices.extend(
             jotray_syntax::Language::supported()
@@ -907,6 +913,11 @@ pub(crate) fn language_choices() -> &'static [LanguageChoice] {
 }
 
 pub(crate) fn language_hint_matches(active: &str, candidate: &str) -> bool {
+    if active.trim().eq_ignore_ascii_case(MATH_LANGUAGE_HINT)
+        && candidate.trim().eq_ignore_ascii_case(MATH_LANGUAGE_HINT)
+    {
+        return true;
+    }
     let active_language = jotray_syntax::Language::from_hint(active);
     active_language != jotray_syntax::Language::Unknown
         && jotray_syntax::Language::from_hint(candidate) == active_language
@@ -924,6 +935,10 @@ pub(crate) fn filtered_language_choices(query: &str) -> Vec<LanguageChoice> {
                     .to_ascii_lowercase()
                     .contains(&normalized_query)
                 || choice.hint.to_ascii_lowercase().contains(&normalized_query)
+                || (choice.hint == MATH_LANGUAGE_HINT
+                    && ["calc", "calculator", "计算", "算术"]
+                        .iter()
+                        .any(|alias| alias.contains(&normalized_query)))
                 || choice.language.is_some_and(|language| {
                     language
                         .hint_aliases()
@@ -3115,9 +3130,10 @@ mod tests {
     #[test]
     fn language_choices_cover_all_71_unique_rules_after_auto_and_text() {
         let choices = language_choices();
-        assert_eq!(choices.len(), 73);
+        assert_eq!(choices.len(), 74);
         assert_eq!(choices[0].hint, AUTO_LANGUAGE_HINT);
         assert_eq!(choices[1].hint, Language::Text.canonical_id());
+        assert_eq!(choices[2].hint, MATH_LANGUAGE_HINT);
         assert_eq!(Language::supported().len(), 71);
         assert_eq!(
             choices
@@ -3125,10 +3141,10 @@ mod tests {
                 .map(|choice| choice.hint)
                 .collect::<HashSet<_>>()
                 .len(),
-            73
+            74
         );
         assert_eq!(
-            choices[2..]
+            choices[3..]
                 .iter()
                 .map(|choice| choice.hint)
                 .collect::<Vec<_>>(),
@@ -3373,11 +3389,7 @@ mod tests {
         assert!(state.language_menu_move(false));
         assert_eq!(
             state.language_menu_activate_focused(),
-            Some(HitTarget::SetLanguage(
-                jotray_syntax::Language::supported()
-                    .first()
-                    .map_or("text", |language| language.canonical_id())
-            ))
+            Some(HitTarget::SetLanguage(MATH_LANGUAGE_HINT))
         );
     }
 

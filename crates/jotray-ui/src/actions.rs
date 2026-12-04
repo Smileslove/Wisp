@@ -201,6 +201,13 @@ pub enum UiAction {
     ClearPaletteSearch,
     /// Execute one filtered Command Palette entry by its visible list index.
     RunPaletteCommand(usize),
+    /// Copy the virtual inline result annotation (e.g. Math Block answer) on a line.
+    CopyLineAnnotation {
+        /// Block index within the active document.
+        block_index: usize,
+        /// Zero-based logical line index.
+        line: usize,
+    },
 }
 
 /// Compatibility name for existing shell integrations.

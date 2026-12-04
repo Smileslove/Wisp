@@ -391,6 +391,11 @@ pub trait UiModel {
     fn palette_scope_label(&self) -> &str {
         ""
     }
+    /// Optional virtual inline annotation rendered at the end of one logical line
+    /// (for example, a live Math Block calculation result like `= 2,560 MB`).
+    fn block_line_annotation(&self, _block_index: usize, _line_index: usize) -> Option<&str> {
+        None
+    }
 }
 
 #[cfg(test)]

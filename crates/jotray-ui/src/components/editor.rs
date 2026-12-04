@@ -613,6 +613,7 @@ pub(super) fn draw_blocks(
                 draw_block_lines(
                     frame,
                     layout,
+                    model,
                     block,
                     block_index,
                     active,
@@ -730,6 +731,7 @@ fn caret_segment_index(segments: &[WrapSegment], column: usize) -> usize {
 fn draw_block_lines(
     frame: &mut Painter<'_, '_>,
     layout: &Layout,
+    model: &dyn UiModel,
     block: BlockView<'_>,
     block_index: usize,
     active: bool,
@@ -965,6 +967,51 @@ fn draw_block_lines(
                 line_index,
                 options.show_line_numbers,
             );
+
+            if seg_index + 1 == segments.len() {
+                if let Some(annotation) = model.block_line_annotation(block_index, line_index) {
+                    let line_end_x = text_origin + (positions[segment.char_end] - segment.start_x);
+                    let pad_x = 6.0_f32;
+                    let pill_x = (line_end_x + 16.0).max(text_origin + 24.0);
+                    let text_w = frame.measure(FontKind::Mono, metrics.font_size, annotation);
+                    let pill_h = (row.h - 4.0).max(metrics.font_size + 4.0);
+                    let pill_rect = Rect::new(
+                        pill_x - pad_x,
+                        row.y + (row.h - pill_h) * 0.5,
+                        text_w + pad_x * 2.0,
+                        pill_h,
+                    );
+                    let is_hovered = hovered(state, pill_rect.intersect(text_clip));
+                    if is_hovered {
+                        frame.rect_clipped(pill_rect, palette.hover, 4.0, text_clip);
+                    }
+                    let color = if is_hovered {
+                        palette.accent
+                    } else {
+                        palette.text_dim
+                    };
+                    frame.text(
+                        FontKind::Mono,
+                        metrics.font_size,
+                        pill_x,
+                        baseline,
+                        annotation,
+                        color,
+                        text_clip,
+                    );
+                    *max_line_width =
+                        max_line_width.max((pill_rect.right() - columns.text_left).max(0.0));
+                    push_clipped_hit(
+                        hits,
+                        pill_rect,
+                        text_clip,
+                        HitTarget::CopyLineAnnotation {
+                            block_index,
+                            line: line_index,
+                        },
+                    );
+                }
+            }
 
             if current && state.editor_focused && active_seg_index == Some(seg_index) {
                 let caret_x = text_origin + (positions[caret_col] - segment.start_x);
@@ -1352,6 +1399,9 @@ fn block_line_counts(
 }
 
 pub(super) fn language_label(block: BlockView<'_>) -> Cow<'_, str> {
+    if block.language.trim().eq_ignore_ascii_case("math") {
+        return Cow::Borrowed("Math");
+    }
     let detected = Language::from_hint(block.language);
     let effective = if detected == Language::Unknown && !block.language.trim().is_empty() {
         Cow::Borrowed(block.language)

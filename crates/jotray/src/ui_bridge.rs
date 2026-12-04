@@ -4,6 +4,7 @@
 //! visible lines through [`TextLines`], so a frame never clones the workspace or
 //! materializes the complete active block as a `String`.
 
+use crate::math::MathBlockCache;
 use crate::model::{AppModel, IndentStyle as ModelIndentStyle, LineEnding as ModelLineEnding};
 use crate::transforms::PaletteEntry;
 use anyhow::Result;
@@ -81,6 +82,7 @@ pub struct AppView<'a> {
     global_hotkey_status: Option<&'a str>,
     palette_entries: &'a [PaletteEntry],
     palette_scope_label: &'a str,
+    math_annotations: Option<&'a MathBlockCache>,
     editor_text: Option<EditorText<'a>>,
 }
 
@@ -105,8 +107,15 @@ impl<'a> AppView<'a> {
             global_hotkey_status: None,
             palette_entries: &[],
             palette_scope_label: "",
+            math_annotations: None,
             editor_text,
         })
+    }
+
+    /// Attach cached Math Block results keyed by block ID for virtual inline display.
+    pub(crate) fn with_math_annotations(mut self, cache: &'a MathBlockCache) -> Self {
+        self.math_annotations = Some(cache);
+        self
     }
 
     /// Attach the formatted global hotkey label and optional status message for settings UI.
@@ -274,6 +283,17 @@ impl UiModel for AppView<'_> {
 
     fn palette_scope_label(&self) -> &str {
         self.palette_scope_label
+    }
+
+    fn block_line_annotation(&self, block_index: usize, line_index: usize) -> Option<&str> {
+        let cache = self.math_annotations?;
+        let doc = self.model.workspace().current_document()?;
+        let block = doc.blocks.get(block_index)?;
+        if !block.language.trim().eq_ignore_ascii_case("math") {
+            return None;
+        }
+        let (_, lines) = cache.get(&block.id)?;
+        lines.get(line_index)?.as_ref().map(|r| r.display.as_str())
     }
 }
 

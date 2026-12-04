@@ -3,6 +3,7 @@
 pub mod cli;
 mod format_worker;
 mod hotkey;
+mod math;
 pub mod model;
 pub mod preview;
 mod runtime;

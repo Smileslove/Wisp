@@ -5,6 +5,7 @@
 
 use crate::format_worker::{FormatJob, FormatToken, FormatWorker};
 use crate::hotkey::{self, GlobalHotkeyController, HotkeyDispatchState};
+use crate::math::{self, MathBlockCache};
 use crate::model::{LineEnding as ModelLineEnding, PersistentSession};
 use crate::save::SaveWorker;
 use crate::shortcuts::{self, Command};
@@ -25,6 +26,7 @@ use jotray_syntax::Language;
 #[cfg(test)]
 use jotray_ui::layout::MIN_SIDEBAR_WIDTH;
 use jotray_ui::{CursorKind, Layout, ShellState, ThemeMode, UiAction, UiRenderer, Window};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -170,6 +172,7 @@ struct JotrayApp {
     hotkey_status: Option<String>,
     palette_entries: Vec<PaletteEntry>,
     palette_scope_label: String,
+    math_cache: MathBlockCache,
     tray: Option<TrayController>,
     font_catalog_started: bool,
     modifiers: ModifiersState,
@@ -223,6 +226,7 @@ impl JotrayApp {
             hotkey_status: None,
             palette_entries: Vec::new(),
             palette_scope_label: String::new(),
+            math_cache: HashMap::new(),
             tray: None,
             font_catalog_started: false,
             modifiers: ModifiersState::empty(),
@@ -639,6 +643,7 @@ impl JotrayApp {
     }
 
     fn redraw(&mut self) -> Result<()> {
+        self.sync_math_annotations();
         let renderer = self
             .renderer
             .as_mut()
@@ -650,16 +655,17 @@ impl JotrayApp {
             format!("Save error — {error}")
         } else if let Some(error) = &self.action_error {
             format!("Action error — {error}")
+        } else if let Some(status) = &self.format_status {
+            status.clone()
         } else if self.format_worker.is_busy() {
-            self.format_status
-                .clone()
-                .unwrap_or_else(|| "正在格式化…".to_owned())
+            "正在格式化…".to_owned()
         } else {
             String::new()
         };
         let view = AppView::from_config(&self.session.model, &self.session.config)?
             .with_global_hotkey(&self.hotkey_display, self.hotkey_status.as_deref())
-            .with_palette(&self.palette_entries, &self.palette_scope_label);
+            .with_palette(&self.palette_entries, &self.palette_scope_label)
+            .with_math_annotations(&self.math_cache);
         let drawn = self.shell.draw(renderer, &view, &status);
         if !drawn {
             self.request_redraw();
@@ -1105,6 +1111,11 @@ impl JotrayApp {
             }
             UiAction::RunPaletteCommand(index) => {
                 self.execute_palette_index(index)?;
+                return Ok(());
+            }
+            UiAction::CopyLineAnnotation { block_index, line } => {
+                self.copy_math_annotation(block_index, line)?;
+                self.request_redraw();
                 return Ok(());
             }
             UiAction::ShowNotes
@@ -1718,6 +1729,68 @@ impl JotrayApp {
         Ok(())
     }
 
+    fn sync_math_annotations(&mut self) {
+        let Some(doc) = self.session.model.workspace().current_document() else {
+            return;
+        };
+        let active_index = doc.current_block_index;
+        let mut updates: Vec<(String, u64, String)> = Vec::new();
+        for (idx, block) in doc.blocks.iter().enumerate() {
+            if !block.language.trim().eq_ignore_ascii_case("math") {
+                continue;
+            }
+            let rev = self.session.model.block_revision(&block.id);
+            let up_to_date = self
+                .math_cache
+                .get(&block.id)
+                .is_some_and(|(cached_rev, _)| *cached_rev == rev);
+            if !up_to_date {
+                let content = if idx == active_index {
+                    self.session
+                        .model
+                        .editor()
+                        .map(|editor| editor.get_content())
+                        .unwrap_or_else(|_| block.content.clone())
+                } else {
+                    block.content.clone()
+                };
+                updates.push((block.id.clone(), rev, content));
+            }
+        }
+        for (block_id, rev, content) in updates {
+            let evaluated = math::evaluate_math_block(&content);
+            self.math_cache.insert(block_id, (rev, evaluated));
+        }
+    }
+
+    fn copy_math_annotation(&mut self, block_index: usize, line: usize) -> Result<()> {
+        self.sync_math_annotations();
+        let Some(block_id) = self
+            .session
+            .model
+            .workspace()
+            .current_document()
+            .and_then(|doc| doc.blocks.get(block_index))
+            .map(|block| block.id.clone())
+        else {
+            return Ok(());
+        };
+        let Some(copy_value) = self
+            .math_cache
+            .get(&block_id)
+            .and_then(|(_, lines)| lines.get(line))
+            .and_then(|entry| entry.as_ref())
+            .map(|entry| entry.copy_value.clone())
+        else {
+            return Ok(());
+        };
+        if let Ok(cb) = self.clipboard_mut() {
+            let _ = cb.set_text(copy_value.clone());
+        }
+        self.format_status = Some(format!("已复制：{copy_value}"));
+        Ok(())
+    }
+
     fn open_palette(&mut self) {
         self.cancel_ime_composition();
         self.sidebar_dragging = false;
@@ -1767,6 +1840,17 @@ impl JotrayApp {
         };
         self.close_palette();
         match entry.id {
+            PaletteCommandId::NewMathBlock => {
+                if self.session.model.has_open_documents() {
+                    self.apply_ui_action(UiAction::NewBlock)?;
+                    self.apply_ui_action(UiAction::SetLanguage("math"))?;
+                }
+            }
+            PaletteCommandId::SwitchToMathBlock => {
+                if self.session.model.has_open_documents() {
+                    self.apply_ui_action(UiAction::SetLanguage("math"))?;
+                }
+            }
             PaletteCommandId::AppFormat => {
                 if self.session.model.has_open_documents() {
                     self.start_format()?;
@@ -4075,6 +4159,58 @@ mod tests {
             None,
         )?;
         assert!(!app.shell.palette_is_open());
+        Ok(())
+    }
+
+    #[test]
+    fn math_block_mode_evaluates_live_annotations_and_supports_palette_creation() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let session = PersistentSession::load(Some(directory.path()))?;
+        let mut app = JotrayApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+
+        // Create a Math block via Command Palette
+        app.run_command(Command::Palette)?;
+        app.handle_key_input(
+            &Key::Character("新建计算".into()),
+            PhysicalKey::Code(KeyCode::KeyM),
+            Some("新建计算"),
+        )?;
+        assert_eq!(
+            app.palette_entries.first().map(|e| e.id),
+            Some(PaletteCommandId::NewMathBlock)
+        );
+        app.handle_key_input(
+            &Key::Named(NamedKey::Enter),
+            PhysicalKey::Code(KeyCode::Enter),
+            None,
+        )?;
+
+        app.session
+            .model
+            .insert("qps = 1200\ndaily = qps * 86400\n2.5 GB in MB")?;
+        app.sync_math_annotations();
+
+        let view = AppView::from_config(&app.session.model, &app.session.config)?
+            .with_math_annotations(&app.math_cache);
+        let active_block = app
+            .session
+            .model
+            .workspace()
+            .current_document()
+            .expect("doc")
+            .current_block_index;
+        assert_eq!(
+            jotray_ui::UiModel::block_line_annotation(&view, active_block, 0),
+            Some("= 1,200")
+        );
+        assert_eq!(
+            jotray_ui::UiModel::block_line_annotation(&view, active_block, 1),
+            Some("= 103,680,000")
+        );
+        assert_eq!(
+            jotray_ui::UiModel::block_line_annotation(&view, active_block, 2),
+            Some("= 2,560 MB")
+        );
         Ok(())
     }
 }
