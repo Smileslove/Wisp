@@ -343,6 +343,8 @@ pub enum DiffRowKind {
     Removed,
     /// Paired modified line with optional inline character highlight spans.
     Modified,
+    /// Folded banner representing hidden unchanged context lines.
+    Collapsed,
 }
 
 /// Read-only projection of one side-by-side Diff row.
@@ -377,6 +379,10 @@ pub struct DiffSummaryView {
     pub left_lines: usize,
     /// Total lines in the right input.
     pub right_lines: usize,
+    /// Number of contiguous diff hunks available for navigation.
+    pub hunk_count: usize,
+    /// Zero-based index of the currently focused diff hunk, if any.
+    pub active_hunk: Option<usize>,
     /// Whether leading/trailing whitespace is ignored.
     pub ignore_whitespace: bool,
     /// Whether unchanged rows are hidden.
@@ -474,6 +480,14 @@ pub trait UiModel {
     /// Caret and selection state for the left or right editable Diff pane.
     fn diff_pane_selection(&self, _pane: crate::DiffPane) -> DiffPaneSelection {
         DiffPaneSelection::default()
+    }
+    /// Canonical syntax language hint auto-detected for the Diff tool.
+    fn diff_language(&self) -> &str {
+        "text"
+    }
+    /// Row range `(start_row, end_row_exclusive)` of the active navigated diff hunk.
+    fn diff_active_hunk_rows(&self) -> Option<(usize, usize)> {
+        None
     }
 }
 

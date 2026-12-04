@@ -87,6 +87,7 @@ pub struct AppView<'a> {
     math_annotations: Option<&'a MathBlockCache>,
     diff_result: Option<&'a DiffResult>,
     diff_options: DiffOptions,
+    diff_active_hunk: Option<usize>,
     diff_left_selection: DiffPaneSelection,
     diff_right_selection: DiffPaneSelection,
     editor_text: Option<EditorText<'a>>,
@@ -116,6 +117,7 @@ impl<'a> AppView<'a> {
             math_annotations: None,
             diff_result: None,
             diff_options: DiffOptions::default(),
+            diff_active_hunk: None,
             diff_left_selection: DiffPaneSelection::default(),
             diff_right_selection: DiffPaneSelection::default(),
             editor_text,
@@ -128,16 +130,18 @@ impl<'a> AppView<'a> {
         self
     }
 
-    /// Attach computed Diff tool rows, options, and editable pane selections.
+    /// Attach computed Diff tool rows, options, active hunk, and editable pane selections.
     pub(crate) fn with_diff(
         mut self,
         result: &'a DiffResult,
         options: DiffOptions,
+        active_hunk: Option<usize>,
         left_selection: DiffPaneSelection,
         right_selection: DiffPaneSelection,
     ) -> Self {
         self.diff_result = Some(result);
         self.diff_options = options;
+        self.diff_active_hunk = active_hunk;
         self.diff_left_selection = left_selection;
         self.diff_right_selection = right_selection;
         self
@@ -336,6 +340,10 @@ impl UiModel for AppView<'_> {
             modified: result.modified_count,
             left_lines: result.left_lines,
             right_lines: result.right_lines,
+            hunk_count: result.hunk_rows.len(),
+            active_hunk: self
+                .diff_active_hunk
+                .filter(|&idx| idx < result.hunk_rows.len()),
             ignore_whitespace: self.diff_options.ignore_whitespace,
             only_changes: self.diff_options.only_changes,
         }
@@ -352,6 +360,7 @@ impl UiModel for AppView<'_> {
             ModelDiffRowKind::Added => DiffRowKind::Added,
             ModelDiffRowKind::Removed => DiffRowKind::Removed,
             ModelDiffRowKind::Modified => DiffRowKind::Modified,
+            ModelDiffRowKind::Collapsed => DiffRowKind::Collapsed,
         };
         Some(DiffRowView {
             left_line: row.left_line,
@@ -369,6 +378,15 @@ impl UiModel for AppView<'_> {
             DiffPane::Left => self.diff_left_selection,
             DiffPane::Right => self.diff_right_selection,
         }
+    }
+
+    fn diff_language(&self) -> &str {
+        self.diff_result.map_or("text", |r| r.language_hint)
+    }
+
+    fn diff_active_hunk_rows(&self) -> Option<(usize, usize)> {
+        let idx = self.diff_active_hunk?;
+        self.diff_result?.hunk_rows.get(idx).copied()
     }
 }
 

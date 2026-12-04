@@ -186,6 +186,7 @@ struct JotrayApp {
     diff_right_editor: Editor,
     diff_options: DiffOptions,
     diff_result: DiffResult,
+    diff_active_hunk: Option<usize>,
     tray: Option<TrayController>,
     font_catalog_started: bool,
     modifiers: ModifiersState,
@@ -246,6 +247,7 @@ impl JotrayApp {
             diff_right_editor: Editor::new(),
             diff_options: DiffOptions::default(),
             diff_result: DiffResult::default(),
+            diff_active_hunk: None,
             tray: None,
             font_catalog_started: false,
             modifiers: ModifiersState::empty(),
@@ -739,6 +741,7 @@ impl JotrayApp {
             .with_diff(
                 &self.diff_result,
                 self.diff_options,
+                self.diff_active_hunk,
                 diff_left_sel,
                 diff_right_sel,
             );
@@ -1354,6 +1357,16 @@ impl JotrayApp {
                 self.request_redraw();
                 return Ok(());
             }
+            UiAction::DiffPrevHunk => {
+                self.navigate_diff_hunk(false);
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::DiffNextHunk => {
+                self.navigate_diff_hunk(true);
+                self.request_redraw();
+                return Ok(());
+            }
             UiAction::DiffSaveToNote => {
                 self.save_diff_to_new_note()?;
                 self.request_redraw();
@@ -1631,6 +1644,18 @@ impl JotrayApp {
                 } else {
                     self.session.model.move_right_ext(word_mod, shift)?;
                 }
+            }
+            Key::Named(NamedKey::F7) if !primary => {
+                self.navigate_diff_hunk(!shift);
+                return Ok(());
+            }
+            Key::Named(NamedKey::ArrowUp) if self.modifiers.alt_key() && !primary => {
+                self.navigate_diff_hunk(false);
+                return Ok(());
+            }
+            Key::Named(NamedKey::ArrowDown) if self.modifiers.alt_key() && !primary => {
+                self.navigate_diff_hunk(true);
+                return Ok(());
             }
             Key::Named(NamedKey::ArrowUp) => {
                 if alt && !primary && !ctrl {
@@ -2091,6 +2116,34 @@ impl JotrayApp {
         let left = self.diff_left_editor.get_content();
         let right = self.diff_right_editor.get_content();
         self.diff_result = diff::compute_diff(&left, &right, self.diff_options);
+        let hunk_count = self.diff_result.hunk_rows.len();
+        if hunk_count == 0 {
+            self.diff_active_hunk = None;
+        } else if let Some(active) = self.diff_active_hunk {
+            if active >= hunk_count {
+                self.diff_active_hunk = Some(hunk_count - 1);
+            }
+        }
+    }
+
+    fn navigate_diff_hunk(&mut self, forward: bool) {
+        let count = self.diff_result.hunk_rows.len();
+        if count == 0 {
+            self.diff_active_hunk = None;
+            return;
+        }
+        let next = match (self.diff_active_hunk, forward) {
+            (None, true) => 0,
+            (None, false) => count - 1,
+            (Some(idx), true) => (idx + 1) % count,
+            (Some(idx), false) => (idx + count - 1) % count,
+        };
+        self.diff_active_hunk = Some(next);
+        if let Some(&(start_row, _)) = self.diff_result.hunk_rows.get(next) {
+            let row_h = 24.0 * (self.session.config.ui_font_size as f32 / 14.0).clamp(0.85, 1.5);
+            let target_y = (start_row as f32 * row_h - row_h * 3.0).max(0.0);
+            self.shell.tool_scroll_y = target_y;
+        }
     }
 
     fn save_diff_to_new_note(&mut self) -> Result<()> {
@@ -2232,6 +2285,18 @@ impl JotrayApp {
                     editor.move_right_ext(word, shift);
                 }
                 self.reset_caret();
+                return Ok(());
+            }
+            Key::Named(NamedKey::F7) if !primary => {
+                self.navigate_diff_hunk(!shift);
+                return Ok(());
+            }
+            Key::Named(NamedKey::ArrowUp) if self.modifiers.alt_key() && !primary => {
+                self.navigate_diff_hunk(false);
+                return Ok(());
+            }
+            Key::Named(NamedKey::ArrowDown) if self.modifiers.alt_key() && !primary => {
+                self.navigate_diff_hunk(true);
                 return Ok(());
             }
             Key::Named(NamedKey::ArrowUp) => {
@@ -4975,9 +5040,17 @@ mod tests {
         assert_eq!(app.diff_result.added_count, 1);
         assert_eq!(app.diff_result.removed_count, 0);
 
-        // Toggle only-changes filters down to just the 2 changed rows
+        // Toggle context-folding keeps 3 context lines around changes (all 4 rows here are within 3 lines)
         app.apply_ui_action(UiAction::DiffToggleOnlyChanges)?;
-        assert_eq!(app.diff_result.rows.len(), 2);
+        assert_eq!(app.diff_result.hunk_rows.len(), 2);
+
+        // Navigate across hunks forward & backward
+        app.apply_ui_action(UiAction::DiffNextHunk)?;
+        assert_eq!(app.diff_active_hunk, Some(0));
+        app.apply_ui_action(UiAction::DiffNextHunk)?;
+        assert_eq!(app.diff_active_hunk, Some(1));
+        app.apply_ui_action(UiAction::DiffPrevHunk)?;
+        assert_eq!(app.diff_active_hunk, Some(0));
 
         // Save unified diff summary into a new note
         let docs_before = app.session.model.workspace().documents.len();

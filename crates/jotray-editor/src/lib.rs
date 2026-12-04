@@ -10,6 +10,7 @@
 //! - `selection.rs` - Text selection and cursor management
 //! - `transaction.rs` - Atomic character-offset edit batches
 
+pub mod diff;
 pub mod editor;
 pub mod operations;
 pub mod selection;

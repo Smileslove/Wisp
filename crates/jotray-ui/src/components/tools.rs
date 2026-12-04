@@ -8,6 +8,7 @@ use crate::theme::{mix, Palette};
 use crate::{
     DiffPane, DiffPaneSelection, DiffRowKind, HitTarget, Rect, ShellState, ToolKind, UiModel,
 };
+use jotray_syntax::{highlight_line, start_state, Language, MAX_LINE_CHARS};
 
 use super::common::{centered_baseline, draw_elided, draw_outline, hovered, push_clipped_hit};
 use super::DrawOutput;
@@ -106,6 +107,34 @@ fn draw_diff_tool(
         }
     }
 
+    let diff_lang = Language::from_hint(model.diff_language());
+    let has_syntax_lang = !matches!(diff_lang, Language::Text | Language::Unknown);
+    if has_syntax_lang && (summary.left_lines > 0 || summary.right_lines > 0) {
+        let lang_label = diff_lang.display_name();
+        let lw = frame.measure(FontKind::Ui, small_font, lang_label);
+        let badge_w = lw + metrics.scale(12.0);
+        let badge_h = metrics.scale(20.0);
+        let badge = Rect::new(
+            left_x,
+            toolbar.y + (toolbar.h - badge_h) * 0.5,
+            badge_w,
+            badge_h,
+        );
+        frame.rect_clipped(badge, palette.group_bg, RADIUS_ROW, toolbar);
+        draw_outline(frame, badge, palette.separator, RADIUS_ROW, toolbar);
+        let b_base = centered_baseline(frame, FontKind::Ui, small_font, badge);
+        frame.text(
+            FontKind::Ui,
+            small_font,
+            badge.x + metrics.scale(6.0),
+            b_base,
+            lang_label,
+            palette.text_muted,
+            badge,
+        );
+        left_x = badge.right() + metrics.scale(10.0);
+    }
+
     // Right-aligned compact toolbar buttons
     let mut right_x = toolbar.right() - pad_x;
     let btn_h = metrics.scale(24.0);
@@ -122,7 +151,7 @@ fn draw_diff_tool(
             HitTarget::DiffToggleIgnoreWhitespace,
         ),
         (
-            "仅看差异",
+            "折叠相同",
             summary.only_changes,
             HitTarget::DiffToggleOnlyChanges,
         ),
@@ -170,6 +199,55 @@ fn draw_diff_tool(
         );
         output.hits.push((btn, target));
         right_x = btn.x - btn_gap;
+    }
+
+    // Hunk navigation group: [ ↑ ] [ 1 / 5 处 ] [ ↓ ]
+    if summary.hunk_count > 0 {
+        let nav_w = metrics.scale(24.0);
+        let counter_label = match summary.active_hunk {
+            Some(idx) => format!("{} / {} 处", idx + 1, summary.hunk_count),
+            None => format!("{} 处差异", summary.hunk_count),
+        };
+        let counter_w =
+            frame.measure(FontKind::Ui, small_font, &counter_label) + metrics.scale(10.0);
+        let total_nav_w = nav_w * 2.0 + counter_w + metrics.scale(4.0);
+        if right_x - total_nav_w >= left_x + metrics.scale(8.0) {
+            let next_btn = Rect::new(right_x - nav_w, btn_y, nav_w, btn_h);
+            draw_nav_button(
+                frame,
+                next_btn,
+                "↓",
+                HitTarget::DiffNextHunk,
+                small_font,
+                state,
+                palette,
+                toolbar,
+                output,
+            );
+            let counter_rect = Rect::new(next_btn.x - counter_w - 2.0, btn_y, counter_w, btn_h);
+            let c_base = centered_baseline(frame, FontKind::Ui, small_font, counter_rect);
+            frame.text(
+                FontKind::Ui,
+                small_font,
+                counter_rect.x + metrics.scale(5.0),
+                c_base,
+                &counter_label,
+                palette.text_muted,
+                toolbar,
+            );
+            let prev_btn = Rect::new(counter_rect.x - nav_w - 2.0, btn_y, nav_w, btn_h);
+            draw_nav_button(
+                frame,
+                prev_btn,
+                "↑",
+                HitTarget::DiffPrevHunk,
+                small_font,
+                state,
+                palette,
+                toolbar,
+                output,
+            );
+        }
     }
 
     // 2. Split column headers (50% Left | 1px divider | 50% Right)
@@ -326,6 +404,8 @@ fn draw_diff_tool(
     let last_row = (first_row + visible_rows).min(row_count);
 
     let (add_bg, del_bg, add_hl, del_hl) = diff_row_fills(palette);
+    let active_hunk_rows = model.diff_active_hunk_rows();
+    let syntax_lang = has_syntax_lang.then_some(diff_lang);
     let mut painted_caret = false;
 
     frame.within(body, |frame| {
@@ -334,14 +414,65 @@ fn draw_diff_tool(
                 continue;
             };
             let y = body.y + idx as f32 * row_h - scroll;
+
+            if row.kind == DiffRowKind::Collapsed {
+                let banner = Rect::new(body.x, y, body.w, row_h);
+                let is_hovered = hovered(state, banner);
+                let bg = if is_hovered {
+                    palette.hover
+                } else {
+                    palette.block_alt_bg
+                };
+                frame.rect_clipped(banner, bg, 0.0, body);
+                frame.stroke(
+                    &[
+                        Stroke::Line(banner.x, banner.y + 0.5, banner.right(), banner.y + 0.5),
+                        Stroke::Line(
+                            banner.x,
+                            banner.bottom() - 0.5,
+                            banner.right(),
+                            banner.bottom() - 0.5,
+                        ),
+                    ],
+                    1.0,
+                    palette.separator,
+                    body,
+                );
+                let label_w = frame.measure(FontKind::Ui, small_font, row.left_text);
+                let b_base = centered_baseline(frame, FontKind::Ui, small_font, banner);
+                frame.text(
+                    FontKind::Ui,
+                    small_font,
+                    (banner.x + (banner.w - label_w) * 0.5).max(banner.x + 12.0),
+                    b_base,
+                    row.left_text,
+                    if is_hovered {
+                        palette.text
+                    } else {
+                        palette.text_dim
+                    },
+                    banner,
+                );
+                push_clipped_hit(
+                    &mut output.hits,
+                    banner,
+                    body,
+                    HitTarget::DiffToggleOnlyChanges,
+                );
+                continue;
+            }
+
             let l_rect = Rect::new(left_pane.x, y, left_pane.w, row_h);
             let r_rect = Rect::new(right_pane.x, y, right_pane.w, row_h);
+            let in_active_hunk =
+                active_hunk_rows.is_some_and(|(start, end)| idx >= start && idx < end);
 
             let (l_bg, r_bg) = match row.kind {
                 DiffRowKind::Equal => (None, None),
                 DiffRowKind::Added => (Some(palette.block_alt_bg), Some(add_bg)),
                 DiffRowKind::Removed => (Some(del_bg), Some(palette.block_alt_bg)),
                 DiffRowKind::Modified => (Some(del_bg), Some(add_bg)),
+                DiffRowKind::Collapsed => (None, None),
             };
 
             painted_caret |= draw_diff_cell(
@@ -355,6 +486,8 @@ fn draw_diff_tool(
                 del_hl,
                 left_sel,
                 left_focused,
+                in_active_hunk,
+                syntax_lang,
                 gutter_w,
                 mono_font,
                 small_font,
@@ -374,6 +507,8 @@ fn draw_diff_tool(
                 add_hl,
                 right_sel,
                 right_focused,
+                in_active_hunk,
+                syntax_lang,
                 gutter_w,
                 mono_font,
                 small_font,
@@ -515,6 +650,48 @@ fn draw_empty_pane_caret(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn draw_nav_button(
+    frame: &mut Painter<'_, '_>,
+    btn: Rect,
+    label: &str,
+    target: HitTarget,
+    font: f32,
+    state: &ShellState,
+    palette: &Palette,
+    clip: Rect,
+    output: &mut DrawOutput,
+) {
+    let is_hovered = hovered(state, btn);
+    frame.rect_clipped(
+        btn,
+        if is_hovered {
+            palette.hover
+        } else {
+            palette.group_bg
+        },
+        RADIUS_ROW,
+        clip,
+    );
+    draw_outline(frame, btn, palette.separator, RADIUS_ROW, clip);
+    let tw = frame.measure(FontKind::Ui, font, label);
+    let base = centered_baseline(frame, FontKind::Ui, font, btn);
+    frame.text(
+        FontKind::Ui,
+        font,
+        btn.x + (btn.w - tw) * 0.5,
+        base,
+        label,
+        if is_hovered {
+            palette.text
+        } else {
+            palette.text_muted
+        },
+        btn,
+    );
+    output.hits.push((btn, target));
+}
+
+#[allow(clippy::too_many_arguments)]
 fn draw_diff_cell(
     frame: &mut Painter<'_, '_>,
     row: Rect,
@@ -526,6 +703,8 @@ fn draw_diff_cell(
     hl_bg: Color,
     selection: DiffPaneSelection,
     focused: bool,
+    in_active_hunk: bool,
+    syntax_lang: Option<Language>,
     gutter_w: f32,
     mono_font: f32,
     gutter_font: f32,
@@ -541,6 +720,14 @@ fn draw_diff_cell(
         frame.rect_clipped(row, bg, 0.0, clip);
     } else if is_caret_line {
         frame.rect_clipped(row, palette.hover, 0.0, clip);
+    }
+    if in_active_hunk {
+        frame.rect_clipped(
+            Rect::new(row.x, row.y, 2.5, row.h),
+            palette.accent,
+            0.0,
+            clip,
+        );
     }
 
     // Line number gutter
@@ -673,13 +860,15 @@ fn draw_diff_cell(
 
         if !text.is_empty() {
             let base_y = centered_baseline(frame, FontKind::Mono, mono_font, row);
-            frame.text(
-                FontKind::Mono,
-                mono_font,
+            draw_diff_text_with_syntax(
+                frame,
+                text,
+                &x_offsets,
                 text_x,
                 base_y,
-                text,
-                palette.text,
+                mono_font,
+                syntax_lang,
+                palette,
                 text_clip,
             );
         }
@@ -745,6 +934,107 @@ fn draw_diff_caret_and_preedit(
     output.caret_rect = Some(caret_rect);
     if state.caret_visible {
         frame.rect_clipped(caret_rect, palette.caret, 0.9, text_clip);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_diff_text_with_syntax(
+    frame: &mut Painter<'_, '_>,
+    text: &str,
+    x_offsets: &[f32],
+    text_x: f32,
+    base_y: f32,
+    mono_font: f32,
+    syntax_lang: Option<Language>,
+    palette: &Palette,
+    text_clip: Rect,
+) {
+    let Some(lang) = syntax_lang else {
+        frame.text(
+            FontKind::Mono,
+            mono_font,
+            text_x,
+            base_y,
+            text,
+            palette.text,
+            text_clip,
+        );
+        return;
+    };
+    if text.len() > MAX_LINE_CHARS * 4 || x_offsets.len().saturating_sub(1) > MAX_LINE_CHARS {
+        frame.text(
+            FontKind::Mono,
+            mono_font,
+            text_x,
+            base_y,
+            text,
+            palette.text,
+            text_clip,
+        );
+        return;
+    }
+    let highlighted = highlight_line(lang, text, start_state(lang));
+    if highlighted.truncated || highlighted.tokens.is_empty() {
+        frame.text(
+            FontKind::Mono,
+            mono_font,
+            text_x,
+            base_y,
+            text,
+            palette.text,
+            text_clip,
+        );
+        return;
+    }
+
+    let char_count = x_offsets.len().saturating_sub(1);
+    let mut char_to_byte = Vec::with_capacity(char_count + 1);
+    for (byte_idx, _) in text.char_indices() {
+        char_to_byte.push(byte_idx);
+    }
+    char_to_byte.push(text.len());
+
+    let mut cursor_char = 0usize;
+    for token in highlighted.tokens {
+        let start = token.start.min(char_count);
+        let end = token.end.min(char_count);
+        if start > cursor_char {
+            let plain = &text[char_to_byte[cursor_char]..char_to_byte[start]];
+            frame.text(
+                FontKind::Mono,
+                mono_font,
+                x_offsets[cursor_char],
+                base_y,
+                plain,
+                palette.text,
+                text_clip,
+            );
+        }
+        if end > start {
+            let slice = &text[char_to_byte[start]..char_to_byte[end]];
+            frame.text(
+                FontKind::Mono,
+                mono_font,
+                x_offsets[start],
+                base_y,
+                slice,
+                palette.token_color(token.kind),
+                text_clip,
+            );
+            cursor_char = end;
+        }
+    }
+    if cursor_char < char_count {
+        let tail = &text[char_to_byte[cursor_char]..];
+        frame.text(
+            FontKind::Mono,
+            mono_font,
+            x_offsets[cursor_char],
+            base_y,
+            tail,
+            palette.text,
+            text_clip,
+        );
     }
 }
 

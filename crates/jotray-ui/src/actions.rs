@@ -163,6 +163,10 @@ pub enum UiAction {
     DiffToggleOnlyChanges,
     /// Toggle ignoring leading/trailing whitespace in the Diff tool.
     DiffToggleIgnoreWhitespace,
+    /// Jump to the previous changed hunk in the Diff tool.
+    DiffPrevHunk,
+    /// Jump to the next changed hunk in the Diff tool.
+    DiffNextHunk,
     /// Save the current diff summary as a new note in the workspace.
     DiffSaveToNote,
     /// Open the sidebar search segment and focus its query locally.

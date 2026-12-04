@@ -1,17 +1,23 @@
-//! Pure-Rust line-level and inline character-level diff engine for Jotray's Diff tool.
+//! Myers line-level and word-level diff engine for Jotray's Diff tool.
 //!
-//! Uses O(N) common prefix/suffix trimming plus LCS dynamic programming on the changed
-//! middle region (with a safe linear fallback for very large inputs) and pairs adjacent
-//! removals/additions into side-by-side modified rows with inline character highlights.
+//! Powered by WinC's `winc-core` Myers diff (`line_hunks` + `inline_changes`) via
+//! `jotray-editor::diff`, adding hunk navigation indices, 3-line context folding,
+//! optional whitespace normalization, and automatic language detection for syntax
+//! highlighting.
 
-const MAX_LCS_CELLS: usize = 1_200_000;
+use jotray_editor::diff::{inline_changes, line_hunks};
+use jotray_syntax::{detect_content, Language, DETECTION_MAX_BYTES};
+
+/// Number of unchanged context lines preserved above and below each diff hunk
+/// when `only_changes` context folding is active.
+pub(crate) const DIFF_CONTEXT_LINES: usize = 3;
 
 /// Options controlling how text differences are computed and filtered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct DiffOptions {
     /// Ignore leading/trailing whitespace differences on each line.
     pub(crate) ignore_whitespace: bool,
-    /// Show only changed rows instead of all rows.
+    /// Fold long stretches of unchanged lines, keeping 3 lines of context around hunks.
     pub(crate) only_changes: bool,
 }
 
@@ -22,6 +28,8 @@ pub(crate) enum DiffRowKind {
     Added,
     Removed,
     Modified,
+    /// Folded banner representing a hidden stretch of unchanged lines.
+    Collapsed,
 }
 
 /// One aligned side-by-side row in the diff output.
@@ -39,24 +47,37 @@ pub(crate) struct DiffRow {
 }
 
 /// Complete computed diff state ready for UI projection.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DiffResult {
     pub(crate) rows: Vec<DiffRow>,
+    /// Row ranges `(start_row, end_row_exclusive)` in `rows` for each contiguous diff hunk.
+    pub(crate) hunk_rows: Vec<(usize, usize)>,
     pub(crate) added_count: usize,
     pub(crate) removed_count: usize,
     pub(crate) modified_count: usize,
     pub(crate) left_lines: usize,
     pub(crate) right_lines: usize,
+    /// Automatically detected canonical language ID (e.g. `"json"`, `"rust"`, `"text"`).
+    pub(crate) language_hint: &'static str,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RawOp {
-    Equal(usize, usize),
-    Removed(usize),
-    Added(usize),
+impl Default for DiffResult {
+    fn default() -> Self {
+        Self {
+            rows: Vec::new(),
+            hunk_rows: Vec::new(),
+            added_count: 0,
+            removed_count: 0,
+            modified_count: 0,
+            left_lines: 0,
+            right_lines: 0,
+            language_hint: "text",
+        }
+    }
 }
 
-/// Compute side-by-side line diff with inline character highlights for modified pairs.
+/// Compute side-by-side line diff with WinC Myers hunking, word-level inline
+/// highlights, 3-line context folding, and automatic language detection.
 pub(crate) fn compute_diff(left: &str, right: &str, options: DiffOptions) -> DiffResult {
     let left_lines = split_lines(left);
     let right_lines = split_lines(right);
@@ -67,112 +88,136 @@ pub(crate) fn compute_diff(left: &str, right: &str, options: DiffOptions) -> Dif
         return DiffResult::default();
     }
 
-    let left_keys: Vec<&str> = left_lines
-        .iter()
-        .map(|line| normalize_key(line, options.ignore_whitespace))
-        .collect();
-    let right_keys: Vec<&str> = right_lines
-        .iter()
-        .map(|line| normalize_key(line, options.ignore_whitespace))
-        .collect();
+    let language_hint = detect_diff_language(left, right);
 
-    let ops = diff_keys(&left_keys, &right_keys);
-    let mut rows = Vec::with_capacity(ops.len());
-    let mut added_count = 0_usize;
-    let mut removed_count = 0_usize;
-    let mut modified_count = 0_usize;
+    // Join each logical line with a trailing `\n` so WinC's `line_hunks` maps
+    // 1-to-1 with `left_lines` and `right_lines` (including trailing empty lines).
+    let left_norm = build_normalized_buffer(&left_lines, options.ignore_whitespace);
+    let right_norm = build_normalized_buffer(&right_lines, options.ignore_whitespace);
+    let hunks = line_hunks(&left_norm, &right_norm);
 
-    let mut i = 0;
-    while i < ops.len() {
-        match ops[i] {
-            RawOp::Equal(li, ri) => {
-                if !options.only_changes {
-                    rows.push(DiffRow {
-                        left_line: Some(li + 1),
-                        right_line: Some(ri + 1),
-                        left_text: left_lines[li].to_owned(),
-                        right_text: right_lines[ri].to_owned(),
-                        kind: DiffRowKind::Equal,
-                        left_highlights: Vec::new(),
-                        right_highlights: Vec::new(),
-                    });
-                }
-                i += 1;
-            }
-            RawOp::Removed(_) | RawOp::Added(_) => {
-                // Collect contiguous change hunk to pair Removed + Added into Modified rows.
-                let mut rem = Vec::new();
-                let mut add = Vec::new();
-                while i < ops.len() {
-                    match ops[i] {
-                        RawOp::Removed(li) => {
-                            rem.push(li);
-                            i += 1;
-                        }
-                        RawOp::Added(ri) => {
-                            add.push(ri);
-                            i += 1;
-                        }
-                        RawOp::Equal(_, _) => break,
-                    }
-                }
-                let paired = rem.len().min(add.len());
-                for p in 0..paired {
-                    let li = rem[p];
-                    let ri = add[p];
-                    let l_text = left_lines[li];
-                    let r_text = right_lines[ri];
-                    let (l_hl, r_hl) = inline_char_diff(l_text, r_text);
-                    modified_count += 1;
-                    rows.push(DiffRow {
-                        left_line: Some(li + 1),
-                        right_line: Some(ri + 1),
-                        left_text: l_text.to_owned(),
-                        right_text: r_text.to_owned(),
-                        kind: DiffRowKind::Modified,
-                        left_highlights: l_hl,
-                        right_highlights: r_hl,
-                    });
-                }
-                for &li in &rem[paired..] {
-                    removed_count += 1;
-                    rows.push(DiffRow {
-                        left_line: Some(li + 1),
-                        right_line: None,
-                        left_text: left_lines[li].to_owned(),
-                        right_text: String::new(),
-                        kind: DiffRowKind::Removed,
-                        left_highlights: Vec::new(),
-                        right_highlights: Vec::new(),
-                    });
-                }
-                for &ri in &add[paired..] {
-                    added_count += 1;
-                    rows.push(DiffRow {
-                        left_line: None,
-                        right_line: Some(ri + 1),
-                        left_text: String::new(),
-                        right_text: right_lines[ri].to_owned(),
-                        kind: DiffRowKind::Added,
-                        left_highlights: Vec::new(),
-                        right_highlights: Vec::new(),
-                    });
-                }
-            }
+    let mut full_rows = Vec::with_capacity(left_count.max(right_count) + 8);
+    let mut added_count = 0usize;
+    let mut removed_count = 0usize;
+    let mut modified_count = 0usize;
+
+    let mut l_cursor = 0usize;
+    let mut r_cursor = 0usize;
+
+    for hunk in &hunks {
+        // Equal lines preceding this hunk.
+        while l_cursor < hunk.old.start && r_cursor < hunk.new.start {
+            full_rows.push(DiffRow {
+                left_line: Some(l_cursor + 1),
+                right_line: Some(r_cursor + 1),
+                left_text: left_lines[l_cursor].to_owned(),
+                right_text: right_lines[r_cursor].to_owned(),
+                kind: DiffRowKind::Equal,
+                left_highlights: Vec::new(),
+                right_highlights: Vec::new(),
+            });
+            l_cursor += 1;
+            r_cursor += 1;
         }
+
+        let old_len = hunk.old.len();
+        let new_len = hunk.new.len();
+        let paired = old_len.min(new_len);
+
+        for offset in 0..paired {
+            let li = hunk.old.start + offset;
+            let ri = hunk.new.start + offset;
+            let l_text = left_lines[li];
+            let r_text = right_lines[ri];
+            let (l_hl, r_hl) = word_inline_diff(l_text, r_text);
+            full_rows.push(DiffRow {
+                left_line: Some(li + 1),
+                right_line: Some(ri + 1),
+                left_text: l_text.to_owned(),
+                right_text: r_text.to_owned(),
+                kind: DiffRowKind::Modified,
+                left_highlights: l_hl,
+                right_highlights: r_hl,
+            });
+            modified_count += 1;
+        }
+
+        for (li, &line) in left_lines
+            .iter()
+            .enumerate()
+            .take(hunk.old.end)
+            .skip(hunk.old.start + paired)
+        {
+            full_rows.push(DiffRow {
+                left_line: Some(li + 1),
+                right_line: None,
+                left_text: line.to_owned(),
+                right_text: String::new(),
+                kind: DiffRowKind::Removed,
+                left_highlights: Vec::new(),
+                right_highlights: Vec::new(),
+            });
+            removed_count += 1;
+        }
+
+        for (ri, &line) in right_lines
+            .iter()
+            .enumerate()
+            .take(hunk.new.end)
+            .skip(hunk.new.start + paired)
+        {
+            full_rows.push(DiffRow {
+                left_line: None,
+                right_line: Some(ri + 1),
+                left_text: String::new(),
+                right_text: line.to_owned(),
+                kind: DiffRowKind::Added,
+                left_highlights: Vec::new(),
+                right_highlights: Vec::new(),
+            });
+            added_count += 1;
+        }
+
+        l_cursor = hunk.old.end;
+        r_cursor = hunk.new.end;
     }
+
+    // Remaining trailing equal lines.
+    while l_cursor < left_count && r_cursor < right_count {
+        full_rows.push(DiffRow {
+            left_line: Some(l_cursor + 1),
+            right_line: Some(r_cursor + 1),
+            left_text: left_lines[l_cursor].to_owned(),
+            right_text: right_lines[r_cursor].to_owned(),
+            kind: DiffRowKind::Equal,
+            left_highlights: Vec::new(),
+            right_highlights: Vec::new(),
+        });
+        l_cursor += 1;
+        r_cursor += 1;
+    }
+
+    let rows = if options.only_changes {
+        fold_unchanged_context(full_rows, DIFF_CONTEXT_LINES)
+    } else {
+        full_rows
+    };
+
+    let hunk_rows = collect_hunk_row_ranges(&rows);
 
     DiffResult {
         rows,
+        hunk_rows,
         added_count,
         removed_count,
         modified_count,
         left_lines: left_count,
         right_lines: right_count,
+        language_hint,
     }
 }
 
-/// Format a clean unified-style diff summary suitable for saving into a Jotray note.
+/// Format the computed diff as a concise unified-diff text block suitable for saving as a note.
 pub(crate) fn format_unified_summary(left: &str, right: &str, options: DiffOptions) -> String {
     let result = compute_diff(
         left,
@@ -184,7 +229,7 @@ pub(crate) fn format_unified_summary(left: &str, right: &str, options: DiffOptio
     );
     let mut out = String::new();
     out.push_str(&format!(
-        "# 文本对比结果 (+{} 新增 / -{} 删除 / ~{} 修改)\n\n",
+        "# 文本对比结果  (+{} 新增 / -{} 删除 / ~{} 修改)\n\n",
         result.added_count, result.removed_count, result.modified_count
     ));
     for row in &result.rows {
@@ -212,6 +257,7 @@ pub(crate) fn format_unified_summary(left: &str, right: &str, options: DiffOptio
                 out.push_str(&row.right_text);
                 out.push('\n');
             }
+            DiffRowKind::Collapsed => {}
         }
     }
     out
@@ -226,140 +272,147 @@ fn split_lines(text: &str) -> Vec<&str> {
         .collect()
 }
 
-fn normalize_key(line: &str, ignore_whitespace: bool) -> &str {
-    if ignore_whitespace {
-        line.trim()
-    } else {
-        line
+fn build_normalized_buffer(lines: &[&str], ignore_whitespace: bool) -> String {
+    let cap: usize = lines.iter().map(|l| l.len() + 1).sum();
+    let mut out = String::with_capacity(cap);
+    for &line in lines {
+        if ignore_whitespace {
+            out.push_str(line.trim());
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
     }
-}
-
-fn diff_keys(left: &[&str], right: &[&str]) -> Vec<RawOp> {
-    let n = left.len();
-    let m = right.len();
-
-    // 1. Common prefix
-    let mut prefix = 0;
-    while prefix < n && prefix < m && left[prefix] == right[prefix] {
-        prefix += 1;
-    }
-
-    // 2. Common suffix
-    let mut suffix = 0;
-    while suffix < (n - prefix)
-        && suffix < (m - prefix)
-        && left[n - 1 - suffix] == right[m - 1 - suffix]
-    {
-        suffix += 1;
-    }
-
-    let mut ops = Vec::with_capacity(n.max(m) + 8);
-    for idx in 0..prefix {
-        ops.push(RawOp::Equal(idx, idx));
-    }
-
-    let mid_left = &left[prefix..n - suffix];
-    let mid_right = &right[prefix..m - suffix];
-    let ln = mid_left.len();
-    let rn = mid_right.len();
-
-    if ln == 0 {
-        for r in 0..rn {
-            ops.push(RawOp::Added(prefix + r));
-        }
-    } else if rn == 0 {
-        for l in 0..ln {
-            ops.push(RawOp::Removed(prefix + l));
-        }
-    } else if ln.saturating_mul(rn) <= MAX_LCS_CELLS {
-        // Standard DP LCS on the changed middle region
-        let cols = rn + 1;
-        let mut dp = vec![0_u32; (ln + 1) * cols];
-        for i in (0..ln).rev() {
-            let row_off = i * cols;
-            let next_off = (i + 1) * cols;
-            for j in (0..rn).rev() {
-                dp[row_off + j] = if mid_left[i] == mid_right[j] {
-                    dp[next_off + j + 1] + 1
-                } else {
-                    dp[next_off + j].max(dp[row_off + j + 1])
-                };
-            }
-        }
-        let mut i = 0;
-        let mut j = 0;
-        while i < ln && j < rn {
-            if mid_left[i] == mid_right[j] {
-                ops.push(RawOp::Equal(prefix + i, prefix + j));
-                i += 1;
-                j += 1;
-            } else if dp[(i + 1) * cols + j] >= dp[i * cols + j + 1] {
-                ops.push(RawOp::Removed(prefix + i));
-                i += 1;
-            } else {
-                ops.push(RawOp::Added(prefix + j));
-                j += 1;
-            }
-        }
-        while i < ln {
-            ops.push(RawOp::Removed(prefix + i));
-            i += 1;
-        }
-        while j < rn {
-            ops.push(RawOp::Added(prefix + j));
-            j += 1;
-        }
-    } else {
-        // Safe linear fallback for huge diffs so UI never stalls
-        for l in 0..ln {
-            ops.push(RawOp::Removed(prefix + l));
-        }
-        for r in 0..rn {
-            ops.push(RawOp::Added(prefix + r));
-        }
-    }
-
-    for s in 0..suffix {
-        ops.push(RawOp::Equal(n - suffix + s, m - suffix + s));
-    }
-
-    ops
+    out
 }
 
 type HighlightSpans = Vec<(usize, usize)>;
 
-/// Compute character-index highlight spans for a modified `(left, right)` line pair
-/// by trimming their common Unicode-scalar prefix and suffix.
-fn inline_char_diff(left: &str, right: &str) -> (HighlightSpans, HighlightSpans) {
-    let l_chars: Vec<char> = left.chars().collect();
-    let r_chars: Vec<char> = right.chars().collect();
-    let ln = l_chars.len();
-    let rn = r_chars.len();
+/// Compute word-level inline highlight spans using WinC's Myers word diff.
+fn word_inline_diff(left: &str, right: &str) -> (HighlightSpans, HighlightSpans) {
+    let (l_ranges, r_ranges) = inline_changes(left, right);
+    (
+        l_ranges.into_iter().map(|r| (r.start, r.end)).collect(),
+        r_ranges.into_iter().map(|r| (r.start, r.end)).collect(),
+    )
+}
 
-    let mut prefix = 0;
-    while prefix < ln && prefix < rn && l_chars[prefix] == r_chars[prefix] {
-        prefix += 1;
+/// Keep `context` unchanged lines around each changed hunk and fold longer
+/// stretches of unchanged lines into a single `DiffRowKind::Collapsed` banner.
+fn fold_unchanged_context(rows: Vec<DiffRow>, context: usize) -> Vec<DiffRow> {
+    let has_change = rows.iter().any(|r| {
+        matches!(
+            r.kind,
+            DiffRowKind::Added | DiffRowKind::Removed | DiffRowKind::Modified
+        )
+    });
+    if !has_change {
+        return Vec::new();
     }
 
-    let mut suffix = 0;
-    while suffix < (ln - prefix)
-        && suffix < (rn - prefix)
-        && l_chars[ln - 1 - suffix] == r_chars[rn - 1 - suffix]
-    {
-        suffix += 1;
+    let len = rows.len();
+    let mut keep = vec![false; len];
+    for (idx, row) in rows.iter().enumerate() {
+        if row.kind != DiffRowKind::Equal {
+            let start = idx.saturating_sub(context);
+            let end = (idx + context + 1).min(len);
+            for flag in &mut keep[start..end] {
+                *flag = true;
+            }
+        }
     }
 
-    let mut l_spans = Vec::new();
-    let mut r_spans = Vec::new();
-    let l_end = ln - suffix;
-    let r_end = rn - suffix;
-    if prefix < l_end {
-        l_spans.push((prefix, l_end));
+    let mut out = Vec::with_capacity(len);
+    let mut idx = 0;
+    while idx < len {
+        if keep[idx] {
+            out.push(rows[idx].clone());
+            idx += 1;
+            continue;
+        }
+        let run_start = idx;
+        while idx < len && !keep[idx] {
+            idx += 1;
+        }
+        let hidden = idx - run_start;
+        if hidden == 1 {
+            // Folding a single line saves zero vertical space; keep it directly.
+            out.push(rows[run_start].clone());
+        } else {
+            out.push(DiffRow {
+                left_line: None,
+                right_line: None,
+                left_text: format!("⋯ 已折叠 {hidden} 行相同内容（点击展开全部） ⋯"),
+                right_text: String::new(),
+                kind: DiffRowKind::Collapsed,
+                left_highlights: Vec::new(),
+                right_highlights: Vec::new(),
+            });
+        }
     }
-    if prefix < r_end {
-        r_spans.push((prefix, r_end));
+    out
+}
+
+fn collect_hunk_row_ranges(rows: &[DiffRow]) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    let mut idx = 0;
+    while idx < rows.len() {
+        if matches!(
+            rows[idx].kind,
+            DiffRowKind::Added | DiffRowKind::Removed | DiffRowKind::Modified
+        ) {
+            let start = idx;
+            while idx < rows.len()
+                && matches!(
+                    rows[idx].kind,
+                    DiffRowKind::Added | DiffRowKind::Removed | DiffRowKind::Modified
+                )
+            {
+                idx += 1;
+            }
+            ranges.push((start, idx));
+        } else {
+            idx += 1;
+        }
     }
-    (l_spans, r_spans)
+    ranges
+}
+
+fn detect_diff_language(left: &str, right: &str) -> &'static str {
+    let primary = if left.len() >= right.len() {
+        left
+    } else {
+        right
+    };
+    let sample = bounded_utf8_prefix(primary, DETECTION_MAX_BYTES);
+    let detected = detect_content(sample);
+    if detected.language != Language::Text && detected.language != Language::Unknown {
+        return detected.language.canonical_id();
+    }
+    let secondary = if left.len() >= right.len() {
+        right
+    } else {
+        left
+    };
+    if !secondary.is_empty() {
+        let sample2 = bounded_utf8_prefix(secondary, DETECTION_MAX_BYTES);
+        let detected2 = detect_content(sample2);
+        if detected2.language != Language::Text && detected2.language != Language::Unknown {
+            return detected2.language.canonical_id();
+        }
+    }
+    "text"
+}
+
+fn bounded_utf8_prefix(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
 }
 
 #[cfg(test)]
@@ -367,29 +420,60 @@ mod tests {
     use super::*;
 
     #[test]
-    fn computes_side_by_side_diff_with_inline_char_highlights() {
-        let left = "const port = 3000;\nconst host = \"localhost\";\nold_line();\n";
-        let right =
-            "const port = 8080;\nconst host = \"localhost\";\nnew_line_1();\nnew_line_2();\n";
+    fn computes_side_by_side_diff_with_multi_word_inline_highlights() {
+        let left = "const host = \"alpha\", port = 3000;\nconst keep = true;\nold_line();\n";
+        let right = "const host = \"beta\", port = 8080;\nconst keep = true;\nnew_line_1();\nnew_line_2();\n";
         let res = compute_diff(left, right, DiffOptions::default());
 
         assert_eq!(res.modified_count, 2);
         assert_eq!(res.added_count, 1);
         assert_eq!(res.removed_count, 0);
+        assert_eq!(res.hunk_rows, vec![(0, 1), (2, 4)]);
 
-        // Row 0: port 3000 -> 8080 (common trailing `0;` is preserved, highlighting `300` vs `808`)
+        // Row 0 has two independent word changes ("alpha"->"beta" and "3000"->"8080")
         assert_eq!(res.rows[0].kind, DiffRowKind::Modified);
-        assert_eq!(res.rows[0].left_highlights, vec![(13, 16)]);
-        assert_eq!(res.rows[0].right_highlights, vec![(13, 16)]);
-
-        // Row 1: unchanged host line
+        assert_eq!(res.rows[0].left_highlights.len(), 2);
+        assert_eq!(res.rows[0].right_highlights.len(), 2);
         assert_eq!(res.rows[1].kind, DiffRowKind::Equal);
     }
 
     #[test]
-    fn respects_ignore_whitespace_and_only_changes_flags() {
-        let left = "  hello  \nworld\n";
-        let right = "hello\nworld!\n";
+    fn folds_long_unchanged_stretches_keeping_three_context_lines() {
+        let mut left_lines: Vec<String> = (1..=20).map(|i| format!("line {i}")).collect();
+        let mut right_lines = left_lines.clone();
+        left_lines[1] = "line 2 old".to_owned();
+        right_lines[1] = "line 2 new".to_owned();
+        left_lines[18] = "line 19 old".to_owned();
+        right_lines[18] = "line 19 new".to_owned();
+
+        let res = compute_diff(
+            &left_lines.join("\n"),
+            &right_lines.join("\n"),
+            DiffOptions {
+                ignore_whitespace: false,
+                only_changes: true,
+            },
+        );
+
+        assert_eq!(res.hunk_rows.len(), 2);
+        let collapsed: Vec<&DiffRow> = res
+            .rows
+            .iter()
+            .filter(|r| r.kind == DiffRowKind::Collapsed)
+            .collect();
+        assert_eq!(collapsed.len(), 1);
+        assert!(collapsed[0].left_text.contains("10 行"));
+        // Hunk row indices still point to the exact Modified rows inside the folded list
+        for &(start, end) in &res.hunk_rows {
+            assert_eq!(res.rows[start].kind, DiffRowKind::Modified);
+            assert!(end > start);
+        }
+    }
+
+    #[test]
+    fn respects_ignore_whitespace_and_detects_json_language() {
+        let left = "  {\"port\": 3000}  \n{\"host\": \"a\"}\n";
+        let right = "{\"port\": 3000}\n{\"host\": \"b\"}\n";
 
         let ignored = compute_diff(
             left,
@@ -399,18 +483,23 @@ mod tests {
                 only_changes: true,
             },
         );
-        assert_eq!(ignored.rows.len(), 1);
-        assert_eq!(ignored.rows[0].kind, DiffRowKind::Modified);
-        assert_eq!(ignored.rows[0].left_text, "world");
-        assert_eq!(ignored.rows[0].right_text, "world!");
+        assert_eq!(ignored.modified_count, 1);
+        assert_eq!(ignored.hunk_rows.len(), 1);
+        let modified = ignored
+            .rows
+            .iter()
+            .find(|r| r.kind == DiffRowKind::Modified)
+            .expect("modified row");
+        assert_eq!(modified.left_text, "{\"host\": \"a\"}");
+        assert_eq!(modified.right_text, "{\"host\": \"b\"}");
     }
 
     #[test]
-    fn handles_unicode_inline_diff_safely() {
-        let res = compute_diff("你好世界！", "你好 Jotray！", DiffOptions::default());
+    fn handles_unicode_word_inline_diff_safely() {
+        let res = compute_diff("你好 世界！", "你好 Jotray！", DiffOptions::default());
         assert_eq!(res.rows.len(), 1);
         assert_eq!(res.rows[0].kind, DiffRowKind::Modified);
-        assert_eq!(res.rows[0].left_highlights, vec![(2, 4)]);
-        assert_eq!(res.rows[0].right_highlights, vec![(2, 9)]);
+        assert_eq!(res.rows[0].left_highlights, vec![(3, 5)]);
+        assert_eq!(res.rows[0].right_highlights, vec![(3, 9)]);
     }
 }
