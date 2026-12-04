@@ -24,7 +24,7 @@ def main():
         with tempfile.TemporaryDirectory(prefix="wisp-native-probe-") as directory:
             root = Path(directory)
             log_path = root / "startup.log"
-            with log_path.open("w") as log:
+            with log_path.open("w", encoding="utf-8") as log:
                 start = time.perf_counter()
                 process = subprocess.Popen(
                     [str(args.binary.resolve()), "--data-dir", str(root / "notes")],
@@ -33,9 +33,9 @@ def main():
                 )
                 try:
                     deadline = start + 20
-                    while "Native Wisp window and WinC renderer are ready" not in log_path.read_text():
+                    while "Native Wisp window and WinC renderer are ready" not in log_path.read_text(encoding="utf-8"):
                         if process.poll() is not None or time.perf_counter() > deadline:
-                            raise RuntimeError(log_path.read_text() or "native launch timed out")
+                            raise RuntimeError(log_path.read_text(encoding="utf-8") or "native launch timed out")
                         time.sleep(0.01)
                     ready_ms = (time.perf_counter() - start) * 1000
                     time.sleep(2)
@@ -54,7 +54,7 @@ def main():
                         process.wait()
     result = {"binary_bytes": args.binary.stat().st_size, "runs": results}
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(result, indent=2) + "\n")
+    args.output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(result))
 
 

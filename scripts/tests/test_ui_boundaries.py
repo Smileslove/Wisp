@@ -68,18 +68,22 @@ class BoundaryTests(unittest.TestCase):
             for name, source in examples.items():
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(source)
+                path.write_text(source, encoding="utf-8")
             self.assertEqual(len(boundaries.check_sources(root)), 5)
-            (root / "crates/wisp-ui/src/backend/renderer.rs").write_text("pub use winc_render::Renderer;\n")
+            (root / "crates/wisp-ui/src/backend/renderer.rs").write_text(
+                "pub use winc_render::Renderer;\n", encoding="utf-8"
+            )
             self.assertEqual(len(boundaries.check_sources(root)), 6)
-            (root / "crates/wisp-ui/src/backend/renderer.rs").write_text("pub(crate) use winc_render::Color;\n")
+            (root / "crates/wisp-ui/src/backend/renderer.rs").write_text(
+                "pub(crate) use winc_render::Color;\n", encoding="utf-8"
+            )
             self.assertEqual(len(boundaries.check_sources(root)), 6)
             (root / "crates/wisp-syntax/src/adapter.rs").write_text(
-                "pub use winc_syntax::Token;\n"
+                "pub use winc_syntax::Token;\n", encoding="utf-8"
             )
             self.assertEqual(len(boundaries.check_sources(root)), 7)
             (root / "crates/wisp-format/src/adapter.rs").write_text(
-                "pub use winc_core::Change;\n"
+                "pub use winc_core::Change;\n", encoding="utf-8"
             )
             self.assertEqual(len(boundaries.check_sources(root)), 8)
 
@@ -155,7 +159,7 @@ class BoundaryTests(unittest.TestCase):
                 root = Path(directory)
                 host = root / "crates/wisp-syntax/src/detector.rs"
                 host.parent.mkdir(parents=True, exist_ok=True)
-                host.write_text(source)
+                host.write_text(source, encoding="utf-8")
 
                 errors = boundaries.check_sources(root)
                 self.assertEqual(len(errors), 1, errors)
@@ -164,6 +168,18 @@ class BoundaryTests(unittest.TestCase):
                     errors[0],
                 )
                 self.assertIn("must not reference winc_syntax::detect", errors[0])
+
+    def test_check_sources_reads_utf8_files_with_non_ascii_text(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "crates/wisp-ui/src/components/settings.rs"
+            source.parent.mkdir(parents=True, exist_ok=True)
+            # Includes UTF-8 byte 0x90 (e.g. 中文字符) that fails under Windows cp1252.
+            source.write_text(
+                '// 设置页：全选当前块 / 再按全选整篇笔记\npub const TITLE: &str = "外观与字体设置";\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(boundaries.check_sources(root), [])
 
 
 if __name__ == "__main__":

@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-1.89%2B-orange?style=flat-square&logo=rust" alt="Rust 1.89+" /></a>
+  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-1.92%2B-orange?style=flat-square&logo=rust" alt="Rust 1.92+" /></a>
   <img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux-blue?style=flat-square" alt="Cross Platform" />
   <a href="THIRD_PARTY_NOTICES.md"><img src="https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-green?style=flat-square" alt="License" /></a>
   <a href="https://github.com/smileslove"><img src="https://img.shields.io/badge/Crafted%20by-smileslove-f472b6?style=flat-square&logo=github" alt="Author smileslove" /></a>
@@ -85,7 +85,7 @@
 
 ### 环境要求
 
-* Rust 工具链 **1.89+**（推荐通过 [rustup](https://rustup.rs/) 安装）
+* Rust 工具链 **1.92+**（推荐通过 [rustup](https://rustup.rs/) 安装）
 * **macOS** 打包脚本需要 Python 3.11+ 以及系统自带的 `sips`、`iconutil`、`codesign`、`hdiutil`
 * **Linux (Ubuntu / Debian)** 从源码构建系统托盘与全局热键需要开发库：
   `sudo apt-get install -y pkg-config libgtk-3-dev libayatana-appindicator3-dev libxdo-dev libx11-dev libxkbcommon-dev`

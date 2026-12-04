@@ -127,7 +127,7 @@ def check_sources(root: Path) -> list[str]:
         relative = path.relative_to(root).as_posix()
         if "target" in path.relative_to(root).parts:
             continue
-        code = source_code(path.read_text())
+        code = source_code(path.read_text(encoding="utf-8"))
         backend = relative.startswith("crates/wisp-ui/src/backend/")
         ui = relative.startswith("crates/wisp-ui/")
         syntax_adapter = relative.startswith("crates/wisp-syntax/")
@@ -174,7 +174,10 @@ def main() -> int:
     args = parser.parse_args()
     result = subprocess.run(
         ["cargo", "metadata", "--format-version", "1", "--no-deps"],
-        cwd=args.root, capture_output=True, text=True,
+        cwd=args.root,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
     )
     if result.returncode:
         print(result.stderr, end="")
