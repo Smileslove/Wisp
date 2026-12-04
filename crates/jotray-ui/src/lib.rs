@@ -25,7 +25,7 @@ pub use actions::{HitTarget, SettingsChoice, SettingsPage, UiAction};
 pub use backend::{font_catalog, load_font_catalog, FontFamily, ImageView, UiRenderer};
 pub use geometry::{HitRegion, Rect};
 pub use layout::{Layout, ShellMetrics};
-pub use state::{Preedit, ShellState, SidebarView};
+pub use state::{CursorKind, Preedit, ShellState, SidebarView};
 pub use theme::ThemeMode;
 pub use view::{
     BlockView, DocumentView, EditorOptions, EditorView, IndentStyle, LineEnding, SearchResultView,

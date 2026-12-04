@@ -174,3 +174,129 @@ fn switching_notes_and_blocks_synchronizes_text_and_keeps_undo_per_block() -> Re
     assert_eq!(model.editor()?.get_content(), "beta");
     Ok(())
 }
+
+#[test]
+fn cross_block_cursor_navigation_moves_seamlessly_between_adjacent_blocks() -> Result<()> {
+    let mut model = AppModel::empty()?;
+    model.insert("first line\nsecond line")?;
+    model.new_block()?;
+    model.insert("block2 line1\nblock2 line2")?;
+
+    // Start at block 1, line 0, col 3 -> ArrowUp crosses to block 0 last line, col 3.
+    model.move_cursor_to(0, 3)?;
+    assert!(model.move_up_across_blocks()?);
+    assert_eq!(
+        model
+            .workspace()
+            .current_document()
+            .unwrap()
+            .current_block_index,
+        0
+    );
+    assert_eq!(model.editor()?.selection.end, (1, 3));
+
+    // ArrowUp inside block 0 stays in block 0.
+    assert!(!model.move_up_across_blocks()?);
+    assert_eq!(model.editor()?.selection.end, (0, 3));
+
+    // ArrowDown twice: first stays in block 0, second crosses to block 1 line 0.
+    assert!(!model.move_down_across_blocks()?);
+    assert!(model.move_down_across_blocks()?);
+    assert_eq!(
+        model
+            .workspace()
+            .current_document()
+            .unwrap()
+            .current_block_index,
+        1
+    );
+    assert_eq!(model.editor()?.selection.end, (0, 3));
+
+    // ArrowLeft at (0, 0) crosses to end of previous block; ArrowRight at end crosses back.
+    model.move_cursor_to(0, 0)?;
+    assert!(model.move_left_across_blocks()?);
+    assert_eq!(
+        model
+            .workspace()
+            .current_document()
+            .unwrap()
+            .current_block_index,
+        0
+    );
+    assert!(model.move_right_across_blocks()?);
+    assert_eq!(
+        model
+            .workspace()
+            .current_document()
+            .unwrap()
+            .current_block_index,
+        1
+    );
+    assert_eq!(model.editor()?.selection.end, (0, 0));
+    Ok(())
+}
+
+#[test]
+fn delete_block_rename_and_delete_document_persist_and_clean_up_files() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut session = PersistentSession::load(Some(directory.path()))?;
+    session.model.insert("block zero")?;
+    session.model.new_block()?;
+    session.model.insert("block one")?;
+    let removed_block_id = session.model.workspace().documents[0].blocks[1].id.clone();
+    session.set_word_wrap(false);
+    assert!(session.save()?);
+
+    let ws_id = session.model.workspace().id.clone();
+    let removed_block_path = directory
+        .path()
+        .join("workspaces")
+        .join(&ws_id)
+        .join(format!("block_{removed_block_id}.txt"));
+    assert!(removed_block_path.exists());
+
+    // Delete second block and verify file cleanup on save.
+    assert!(session.model.delete_block(1)?);
+    assert_eq!(session.model.workspace().documents[0].blocks.len(), 1);
+    assert!(session.save()?);
+    assert!(!removed_block_path.exists());
+
+    // Deleting the sole remaining block clears its content with undo preserved.
+    assert!(session.model.delete_current_block()?);
+    assert_eq!(session.model.editor()?.get_content(), "");
+    assert!(session.model.undo()?);
+    assert_eq!(session.model.editor()?.get_content(), "block zero");
+
+    // Rename note and reject blank names.
+    assert!(!session.model.rename_document(0, "   ")?);
+    assert!(session.model.rename_document(0, "  Daily Scratch  ")?);
+    assert!(session.save()?);
+
+    let mut reloaded = PersistentSession::load(Some(directory.path()))?;
+    assert_eq!(
+        reloaded.model.workspace().documents[0].name,
+        "Daily Scratch"
+    );
+    assert!(!reloaded.config.word_wrap);
+
+    // Delete the last document and ensure AppView projects an empty state safely.
+    let doc0_block_id = reloaded.model.workspace().documents[0].blocks[0].id.clone();
+    assert!(reloaded.model.delete_document(0)?);
+    assert!(reloaded.model.workspace().documents.is_empty());
+    let view = AppView::from_config(&reloaded.model, &reloaded.config)?;
+    assert_eq!(view.document_count(), 0);
+    assert!(view.active_editor().is_none());
+    assert!(reloaded.save()?);
+    let doc0_block_path = directory
+        .path()
+        .join("workspaces")
+        .join(&ws_id)
+        .join(format!("block_{doc0_block_id}.txt"));
+    assert!(!doc0_block_path.exists());
+
+    // Creating a new note after deleting all notes works cleanly.
+    reloaded.model.new_document()?;
+    reloaded.model.insert("fresh")?;
+    assert_eq!(reloaded.model.editor()?.get_content(), "fresh");
+    Ok(())
+}

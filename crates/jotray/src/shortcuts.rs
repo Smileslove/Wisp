@@ -9,7 +9,9 @@ pub(crate) enum Command {
     Sidebar,
     Search,
     NewNote,
+    RenameNote,
     NewBlock,
+    DeleteBlock,
     CloseTab,
     ReopenTab,
     Save,
@@ -19,7 +21,9 @@ pub(crate) enum Command {
     Copy,
     Cut,
     Paste,
+    DeleteLine,
     Format,
+    ToggleWordWrap,
 }
 
 struct Binding {
@@ -59,7 +63,9 @@ bindings! {
     (Sidebar, KeyB, true, false, false, "界面", "显示 / 隐藏侧栏", "⌘B", "Ctrl+B"),
     (Search, KeyF, true, false, false, "界面", "搜索全部笔记", "⌘F", "Ctrl+F"),
     (NewNote, KeyN, true, false, false, "笔记", "新建笔记", "⌘N", "Ctrl+N"),
+    (RenameNote, F2, false, false, false, "笔记", "重命名当前笔记", "F2", "F2"),
     (NewBlock, KeyN, true, true, false, "笔记", "新建块", "⌘⇧N", "Ctrl+Shift+N"),
+    (DeleteBlock, Backspace, true, true, false, "笔记", "删除当前块", "⌘⇧⌫", "Ctrl+Shift+Backspace"),
     (CloseTab, KeyW, true, false, false, "笔记", "关闭当前标签", "⌘W", "Ctrl+W"),
     (ReopenTab, KeyT, true, true, false, "笔记", "重新打开关闭的标签", "⌘⇧T", "Ctrl+Shift+T"),
     (Save, KeyS, true, false, false, "笔记", "立即保存", "⌘S", "Ctrl+S"),
@@ -70,7 +76,9 @@ bindings! {
     (Copy, KeyC, true, false, false, "编辑", "复制", "⌘C", "Ctrl+C"),
     (Cut, KeyX, true, false, false, "编辑", "剪切", "⌘X", "Ctrl+X"),
     (Paste, KeyV, true, false, false, "编辑", "粘贴", "⌘V", "Ctrl+V"),
+    (DeleteLine, KeyK, true, true, false, "编辑", "删除当前行", "⌘⇧K", "Ctrl+Shift+K"),
     (Format, KeyF, false, true, true, "编辑", "格式化选区 / 当前块", "⇧⌥F", "Shift+Alt+F"),
+    (ToggleWordWrap, KeyZ, false, false, true, "编辑", "切换自动换行", "⌥Z", "Alt+Z"),
 }
 
 pub(crate) fn primary_pressed(modifiers: ModifiersState) -> bool {

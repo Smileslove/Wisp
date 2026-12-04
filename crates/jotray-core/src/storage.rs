@@ -61,6 +61,7 @@ pub struct WorkspaceSave {
     workspace_metadata: Vec<u8>,
     blocks_metadata: Vec<u8>,
     dirty_blocks: Vec<BlockContentSave>,
+    removed_block_files: Vec<String>,
 }
 
 /// Statistics for one successfully written workspace snapshot.
@@ -159,6 +160,18 @@ impl Storage {
         workspace: &Workspace,
         dirty_block_ids: &HashSet<String>,
     ) -> Result<WorkspaceSave> {
+        let empty = HashSet::new();
+        self.prepare_save_with_removals(workspace, dirty_block_ids, &empty)
+    }
+
+    /// Prepare an owned save snapshot that also removes deleted block files
+    /// after workspace and block metadata are updated.
+    pub fn prepare_save_with_removals(
+        &self,
+        workspace: &Workspace,
+        dirty_block_ids: &HashSet<String>,
+        removed_block_ids: &HashSet<String>,
+    ) -> Result<WorkspaceSave> {
         let workspace_metadata = WorkspaceMetadata {
             id: workspace.id.clone(),
             name: workspace.name.clone(),
@@ -209,11 +222,25 @@ impl Storage {
             return Err(Error::BlockNotFound(missing_dirty_ids.remove(0)));
         }
 
+        let live_block_ids: HashSet<&str> = workspace
+            .documents
+            .iter()
+            .flat_map(|document| document.blocks.iter())
+            .map(|block| block.id.as_str())
+            .collect();
+        let mut removed_block_files = removed_block_ids
+            .iter()
+            .filter(|id| !live_block_ids.contains(id.as_str()))
+            .map(|id| format!("block_{id}.txt"))
+            .collect::<Vec<_>>();
+        removed_block_files.sort();
+
         Ok(WorkspaceSave {
             workspace_id: workspace.id.clone(),
             workspace_metadata: serde_json::to_vec_pretty(&workspace_metadata)?,
             blocks_metadata: serde_json::to_vec_pretty(&blocks_metadata)?,
             dirty_blocks,
+            removed_block_files,
         })
     }
 
@@ -242,6 +269,15 @@ impl Storage {
 
         atomic_write(&workspace_dir.join("blocks.json"), &save.blocks_metadata)?;
         stats.bytes_written += save.blocks_metadata.len();
+
+        for file_name in &save.removed_block_files {
+            let path = workspace_dir.join(file_name);
+            match std::fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(Error::Io(error)),
+            }
+        }
 
         Ok(stats)
     }
@@ -665,6 +701,50 @@ mod tests {
     fn test_workspace_save_is_send() {
         fn assert_send<T: Send>() {}
         assert_send::<WorkspaceSave>();
+    }
+
+    #[test]
+    fn test_prepare_save_with_removals_deletes_only_unreferenced_block_files() -> Result<()> {
+        let temp_dir = TempDir::new()?;
+        let storage = Storage::new(temp_dir.path())?;
+
+        let mut workspace = Workspace::new("Workspace");
+        let mut doc = Document::new("Note");
+        let mut kept = Block::new("text");
+        kept.set_content("keep me");
+        let mut removed = Block::new("text");
+        removed.set_content("remove me");
+        let kept_id = kept.id.clone();
+        let removed_id = removed.id.clone();
+        doc.add_block(kept);
+        doc.add_block(removed);
+        workspace.add_document(doc);
+        storage.save_workspace(&workspace)?;
+
+        let ws_dir = temp_dir.path().join("workspaces").join(&workspace.id);
+        let kept_path = ws_dir.join(format!("block_{kept_id}.txt"));
+        let removed_path = ws_dir.join(format!("block_{removed_id}.txt"));
+        assert!(kept_path.exists());
+        assert!(removed_path.exists());
+
+        workspace.documents[0].remove_block(1)?;
+        let removals = HashSet::from([
+            kept_id.clone(),
+            removed_id.clone(),
+            "nonexistent-id".to_string(),
+        ]);
+        let save = storage.prepare_save_with_removals(&workspace, &HashSet::new(), &removals)?;
+        storage.write_save(&save)?;
+
+        assert!(kept_path.exists(), "live block file must never be removed");
+        assert!(
+            !removed_path.exists(),
+            "deleted block file must be removed after metadata update"
+        );
+        let reloaded = storage.load_workspace(&workspace.id)?;
+        assert_eq!(reloaded.documents[0].blocks.len(), 1);
+        assert_eq!(reloaded.documents[0].blocks[0].content, "keep me");
+        Ok(())
     }
 
     #[test]

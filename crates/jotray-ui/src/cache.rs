@@ -386,6 +386,7 @@ pub(crate) struct LineVisualKey {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SyntaxRun {
     pub(crate) char_start: usize,
+    pub(crate) char_end: usize,
     pub(crate) byte_start: usize,
     pub(crate) byte_end: usize,
     pub(crate) kind: TokenKind,

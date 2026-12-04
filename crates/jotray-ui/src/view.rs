@@ -218,6 +218,8 @@ pub struct EditorOptions {
     pub font_size: u32,
     /// Whether line numbers and the complete number gutter are visible.
     pub show_line_numbers: bool,
+    /// Whether long lines soft-wrap to the editor viewport width.
+    pub word_wrap: bool,
 }
 
 impl Default for EditorOptions {
@@ -227,6 +229,7 @@ impl Default for EditorOptions {
             indent: IndentStyle::default(),
             font_size: 14,
             show_line_numbers: true,
+            word_wrap: true,
         }
     }
 }

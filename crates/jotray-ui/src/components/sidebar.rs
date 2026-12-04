@@ -85,47 +85,239 @@ pub(super) fn draw_sidebar(
                 metrics.row_height,
             );
             if vertically_visible(row, layout.tree) {
-                paint_note_row(frame, row, active_document, state, palette, layout.tree);
-                icons::note(
-                    frame,
-                    (
-                        row.x + metrics.scale(13.0),
-                        ui_icon_center_y(frame, metrics.ui_font_size, row),
-                    ),
-                    if active_document {
-                        palette.text_muted
+                let is_renaming = state
+                    .renaming_document
+                    .as_ref()
+                    .is_some_and(|rename| rename.document_index == document_index);
+                let is_confirming_delete = state.pending_delete_document == Some(document_index);
+                let row_hovered = hovered(state, row);
+
+                if is_renaming {
+                    draw_inline_rename_row(
+                        frame,
+                        row,
+                        metrics,
+                        state,
+                        palette,
+                        layout.tree,
+                        output,
+                    );
+                } else {
+                    paint_note_row(frame, row, active_document, state, palette, layout.tree);
+                    icons::note(
+                        frame,
+                        (
+                            row.x + metrics.scale(13.0),
+                            ui_icon_center_y(frame, metrics.ui_font_size, row),
+                        ),
+                        if active_document {
+                            palette.text_muted
+                        } else {
+                            palette.text_dim
+                        },
+                        layout.tree,
+                    );
+
+                    let btn_size = metrics.scale(18.0).min((row.h - 2.0).max(12.0));
+                    let btn_gap = metrics.scale(2.0);
+                    let show_actions = is_confirming_delete || row_hovered;
+                    let actions_reserve = if show_actions {
+                        btn_size * 2.0 + btn_gap + metrics.scale(6.0)
                     } else {
-                        palette.text_dim
-                    },
-                    layout.tree,
-                );
-                let row_baseline =
-                    centered_baseline(frame, FontKind::Ui, metrics.ui_font_size, row);
-                draw_elided(
-                    frame,
-                    FontKind::Ui,
-                    metrics.ui_font_size,
-                    row.x + metrics.scale(27.0),
-                    row_baseline,
-                    document.name,
-                    (row.w - metrics.scale(35.0)).max(0.0),
-                    if active_document {
-                        palette.text
-                    } else {
-                        palette.text_muted
-                    },
-                    layout.tree,
-                );
-                push_clipped_hit(
-                    &mut output.hits,
-                    row,
-                    layout.tree,
-                    HitTarget::SelectDocument(document_index),
-                );
+                        0.0
+                    };
+                    let row_baseline =
+                        centered_baseline(frame, FontKind::Ui, metrics.ui_font_size, row);
+                    draw_elided(
+                        frame,
+                        FontKind::Ui,
+                        metrics.ui_font_size,
+                        row.x + metrics.scale(27.0),
+                        row_baseline,
+                        document.name,
+                        (row.w - metrics.scale(35.0) - actions_reserve).max(0.0),
+                        if active_document {
+                            palette.text
+                        } else {
+                            palette.text_muted
+                        },
+                        layout.tree,
+                    );
+                    push_clipped_hit(
+                        &mut output.hits,
+                        row,
+                        layout.tree,
+                        HitTarget::SelectDocument(document_index),
+                    );
+
+                    if show_actions && row.w > metrics.scale(64.0) {
+                        let btn_y = row.y + (row.h - btn_size) / 2.0;
+                        let right_btn = Rect::new(
+                            row.right() - metrics.scale(4.0) - btn_size,
+                            btn_y,
+                            btn_size,
+                            btn_size,
+                        );
+                        let left_btn =
+                            Rect::new(right_btn.x - btn_gap - btn_size, btn_y, btn_size, btn_size);
+                        if is_confirming_delete {
+                            frame.rect_clipped(left_btn, palette.accent, RADIUS_ROW, layout.tree);
+                            icons::check(frame, center(left_btn), palette.editor_bg, layout.tree);
+                            push_clipped_hit(
+                                &mut output.hits,
+                                left_btn,
+                                layout.tree,
+                                HitTarget::ConfirmDeleteDocument(document_index),
+                            );
+
+                            draw_hover(frame, right_btn, state, palette, RADIUS_ROW);
+                            icons::close(
+                                frame,
+                                center(right_btn),
+                                metrics.scale(7.5),
+                                palette.text_muted,
+                                layout.tree,
+                            );
+                            push_clipped_hit(
+                                &mut output.hits,
+                                right_btn,
+                                layout.tree,
+                                HitTarget::CancelDeleteDocument,
+                            );
+                        } else {
+                            draw_hover(frame, left_btn, state, palette, RADIUS_ROW);
+                            icons::pencil(frame, center(left_btn), palette.text_muted, layout.tree);
+                            push_clipped_hit(
+                                &mut output.hits,
+                                left_btn,
+                                layout.tree,
+                                HitTarget::StartRenameDocument(document_index),
+                            );
+
+                            draw_hover(frame, right_btn, state, palette, RADIUS_ROW);
+                            icons::close(
+                                frame,
+                                center(right_btn),
+                                metrics.scale(7.5),
+                                palette.text_muted,
+                                layout.tree,
+                            );
+                            push_clipped_hit(
+                                &mut output.hits,
+                                right_btn,
+                                layout.tree,
+                                HitTarget::RequestDeleteDocument(document_index),
+                            );
+                        }
+                    }
+                }
             }
             y += metrics.row_height;
         }
     });
+}
+
+fn draw_inline_rename_row(
+    frame: &mut Painter<'_, '_>,
+    row: Rect,
+    metrics: crate::layout::ShellMetrics,
+    state: &ShellState,
+    palette: &Palette,
+    clip: Rect,
+    output: &mut DrawOutput,
+) {
+    let Some(rename) = state.renaming_document.as_ref() else {
+        return;
+    };
+    frame.rect_clipped(row, palette.selected_unfocused, RADIUS_ROW, clip);
+    draw_outline(frame, row, palette.accent, RADIUS_ROW, clip);
+    icons::note(
+        frame,
+        (
+            row.x + metrics.scale(13.0),
+            ui_icon_center_y(frame, metrics.ui_font_size, row),
+        ),
+        palette.text_muted,
+        clip,
+    );
+    let text_clip = Rect::new(
+        row.x + metrics.scale(26.0),
+        row.y,
+        (row.w - metrics.scale(32.0)).max(0.0),
+        row.h,
+    );
+    let baseline = centered_baseline(frame, FontKind::Ui, metrics.ui_font_size, row);
+    let text_width = frame.measure(FontKind::Ui, metrics.ui_font_size, &rename.text);
+    let preedit_width = state.preedit.as_ref().map_or(0.0, |preedit| {
+        frame.measure(
+            FontKind::Ui,
+            metrics.ui_font_size,
+            &single_line(&preedit.text),
+        )
+    });
+    let total_width = text_width + preedit_width;
+    let text_x = if total_width > text_clip.w {
+        text_clip.right() - total_width
+    } else {
+        text_clip.x
+    };
+    if rename.all_selected && !rename.text.is_empty() {
+        frame.rect_clipped(
+            Rect::new(
+                text_x,
+                row.y + metrics.scale(3.0),
+                text_width.max(2.0),
+                (row.h - metrics.scale(6.0)).max(1.0),
+            ),
+            palette.selection,
+            3.0,
+            text_clip,
+        );
+    }
+    if !rename.text.is_empty() {
+        frame.text(
+            FontKind::Ui,
+            metrics.ui_font_size,
+            text_x,
+            baseline,
+            &rename.text,
+            palette.text,
+            text_clip,
+        );
+    }
+    let mut caret_x = text_x + text_width;
+    if let Some(preedit) = state.preedit.as_ref().filter(|p| !p.text.is_empty()) {
+        caret_x = draw_inline_preedit(
+            frame,
+            preedit,
+            caret_x,
+            baseline,
+            row,
+            FontKind::Ui,
+            metrics.ui_font_size,
+            palette,
+            text_clip,
+        );
+    } else if state.caret_visible && !rename.all_selected {
+        frame.rect_clipped(
+            Rect::new(
+                caret_x,
+                row.y + metrics.scale(4.0),
+                1.5,
+                (row.h - metrics.scale(8.0)).max(1.0),
+            ),
+            palette.caret,
+            0.75,
+            text_clip,
+        );
+    }
+    output.caret_rect = Some(Rect::new(
+        caret_x.clamp(text_clip.x, text_clip.right()),
+        row.y + metrics.scale(4.0),
+        1.5,
+        (row.h - metrics.scale(8.0)).max(1.0),
+    ));
+    push_clipped_hit(&mut output.hits, row, clip, HitTarget::FocusRenameInput);
 }
 
 fn draw_search_sidebar(

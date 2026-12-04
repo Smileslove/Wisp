@@ -15,6 +15,19 @@ use crate::{
     SettingsPage, ThemeMode as PublicThemeMode, UiModel, UiRenderer,
 };
 
+/// Mouse pointer cursor shape suggested by the shell for a window coordinate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CursorKind {
+    /// Standard arrow pointer.
+    Default,
+    /// Text I-beam cursor over editable text areas and text inputs.
+    Text,
+    /// Pointing hand over interactive buttons, tabs, and menu items.
+    Pointer,
+    /// Horizontal resize cursor over the sidebar splitter.
+    ColResize,
+}
+
 /// Sidebar's two top-level views.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SidebarView {
@@ -23,6 +36,14 @@ pub enum SidebarView {
     Notes,
     /// Query field and application-provided matches.
     Search,
+}
+
+/// Active inline note rename state in the sidebar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RenameState {
+    pub(crate) document_index: usize,
+    pub(crate) text: String,
+    pub(crate) all_selected: bool,
 }
 
 /// Static setting rows shared by filtering, focus traversal, and painting.
@@ -36,6 +57,7 @@ pub(crate) enum SettingKind {
     EditorFontSize,
     Indent,
     LineNumbers,
+    WordWrap,
 }
 
 impl SettingKind {
@@ -44,9 +66,11 @@ impl SettingKind {
             Self::Theme | Self::Sidebar | Self::UiFont | Self::UiFontSize => {
                 SettingsPage::Appearance
             }
-            Self::EditorFont | Self::EditorFontSize | Self::Indent | Self::LineNumbers => {
-                SettingsPage::Editor
-            }
+            Self::EditorFont
+            | Self::EditorFontSize
+            | Self::Indent
+            | Self::LineNumbers
+            | Self::WordWrap => SettingsPage::Editor,
         }
     }
 }
@@ -90,6 +114,7 @@ pub(crate) fn setting_matches_query(setting: SettingKind, query: &str) -> bool {
         }
         SettingKind::Indent => &["编辑器", "缩进", "制表符", "空格", "tab", "spaces"],
         SettingKind::LineNumbers => &["编辑器", "行号", "line numbers", "gutter"],
+        SettingKind::WordWrap => &["编辑器", "自动换行", "折行", "换行", "word wrap", "wrap"],
     };
     text_matches_settings_query(query, fields)
 }
@@ -194,6 +219,7 @@ pub(crate) enum SettingsFocus {
     Indent,
     IndentChoice(IndentStyle),
     LineNumbers,
+    WordWrap,
     Close,
 }
 
@@ -541,6 +567,9 @@ impl SettingsState {
         if visible(SettingKind::LineNumbers) {
             values.push(SettingsFocus::LineNumbers);
         }
+        if visible(SettingKind::WordWrap) {
+            values.push(SettingsFocus::WordWrap);
+        }
         values.push(SettingsFocus::Close);
         values
     }
@@ -603,6 +632,7 @@ impl SettingsState {
             SettingsFocus::LineNumbers => {
                 HitTarget::SetLineNumbers(!self.options.show_line_numbers)
             }
+            SettingsFocus::WordWrap => HitTarget::SetWordWrap(!self.options.word_wrap),
             SettingsFocus::Close => HitTarget::CloseSettings,
         })
     }
@@ -647,6 +677,7 @@ impl SettingsState {
             HitTarget::ToggleSettingsChoice(SettingsChoice::Indent) => SettingsFocus::Indent,
             HitTarget::SetIndent(value) => SettingsFocus::IndentChoice(value),
             HitTarget::SetLineNumbers(_) => SettingsFocus::LineNumbers,
+            HitTarget::SetWordWrap(_) => SettingsFocus::WordWrap,
             HitTarget::CloseSettings => SettingsFocus::Close,
             _ => return,
         };
@@ -669,6 +700,7 @@ impl SettingsState {
             SettingsFocus::FontChoice(SettingsChoice::Indent) => Some(SettingKind::Indent),
             SettingsFocus::Indent | SettingsFocus::IndentChoice(_) => Some(SettingKind::Indent),
             SettingsFocus::LineNumbers => Some(SettingKind::LineNumbers),
+            SettingsFocus::WordWrap => Some(SettingKind::WordWrap),
             SettingsFocus::Search | SettingsFocus::Page(_) | SettingsFocus::Close => None,
         }
     }
@@ -682,21 +714,22 @@ impl SettingsState {
         let pages = [
             (
                 SettingsPage::Appearance,
-                [
+                &[
                     SettingKind::Theme,
                     SettingKind::Sidebar,
                     SettingKind::UiFont,
                     SettingKind::UiFontSize,
-                ],
+                ][..],
             ),
             (
                 SettingsPage::Editor,
-                [
+                &[
                     SettingKind::EditorFont,
                     SettingKind::EditorFontSize,
                     SettingKind::Indent,
                     SettingKind::LineNumbers,
-                ],
+                    SettingKind::WordWrap,
+                ][..],
             ),
         ];
         let metrics = self.metrics();
@@ -706,7 +739,8 @@ impl SettingsState {
                 continue;
             }
             let visible = values
-                .into_iter()
+                .iter()
+                .copied()
                 .filter(|setting| !searching || setting_matches_query(*setting, &self.query))
                 .collect::<Vec<_>>();
             if visible.is_empty() {
@@ -880,6 +914,8 @@ pub struct ShellState {
     pub pointer: Option<(f32, f32)>,
     /// Main block viewport scroll in logical pixels.
     pub scroll_y: f32,
+    /// Main block viewport horizontal scroll in logical pixels (used when word wrap is off).
+    pub scroll_x: f32,
     /// Sidebar note-list or search scroll in logical pixels.
     pub sidebar_scroll_y: f32,
     /// Whether keyboard input currently belongs to the editor.
@@ -895,6 +931,8 @@ pub struct ShellState {
     /// Whether keyboard/IME input currently belongs to the search field.
     pub search_focused: bool,
     search_all_selected: bool,
+    pub(crate) renaming_document: Option<RenameState>,
+    pub(crate) pending_delete_document: Option<usize>,
     hits: Vec<HitRegion>,
     tab_slots: Vec<(Rect, usize)>,
     tab_drag: Option<TabDrag>,
@@ -903,8 +941,13 @@ pub struct ShellState {
     overlay_hit_start: usize,
     pub(crate) render_caches: RefCell<RenderCaches>,
     max_scroll_y: f32,
+    max_scroll_x: f32,
     max_sidebar_scroll_y: f32,
     last_tree: Rect,
+    last_editor_viewport: Rect,
+    last_text_clip: Rect,
+    last_sidebar_splitter: Rect,
+    last_line_height: f32,
     caret_rect: Option<Rect>,
     reveal_caret: bool,
     pub(crate) settings: SettingsState,
@@ -919,6 +962,7 @@ impl ShellState {
             sidebar_width: DEFAULT_SIDEBAR_WIDTH,
             pointer: None,
             scroll_y: 0.0,
+            scroll_x: 0.0,
             sidebar_scroll_y: 0.0,
             editor_focused: true,
             caret_visible: true,
@@ -927,6 +971,8 @@ impl ShellState {
             search_query: String::new(),
             search_focused: false,
             search_all_selected: false,
+            renaming_document: None,
+            pending_delete_document: None,
             hits: Vec::new(),
             tab_slots: Vec::new(),
             tab_drag: None,
@@ -935,8 +981,13 @@ impl ShellState {
             overlay_hit_start: 0,
             render_caches: RefCell::new(RenderCaches::default()),
             max_scroll_y: 0.0,
+            max_scroll_x: 0.0,
             max_sidebar_scroll_y: 0.0,
             last_tree: Rect::default(),
+            last_editor_viewport: Rect::default(),
+            last_text_clip: Rect::default(),
+            last_sidebar_splitter: Rect::default(),
+            last_line_height: 22.0,
             caret_rect: None,
             reveal_caret: false,
             settings: SettingsState::default(),
@@ -1043,6 +1094,25 @@ impl ShellState {
             return false;
         }
         *scroll = next;
+        true
+    }
+
+    /// Scroll the main block viewport horizontally when word wrap is off.
+    pub fn scroll_horizontal(&mut self, delta_x: f32) -> bool {
+        if self.settings.open || self.language_menu_is_open() || self.max_scroll_x <= 0.0 {
+            return false;
+        }
+        let sidebar = self
+            .pointer
+            .is_some_and(|(x, y)| self.last_tree.contains(x, y));
+        if sidebar {
+            return false;
+        }
+        let next = (self.scroll_x - delta_x).clamp(0.0, self.max_scroll_x);
+        if (next - self.scroll_x).abs() <= f32::EPSILON {
+            return false;
+        }
+        self.scroll_x = next;
         true
     }
 
@@ -1830,11 +1900,123 @@ impl ShellState {
             self.clear_preedit();
             return true;
         }
+        if self.renaming_document.is_some() {
+            self.renaming_document = None;
+            self.clear_preedit();
+            return true;
+        }
+        if self.pending_delete_document.is_some() {
+            self.pending_delete_document = None;
+            return true;
+        }
         false
+    }
+
+    /// Whether a note is currently being renamed inline in the sidebar.
+    pub fn is_renaming_document(&self) -> bool {
+        self.renaming_document.is_some()
+    }
+
+    /// Document index currently being renamed, if any.
+    pub fn renaming_document_index(&self) -> Option<usize> {
+        self.renaming_document
+            .as_ref()
+            .map(|state| state.document_index)
+    }
+
+    /// Current text of the active inline rename field.
+    pub fn rename_text(&self) -> &str {
+        self.renaming_document
+            .as_ref()
+            .map_or("", |state| state.text.as_str())
+    }
+
+    /// Begin inline renaming for a sidebar note row.
+    pub fn start_rename_document(&mut self, index: usize, current_name: &str) {
+        self.close_open_menu();
+        self.pending_delete_document = None;
+        self.sidebar_visible = true;
+        self.sidebar_view = SidebarView::Notes;
+        self.search_focused = false;
+        self.search_all_selected = false;
+        self.editor_focused = false;
+        self.clear_preedit();
+        self.renaming_document = Some(RenameState {
+            document_index: index,
+            text: current_name.to_owned(),
+            all_selected: true,
+        });
+    }
+
+    /// Cancel inline renaming without modifying the document.
+    pub fn cancel_rename_document(&mut self) {
+        self.renaming_document = None;
+        self.clear_preedit();
+    }
+
+    /// Insert text into the active inline rename field.
+    pub fn rename_insert(&mut self, text: &str) -> bool {
+        let Some(state) = self.renaming_document.as_mut() else {
+            return false;
+        };
+        let cleaned = text.replace(['\n', '\r'], " ");
+        if cleaned.is_empty() {
+            return false;
+        }
+        if state.all_selected {
+            state.text.clear();
+            state.all_selected = false;
+        }
+        state.text.push_str(&cleaned);
+        true
+    }
+
+    /// Remove the last character (or entire selected title) in the active rename field.
+    pub fn rename_backspace(&mut self) -> bool {
+        let Some(state) = self.renaming_document.as_mut() else {
+            return false;
+        };
+        if state.all_selected {
+            state.all_selected = false;
+            if state.text.is_empty() {
+                return false;
+            }
+            state.text.clear();
+            return true;
+        }
+        state.text.pop().is_some()
+    }
+
+    /// Select all text in the active inline rename field.
+    pub fn rename_select_all(&mut self) {
+        if let Some(state) = self.renaming_document.as_mut() {
+            if !state.text.is_empty() {
+                state.all_selected = true;
+            }
+        }
+    }
+
+    /// Document index awaiting inline delete confirmation, if any.
+    pub fn pending_delete_document(&self) -> Option<usize> {
+        self.pending_delete_document
+    }
+
+    /// Enter inline delete confirmation for a sidebar note row.
+    pub fn request_delete_document(&mut self, index: usize) {
+        self.close_open_menu();
+        self.renaming_document = None;
+        self.pending_delete_document = Some(index);
+    }
+
+    /// Clear any pending inline delete confirmation.
+    pub fn clear_pending_delete(&mut self) {
+        self.pending_delete_document = None;
     }
 
     fn open_settings(&mut self) {
         self.close_open_menu();
+        self.renaming_document = None;
+        self.pending_delete_document = None;
         self.settings.before = FocusSnapshot {
             editor: self.editor_focused,
             search: self.search_focused,
@@ -2043,24 +2225,80 @@ impl ShellState {
         let options = model.options();
         let editor_size_changed =
             self.settings.options.clamped_font_size() != options.clamped_font_size();
+        let word_wrap_changed = self.settings.options.word_wrap != options.word_wrap;
         self.settings.options = options;
-        if fonts_changed || ui_size_changed || editor_size_changed {
+        if options.word_wrap {
+            self.scroll_x = 0.0;
+            self.max_scroll_x = 0.0;
+        }
+        if fonts_changed || ui_size_changed || editor_size_changed || word_wrap_changed {
             self.hits.clear();
             self.tab_slots.clear();
             self.caret_rect = None;
             self.request_reveal_caret();
         }
         self.initialize_language_menu_selection(model);
-        if std::mem::take(&mut self.reveal_caret) {
+        let reveal_requested = std::mem::take(&mut self.reveal_caret);
+        if reveal_requested && !options.word_wrap {
             self.ensure_caret_visible(renderer, model);
         }
         renderer.set_theme(self.theme);
         let (width, height) = renderer.logical_size();
         let layout = self.layout(width, height);
         let mut result: Option<DrawOutput> = None;
-        let drawn = renderer.draw(|frame| {
+        let mut drawn = renderer.draw(|frame| {
             result = Some(draw_shell(frame, &layout, model, self, save_status));
         });
+        if reveal_requested {
+            if let Some(ref painted) = result {
+                let mut scroll_changed = false;
+                if let Some((caret_y, caret_h)) = painted.active_caret_content_y {
+                    let view_h = layout.editor_viewport.h;
+                    if view_h > 0.0 {
+                        let margin = 4.0;
+                        let mut next_y = self.scroll_y;
+                        if caret_y - margin < next_y {
+                            next_y = caret_y - margin;
+                        } else if caret_y + caret_h + margin > next_y + view_h {
+                            next_y = caret_y + caret_h + margin - view_h;
+                        }
+                        next_y = next_y.clamp(0.0, painted.max_scroll_y);
+                        if (next_y - self.scroll_y).abs() > f32::EPSILON {
+                            self.scroll_y = next_y;
+                            scroll_changed = true;
+                        }
+                    }
+                }
+                if !options.word_wrap {
+                    if let Some(caret_x) = painted.active_caret_x {
+                        let view_w = painted.text_clip.w;
+                        if view_w > 0.0 {
+                            let margin = 12.0;
+                            let max_x = painted
+                                .max_scroll_x
+                                .max((caret_x + margin - view_w).max(0.0));
+                            let mut next_x = self.scroll_x;
+                            if caret_x - margin < next_x {
+                                next_x = (caret_x - margin).max(0.0);
+                            } else if caret_x + margin > next_x + view_w {
+                                next_x = caret_x + margin - view_w;
+                            }
+                            next_x = next_x.clamp(0.0, max_x);
+                            if (next_x - self.scroll_x).abs() > f32::EPSILON {
+                                self.scroll_x = next_x;
+                                scroll_changed = true;
+                            }
+                        }
+                    }
+                }
+                if scroll_changed {
+                    result = None;
+                    drawn = renderer.draw(|frame| {
+                        result = Some(draw_shell(frame, &layout, model, self, save_status));
+                    });
+                }
+            }
+        }
         let mut stale_settings_hits = false;
         let mut syntax_pending = false;
         if let Some(result) = result {
@@ -2068,6 +2306,7 @@ impl ShellState {
             self.hits = result.hits;
             self.tab_slots = result.tab_slots;
             self.max_scroll_y = result.max_scroll_y;
+            self.max_scroll_x = result.max_scroll_x;
             self.max_sidebar_scroll_y = result.max_sidebar_scroll_y;
             self.settings.max_scroll_y = result.max_settings_scroll_y;
             self.settings.last_card = result.settings_card;
@@ -2082,6 +2321,7 @@ impl ShellState {
             self.caret_rect = result.caret_rect;
             self.overlay_hit_start = result.overlay_hit_start;
             self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y);
+            self.scroll_x = self.scroll_x.clamp(0.0, self.max_scroll_x);
             self.sidebar_scroll_y = self.sidebar_scroll_y.clamp(0.0, self.max_sidebar_scroll_y);
             self.settings.scroll_y = self
                 .settings
@@ -2095,6 +2335,23 @@ impl ShellState {
                 stale_settings_hits = true;
             }
             self.last_tree = layout.tree;
+            self.last_editor_viewport = layout.editor_viewport;
+            self.last_text_clip = result.text_clip;
+            self.last_sidebar_splitter = if layout.sidebar_visible {
+                Rect::new(
+                    layout.sidebar_width - 5.0,
+                    44.0,
+                    10.0,
+                    (layout.height - 44.0).max(0.0),
+                )
+            } else {
+                Rect::default()
+            };
+            if let Some((_, lh)) = result.active_caret_content_y {
+                if lh > 0.0 {
+                    self.last_line_height = lh;
+                }
+            }
         }
         drawn && !stale_settings_hits && !syntax_pending
     }
@@ -2104,9 +2361,139 @@ impl ShellState {
         &self.hits
     }
 
+    /// Last painted editor viewport rectangle in logical pixels.
+    pub fn editor_viewport_rect(&self) -> Rect {
+        self.last_editor_viewport
+    }
+
+    /// Last painted editor text clip rectangle (excluding the line-number gutter).
+    pub fn editor_text_clip(&self) -> Rect {
+        self.last_text_clip
+    }
+
+    /// Approximate number of editor lines visible in one viewport page.
+    pub fn editor_page_lines(&self) -> usize {
+        let lh = self.last_line_height.max(12.0);
+        ((self.last_editor_viewport.h / lh).floor() as usize).max(1)
+    }
+
+    /// Scroll the editor viewport directly by `(dx, dy)` pixels (positive scrolls right/down).
+    /// Returns `true` if either scroll offset changed.
+    pub fn scroll_editor_by(&mut self, dx: f32, dy: f32) -> bool {
+        let next_y = (self.scroll_y + dy).clamp(0.0, self.max_scroll_y);
+        let next_x = (self.scroll_x + dx).clamp(0.0, self.max_scroll_x);
+        let changed = (next_y - self.scroll_y).abs() > f32::EPSILON
+            || (next_x - self.scroll_x).abs() > f32::EPSILON;
+        self.scroll_y = next_y;
+        self.scroll_x = next_x;
+        changed
+    }
+
+    /// Resolve a window coordinate `(x, y)` to the nearest painted editor `(block_index, line, column)`.
+    ///
+    /// Coordinates outside the editor viewport are clamped inside it so mouse drag-selection
+    /// continues smoothly when the pointer leaves the editor bounds.
+    pub fn editor_position_at(
+        &self,
+        x: f32,
+        y: f32,
+        preferred_block: Option<usize>,
+    ) -> Option<(usize, usize, usize)> {
+        let vp = self.last_editor_viewport;
+        let cx = if vp.w > 0.0 {
+            x.clamp(vp.x, (vp.right() - 1.0).max(vp.x))
+        } else {
+            x
+        };
+        let cy = if vp.h > 0.0 {
+            y.clamp(vp.y, (vp.bottom() - 1.0).max(vp.y))
+        } else {
+            y
+        };
+
+        let mut best: Option<(f32, f32, (usize, usize, usize))> = None;
+        for (rect, target) in &self.hits {
+            let pos = match *target {
+                HitTarget::EditorPosition {
+                    block_index,
+                    line,
+                    column,
+                } => (block_index, line, column),
+                HitTarget::EditorGutter { block_index, line } => (block_index, line, 0),
+                _ => continue,
+            };
+            if let Some(pref) = preferred_block {
+                if pos.0 != pref {
+                    continue;
+                }
+            }
+            let dy = if cy < rect.y {
+                rect.y - cy
+            } else if cy > rect.bottom() {
+                cy - rect.bottom()
+            } else {
+                0.0
+            };
+            let dx = if cx < rect.x {
+                rect.x - cx
+            } else if cx > rect.right() {
+                cx - rect.right()
+            } else {
+                0.0
+            };
+            if dy == 0.0 && dx == 0.0 {
+                return Some(pos);
+            }
+            let better = match best {
+                None => true,
+                Some((best_dy, best_dx, _)) => {
+                    dy < best_dy - 0.5 || ((dy - best_dy).abs() <= 0.5 && dx < best_dx)
+                }
+            };
+            if better {
+                best = Some((dy, dx, pos));
+            }
+        }
+        best.map(|(_, _, pos)| pos)
+    }
+
+    /// Suggested mouse pointer cursor shape at logical window coordinate `(x, y)`.
+    pub fn cursor_kind_at(&self, x: f32, y: f32) -> CursorKind {
+        if !self.settings.open
+            && self.open_menu.is_none()
+            && self.sidebar_visible
+            && self.last_sidebar_splitter.contains(x, y)
+        {
+            return CursorKind::ColResize;
+        }
+        let target = self
+            .hits
+            .iter()
+            .rev()
+            .find(|(rect, _)| rect.contains(x, y))
+            .map(|(_, target)| *target);
+        match target {
+            Some(
+                HitTarget::EditorPosition { .. }
+                | HitTarget::FocusSearch
+                | HitTarget::FocusRenameInput
+                | HitTarget::FocusSettingsSearch
+                | HitTarget::FocusLanguageSearch,
+            ) => CursorKind::Text,
+            Some(HitTarget::EditorGutter { .. }) => CursorKind::Default,
+            Some(_) => CursorKind::Pointer,
+            None => CursorKind::Default,
+        }
+    }
+
     /// Maximum scroll of the main block viewport from the last drawn frame.
     pub fn max_scroll_y(&self) -> f32 {
         self.max_scroll_y
+    }
+
+    /// Maximum horizontal scroll of the main block viewport from the last drawn frame.
+    pub fn max_scroll_x(&self) -> f32 {
+        self.max_scroll_x
     }
 
     /// Maximum scroll of the sidebar content from the last drawn frame.
@@ -2152,6 +2539,7 @@ fn is_editor_action(action: HitTarget) -> bool {
             | HitTarget::SelectBlock(_)
             | HitTarget::NewBlock
             | HitTarget::EditorPosition { .. }
+            | HitTarget::EditorGutter { .. }
             | HitTarget::SelectSearchResult(_)
     )
 }

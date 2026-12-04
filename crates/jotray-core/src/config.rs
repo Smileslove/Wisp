@@ -30,6 +30,10 @@ pub struct Config {
     #[serde(default = "default_true")]
     pub show_line_numbers: bool,
 
+    /// Whether the editor soft-wraps long lines
+    #[serde(default = "default_true")]
+    pub word_wrap: bool,
+
     /// Whether the sidebar is visible
     #[serde(default = "default_true")]
     pub sidebar_visible: bool,
@@ -73,6 +77,7 @@ impl Default for Config {
             ui_font_family: String::new(),
             ui_font_size: default_ui_font_size(),
             show_line_numbers: true,
+            word_wrap: true,
             sidebar_visible: true,
             window_width: 900,
             window_height: 700,
@@ -169,6 +174,7 @@ mod tests {
         assert_eq!(config.theme, "dark");
         assert_eq!(config.font_size, 14);
         assert!(config.show_line_numbers);
+        assert!(config.word_wrap);
         assert!(config.sidebar_visible);
         assert_eq!(config.auto_save_ms, 300);
         assert_eq!(config.indent_spaces, 4);
@@ -216,12 +222,14 @@ remember_window_position = false
         assert!(loaded.ui_font_family.is_empty());
         assert_eq!(loaded.ui_font_size, 14);
         assert!(loaded.show_line_numbers);
+        assert!(loaded.word_wrap);
         assert!(loaded.sidebar_visible);
 
         let serialized = toml::to_string(&loaded)?;
         let round_trip: Config = toml::from_str(&serialized)?;
         assert_eq!(round_trip.font_size, 15);
         assert!(round_trip.show_line_numbers);
+        assert!(round_trip.word_wrap);
         assert!(round_trip.sidebar_visible);
         Ok(())
     }

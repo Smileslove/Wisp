@@ -544,6 +544,7 @@ fn draw_body(
                         SettingKind::EditorFontSize,
                         SettingKind::Indent,
                         SettingKind::LineNumbers,
+                        SettingKind::WordWrap,
                     ],
                     metrics,
                     state,
@@ -624,6 +625,7 @@ fn draw_search_results(
                 SettingKind::EditorFontSize,
                 SettingKind::Indent,
                 SettingKind::LineNumbers,
+                SettingKind::WordWrap,
             ][..],
         ),
     ] {
@@ -778,10 +780,13 @@ fn draw_setting_row(
         SettingKind::EditorFontSize => ("编辑器字号", "10–32"),
         SettingKind::Indent => ("缩进", "制表符或空格宽度"),
         SettingKind::LineNumbers => ("显示行号", "显示编辑器行号栏"),
+        SettingKind::WordWrap => ("自动换行", "长行按窗口宽度自动折行显示"),
     };
     let control_width = match setting {
         SettingKind::Theme => metrics.scale(112.0),
-        SettingKind::Sidebar | SettingKind::LineNumbers => metrics.scale(40.0),
+        SettingKind::Sidebar | SettingKind::LineNumbers | SettingKind::WordWrap => {
+            metrics.scale(40.0)
+        }
         SettingKind::UiFont | SettingKind::EditorFont => metrics.scale(176.0),
         SettingKind::UiFontSize | SettingKind::EditorFontSize => metrics.scale(98.0),
         SettingKind::Indent => metrics.scale(112.0),
@@ -892,6 +897,17 @@ fn draw_setting_row(
             state.settings.options.show_line_numbers,
             state.settings.keyboard && state.settings.focused == SettingsFocus::LineNumbers,
             HitTarget::SetLineNumbers(!state.settings.options.show_line_numbers),
+            palette,
+            clip,
+            hits,
+        ),
+        SettingKind::WordWrap => draw_toggle(
+            frame,
+            control,
+            metrics,
+            state.settings.options.word_wrap,
+            state.settings.keyboard && state.settings.focused == SettingsFocus::WordWrap,
+            HitTarget::SetWordWrap(!state.settings.options.word_wrap),
             palette,
             clip,
             hits,

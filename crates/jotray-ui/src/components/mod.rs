@@ -36,8 +36,12 @@ use crate::{HitRegion, Rect, ShellState, UiModel};
 pub(crate) struct DrawOutput {
     pub(crate) hits: Vec<HitRegion>,
     pub(crate) max_scroll_y: f32,
+    pub(crate) max_scroll_x: f32,
     pub(crate) max_sidebar_scroll_y: f32,
     pub(crate) caret_rect: Option<Rect>,
+    pub(crate) text_clip: Rect,
+    pub(crate) active_caret_x: Option<f32>,
+    pub(crate) active_caret_content_y: Option<(f32, f32)>,
     pub(crate) tab_slots: Vec<(Rect, usize)>,
     pub(crate) overlay_hit_start: usize,
     pub(crate) max_settings_scroll_y: f32,
@@ -256,9 +260,8 @@ mod tests {
                 .hits
                 .iter()
                 .find_map(|(rect, target)| match *target {
-                    HitTarget::EditorPosition {
+                    HitTarget::EditorGutter {
                         block_index: candidate,
-                        column: 0,
                         ..
                     } if candidate == block_index && rect.x == layout.editor.x => {
                         Some(rect.right())
@@ -474,10 +477,9 @@ mod tests {
             .find(|(rect, target)| {
                 rect.x == layout.editor.x
                     && *target
-                        == HitTarget::EditorPosition {
+                        == HitTarget::EditorGutter {
                             block_index: 0,
                             line: 0,
-                            column: 0,
                         }
             })
             .map(|(rect, _)| *rect)
@@ -489,17 +491,19 @@ mod tests {
             rect.x == layout.editor.x
                 && matches!(
                     target,
-                    HitTarget::EditorPosition {
+                    HitTarget::EditorGutter {
                         block_index: 0,
                         line: 0,
-                        column: 0
                     }
                 )
         }));
         let y = shown_gutter.y + shown_gutter.h / 2.0;
         assert!(matches!(
             hit(&shown.hits, layout.editor.x + 1.0, y),
-            Some(HitTarget::EditorPosition { column: 0, .. })
+            Some(HitTarget::EditorGutter {
+                block_index: 0,
+                line: 0
+            })
         ));
         assert_eq!(
             hit(&hidden.hits, layout.editor.x + 1.0, y),
@@ -639,6 +643,7 @@ mod tests {
     #[test]
     fn very_long_line_only_builds_visible_pointer_regions() {
         let mut model = MockModel::mixed();
+        model.options.word_wrap = false;
         let text = "x".repeat(20_000);
         model.documents[0].blocks.truncate(1);
         model.documents[0].blocks[0].text.clone_from(&text);
@@ -654,6 +659,84 @@ mod tests {
             positions < 500,
             "offscreen columns produced {positions} hit regions"
         );
+        assert!(output.max_scroll_x > 0.0);
+    }
+
+    #[test]
+    fn word_wrap_increases_block_height_and_disables_horizontal_scroll() {
+        let mut model = MockModel::mixed();
+        let text = "longword ".repeat(80);
+        model.documents[0].blocks.truncate(1);
+        model.documents[0].blocks[0].text.clone_from(&text);
+        model.editor_text = MockText(text);
+
+        model.options.word_wrap = false;
+        let state = ShellState::default();
+        let (_, unwrapped) = offscreen_output(1.0, &model, &state);
+        assert!(unwrapped.max_scroll_x > 0.0);
+
+        model.options.word_wrap = true;
+        let (_, wrapped) = offscreen_output(1.0, &model, &state);
+        assert_eq!(wrapped.max_scroll_x, 0.0);
+        assert!(wrapped.max_scroll_y >= unwrapped.max_scroll_y);
+        let hit_columns: std::collections::HashSet<usize> = wrapped
+            .hits
+            .iter()
+            .filter_map(|(_, target)| match *target {
+                HitTarget::EditorPosition {
+                    block_index: 0,
+                    line: 0,
+                    column,
+                } => Some(column),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            hit_columns.len() > 200,
+            "wrapped segments should expose hit regions across wrapped rows"
+        );
+    }
+
+    #[test]
+    fn sidebar_hover_exposes_rename_and_delete_controls_and_confirm_state() {
+        let model = MockModel::mixed();
+        let mut state = ShellState::default();
+        let (_, initial) = offscreen_output(1.0, &model, &state);
+        let note_row = initial
+            .hits
+            .iter()
+            .find_map(|(rect, target)| (*target == HitTarget::SelectDocument(0)).then_some(*rect))
+            .expect("sidebar note row hit");
+
+        state.pointer = Some((note_row.x + 10.0, note_row.y + note_row.h / 2.0));
+        let (_, hovered_output) = offscreen_output(1.0, &model, &state);
+        assert!(hovered_output
+            .hits
+            .iter()
+            .any(|(_, target)| *target == HitTarget::StartRenameDocument(0)));
+        assert!(hovered_output
+            .hits
+            .iter()
+            .any(|(_, target)| *target == HitTarget::RequestDeleteDocument(0)));
+
+        state.request_delete_document(0);
+        let (_, confirm_output) = offscreen_output(1.0, &model, &state);
+        assert!(confirm_output
+            .hits
+            .iter()
+            .any(|(_, target)| *target == HitTarget::ConfirmDeleteDocument(0)));
+        assert!(confirm_output
+            .hits
+            .iter()
+            .any(|(_, target)| *target == HitTarget::CancelDeleteDocument));
+
+        state.start_rename_document(0, "Scratch");
+        let (_, rename_output) = offscreen_output(1.0, &model, &state);
+        assert!(rename_output
+            .hits
+            .iter()
+            .any(|(_, target)| *target == HitTarget::FocusRenameInput));
+        assert!(rename_output.caret_rect.is_some());
     }
 
     #[test]

@@ -63,6 +63,20 @@ pub enum UiAction {
     SelectBlock(usize),
     /// Append a block to the active document.
     NewBlock,
+    /// Delete a block by index within the active document.
+    DeleteBlock(usize),
+    /// Begin inline renaming for a workspace document in the sidebar.
+    StartRenameDocument(usize),
+    /// Keep keyboard/IME focus on the active sidebar inline rename field.
+    FocusRenameInput,
+    /// Commit the active inline rename for a workspace document.
+    CommitRenameDocument(usize),
+    /// Request inline delete confirmation for a workspace document in the sidebar.
+    RequestDeleteDocument(usize),
+    /// Confirm permanent deletion of a workspace document.
+    ConfirmDeleteDocument(usize),
+    /// Cancel pending inline delete confirmation.
+    CancelDeleteDocument,
     /// Switch between light and dark themes locally.
     ToggleTheme,
     /// Select an explicit light or dark theme from settings.
@@ -123,6 +137,8 @@ pub enum UiAction {
     SetUiFontSize(u32),
     /// Show or hide editor line numbers and their gutter.
     SetLineNumbers(bool),
+    /// Enable or disable soft word wrapping in the editor.
+    SetWordWrap(bool),
     /// Place the editor selection in the active document.
     EditorPosition {
         /// Block index within the active document.
@@ -131,6 +147,13 @@ pub enum UiAction {
         line: usize,
         /// Zero-based Unicode-scalar column.
         column: usize,
+    },
+    /// Click or drag on the line-number gutter to select whole logical lines.
+    EditorGutter {
+        /// Block index within the active document.
+        block_index: usize,
+        /// Zero-based logical line.
+        line: usize,
     },
 }
 

@@ -20,7 +20,7 @@ use jotray_format::{
 use jotray_syntax::Language;
 #[cfg(test)]
 use jotray_ui::layout::MIN_SIDEBAR_WIDTH;
-use jotray_ui::{Layout, ShellState, ThemeMode, UiAction, UiRenderer, Window};
+use jotray_ui::{CursorKind, Layout, ShellState, ThemeMode, UiAction, UiRenderer, Window};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -29,9 +29,12 @@ use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey, PhysicalKey};
-use winit::window::WindowId;
+use winit::window::{CursorIcon, WindowId};
 
 const CARET_BLINK: Duration = Duration::from_millis(530);
+const MULTI_CLICK_INTERVAL: Duration = Duration::from_millis(400);
+const MULTI_CLICK_SLOP: f32 = 5.0;
+const DRAG_SCROLL_FRAME: Duration = Duration::from_millis(16);
 const LANGUAGE_DETECT_DELAY: Duration = Duration::from_millis(180);
 const LANGUAGE_DETECT_BATCH: usize = 8;
 const SCROLL_LINES: f32 = 48.0;
@@ -97,6 +100,22 @@ enum AppEvent {
     FontsLoaded,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EditorDrag {
+    Chars {
+        block_index: usize,
+        anchor_offset: usize,
+    },
+    Words {
+        block_index: usize,
+        origin: (usize, usize),
+    },
+    Lines {
+        block_index: usize,
+        anchor_line: usize,
+    },
+}
+
 struct JotrayApp {
     session: PersistentSession,
     worker: SaveWorker,
@@ -113,8 +132,13 @@ struct JotrayApp {
     font_catalog_started: bool,
     modifiers: ModifiersState,
     clipboard: Option<Clipboard>,
+    clipboard_whole_line: Option<String>,
     pointer: Option<(f32, f32)>,
     sidebar_dragging: bool,
+    editor_drag: Option<EditorDrag>,
+    drag_scrolled_at: Option<Instant>,
+    last_click: Option<(Instant, (f32, f32), u8)>,
+    last_cursor_kind: CursorKind,
     window_focused: bool,
     occluded: bool,
     last_save_attempt: Instant,
@@ -151,8 +175,13 @@ impl JotrayApp {
             font_catalog_started: false,
             modifiers: ModifiersState::empty(),
             clipboard: None,
+            clipboard_whole_line: None,
             pointer: None,
             sidebar_dragging: false,
+            editor_drag: None,
+            drag_scrolled_at: None,
+            last_click: None,
+            last_cursor_kind: CursorKind::Default,
             window_focused: true,
             occluded: false,
             last_save_attempt: now,
@@ -491,7 +520,18 @@ impl JotrayApp {
             return Ok(());
         }
         if let Some(action) = self.shell.pointer_down(x, y) {
+            if self.shell.is_renaming_document() && action != UiAction::FocusRenameInput {
+                if let Some(index) = self.shell.renaming_document_index() {
+                    self.apply_ui_action(UiAction::CommitRenameDocument(index))?;
+                }
+            }
             self.apply_ui_action(action)?;
+        } else if self.shell.is_renaming_document() {
+            if let Some(index) = self.shell.renaming_document_index() {
+                self.apply_ui_action(UiAction::CommitRenameDocument(index))?;
+            }
+        } else if self.shell.pending_delete_document().is_some() {
+            self.shell.clear_pending_delete();
         }
         Ok(())
     }
@@ -509,12 +549,14 @@ impl JotrayApp {
                 self.cancel_ime_composition();
                 self.session.model.new_document()?;
                 self.shell.scroll_y = 0.0;
+                self.shell.scroll_x = 0.0;
                 self.shell.editor_focused = true;
             }
             UiAction::SelectDocument(index) => {
                 self.cancel_ime_composition();
                 if self.session.model.select_document(index)? {
                     self.shell.scroll_y = 0.0;
+                    self.shell.scroll_x = 0.0;
                 }
                 self.shell.editor_focused = true;
             }
@@ -527,6 +569,56 @@ impl JotrayApp {
                 self.cancel_ime_composition();
                 self.session.model.new_block()?;
                 self.shell.editor_focused = true;
+            }
+            UiAction::DeleteBlock(index) => {
+                self.cancel_ime_composition();
+                self.session.model.delete_block(index)?;
+                self.shell.editor_focused = self.session.model.has_open_documents();
+            }
+            UiAction::StartRenameDocument(index) => {
+                self.cancel_ime_composition();
+                if let Some(name) = self
+                    .session
+                    .model
+                    .workspace()
+                    .documents
+                    .get(index)
+                    .map(|document| document.name.clone())
+                {
+                    self.shell.start_rename_document(index, &name);
+                }
+                self.reset_caret();
+                return Ok(());
+            }
+            UiAction::FocusRenameInput => {
+                self.reset_caret();
+                return Ok(());
+            }
+            UiAction::CommitRenameDocument(index) => {
+                self.cancel_ime_composition();
+                let new_name = self.shell.rename_text().to_owned();
+                self.shell.cancel_rename_document();
+                self.session.model.rename_document(index, new_name)?;
+                self.shell.editor_focused = self.session.model.has_open_documents();
+            }
+            UiAction::RequestDeleteDocument(index) => {
+                self.cancel_ime_composition();
+                self.shell.request_delete_document(index);
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::ConfirmDeleteDocument(index) => {
+                self.cancel_ime_composition();
+                self.shell.clear_pending_delete();
+                self.session.model.delete_document(index)?;
+                self.shell.scroll_y = 0.0;
+                self.shell.scroll_x = 0.0;
+                self.shell.editor_focused = self.session.model.has_open_documents();
+            }
+            UiAction::CancelDeleteDocument => {
+                self.shell.clear_pending_delete();
+                self.request_redraw();
+                return Ok(());
             }
             UiAction::ToggleTheme => self.toggle_theme(),
             UiAction::SetTheme(theme) => self.set_theme(theme),
@@ -543,6 +635,13 @@ impl JotrayApp {
             }
             UiAction::SetUiFontSize(size) => self.session.set_ui_font_size(size),
             UiAction::SetLineNumbers(visible) => self.session.set_line_numbers(visible),
+            UiAction::SetWordWrap(enabled) => {
+                self.session.set_word_wrap(enabled);
+                if enabled {
+                    self.shell.scroll_x = 0.0;
+                }
+                self.shell.request_reveal_caret();
+            }
             UiAction::CloseDocument(index) => {
                 self.cancel_ime_composition();
                 self.session.model.close_document(index)?;
@@ -586,8 +685,72 @@ impl JotrayApp {
                 column,
             } => {
                 self.cancel_ime_composition();
+                let previous_block = self
+                    .session
+                    .model
+                    .workspace()
+                    .current_document()
+                    .map(|doc| doc.current_block_index);
+                let same_block = previous_block == Some(block_index);
                 self.session.model.select_block(block_index)?;
-                self.session.model.move_cursor_to(line, column)?;
+                let clicks = self
+                    .pointer
+                    .map(|(x, y)| self.next_click_count(x, y))
+                    .unwrap_or(1);
+                match clicks {
+                    2 => {
+                        let origin = self.session.model.select_word_at(line, column)?;
+                        self.editor_drag = Some(EditorDrag::Words {
+                            block_index,
+                            origin,
+                        });
+                    }
+                    3 => {
+                        self.session.model.select_line_at(line)?;
+                        self.editor_drag = Some(EditorDrag::Lines {
+                            block_index,
+                            anchor_line: line,
+                        });
+                    }
+                    _ => {
+                        if self.modifiers.shift_key() && same_block {
+                            self.session.model.extend_selection_to(line, column)?;
+                        } else {
+                            self.session.model.move_cursor_to(line, column)?;
+                        }
+                        let anchor_offset = self.session.model.editor()?.selection_offsets().anchor;
+                        self.editor_drag = Some(EditorDrag::Chars {
+                            block_index,
+                            anchor_offset,
+                        });
+                    }
+                }
+                self.drag_scrolled_at = None;
+                self.shell.editor_focused = true;
+            }
+            UiAction::EditorGutter { block_index, line } => {
+                self.cancel_ime_composition();
+                let previous_block = self
+                    .session
+                    .model
+                    .workspace()
+                    .current_document()
+                    .map(|doc| doc.current_block_index);
+                let same_block = previous_block == Some(block_index);
+                self.session.model.select_block(block_index)?;
+                let anchor_line = if self.modifiers.shift_key() && same_block {
+                    let existing = self.session.model.editor()?.selection.start.0;
+                    self.session.model.drag_select_lines(existing, line)?;
+                    existing
+                } else {
+                    self.session.model.select_line_at(line)?;
+                    line
+                };
+                self.editor_drag = Some(EditorDrag::Lines {
+                    block_index,
+                    anchor_line,
+                });
+                self.drag_scrolled_at = None;
                 self.shell.editor_focused = true;
             }
             UiAction::ShowNotes
@@ -718,12 +881,23 @@ impl JotrayApp {
         if self.shell.language_menu_is_open() {
             return self.handle_language_menu_key(logical_key, command, text);
         }
+        if self.shell.is_renaming_document() {
+            return self.handle_rename_key(logical_key, command, text);
+        }
         if matches!(logical_key, Key::Named(NamedKey::Escape)) {
             self.cancel_ime_composition();
             let was_searching = self.shell.search_focused;
             self.shell.dismiss_overlays();
             if was_searching && !self.shell.search_focused {
                 self.shell.editor_focused = self.session.model.has_open_documents();
+            }
+            return Ok(());
+        }
+        if self.shell.pending_delete_document().is_some()
+            && matches!(logical_key, Key::Named(NamedKey::Enter))
+        {
+            if let Some(index) = self.shell.pending_delete_document() {
+                self.apply_ui_action(UiAction::ConfirmDeleteDocument(index))?;
             }
             return Ok(());
         }
@@ -767,30 +941,125 @@ impl JotrayApp {
         if !self.shell.editor_focused || !self.session.model.has_open_documents() {
             return Ok(());
         }
+        let primary = shortcuts::primary_pressed(self.modifiers);
+        let shift = self.modifiers.shift_key();
+        let alt = self.modifiers.alt_key();
+        let ctrl = self.modifiers.control_key();
+        let word_mod = if cfg!(target_os = "macos") {
+            alt && !primary && !ctrl
+        } else {
+            ctrl && !alt
+        };
+        let indent_spaces = self.session.config.indent_spaces;
+        let tab_width = if indent_spaces == 0 {
+            4
+        } else {
+            usize::from(indent_spaces)
+        };
         match logical_key {
             Key::Named(NamedKey::Backspace) => {
-                self.session.model.backspace()?;
+                if cfg!(target_os = "macos") && primary && !alt && !ctrl {
+                    self.session.model.delete_to_line_start()?;
+                } else if word_mod {
+                    self.session.model.backspace_word(indent_spaces)?;
+                } else {
+                    self.session.model.backspace()?;
+                }
             }
             Key::Named(NamedKey::Delete) => {
-                self.session.model.delete()?;
+                if word_mod {
+                    self.session.model.delete_word()?;
+                } else {
+                    self.session.model.delete()?;
+                }
             }
             Key::Named(NamedKey::Enter) => {
-                self.session.model.insert_newline()?;
+                self.session.model.insert_smart_newline(indent_spaces)?;
             }
             Key::Named(NamedKey::Tab) => {
-                let indent = match self.session.config.indent_spaces {
-                    0 => "\t".to_owned(),
-                    width => " ".repeat(usize::from(width)),
-                };
-                self.session.model.insert(indent)?;
+                if shift {
+                    self.session.model.outdent_selection(indent_spaces)?;
+                } else {
+                    self.session.model.indent_selection(indent_spaces)?;
+                }
             }
-            Key::Named(NamedKey::ArrowLeft) => self.session.model.editor_mut()?.move_left(),
-            Key::Named(NamedKey::ArrowRight) => self.session.model.editor_mut()?.move_right(),
-            Key::Named(NamedKey::ArrowUp) => self.session.model.editor_mut()?.move_up(),
-            Key::Named(NamedKey::ArrowDown) => self.session.model.editor_mut()?.move_down(),
-            Key::Named(NamedKey::Home) => self.session.model.editor_mut()?.move_home(),
-            Key::Named(NamedKey::End) => self.session.model.editor_mut()?.move_end(),
-            _ if !self.modifiers.alt_key() => {
+            Key::Named(NamedKey::ArrowLeft) => {
+                if cfg!(target_os = "macos") && primary && !alt && !ctrl {
+                    self.session.model.move_smart_home(shift)?;
+                } else {
+                    self.session.model.move_left_ext(word_mod, shift)?;
+                }
+            }
+            Key::Named(NamedKey::ArrowRight) => {
+                if cfg!(target_os = "macos") && primary && !alt && !ctrl {
+                    self.session.model.move_line_end(shift)?;
+                } else {
+                    self.session.model.move_right_ext(word_mod, shift)?;
+                }
+            }
+            Key::Named(NamedKey::ArrowUp) => {
+                if alt && !primary && !ctrl {
+                    if shift {
+                        self.session.model.copy_lines(false, indent_spaces)?;
+                    } else {
+                        self.session.model.move_lines(false)?;
+                    }
+                } else if cfg!(target_os = "macos") && primary && !alt && !ctrl {
+                    self.session.model.move_doc_start(shift)?;
+                } else {
+                    self.session.model.move_vertical_ext(-1, shift, tab_width)?;
+                }
+            }
+            Key::Named(NamedKey::ArrowDown) => {
+                if alt && !primary && !ctrl {
+                    if shift {
+                        self.session.model.copy_lines(true, indent_spaces)?;
+                    } else {
+                        self.session.model.move_lines(true)?;
+                    }
+                } else if cfg!(target_os = "macos") && primary && !alt && !ctrl {
+                    self.session.model.move_doc_end(shift)?;
+                } else {
+                    self.session.model.move_vertical_ext(1, shift, tab_width)?;
+                }
+            }
+            Key::Named(NamedKey::Home) => {
+                if primary {
+                    self.session.model.move_doc_start(shift)?;
+                } else {
+                    self.session.model.move_smart_home(shift)?;
+                }
+            }
+            Key::Named(NamedKey::End) => {
+                if primary {
+                    self.session.model.move_doc_end(shift)?;
+                } else {
+                    self.session.model.move_line_end(shift)?;
+                }
+            }
+            Key::Named(NamedKey::PageUp) => {
+                let lines = self.shell.editor_page_lines() as isize;
+                self.session
+                    .model
+                    .move_vertical_ext(-lines, shift, tab_width)?;
+            }
+            Key::Named(NamedKey::PageDown) => {
+                let lines = self.shell.editor_page_lines() as isize;
+                self.session
+                    .model
+                    .move_vertical_ext(lines, shift, tab_width)?;
+            }
+            Key::Character(ch)
+                if cfg!(target_os = "macos")
+                    && ctrl
+                    && !primary
+                    && !alt
+                    && !shift
+                    && ch.eq_ignore_ascii_case("k") =>
+            {
+                self.session.model.delete_to_line_end()?;
+            }
+            _ if !alt && !primary && !ctrl => {
                 if let Some(text) = text.filter(|text| !text.is_empty()) {
                     self.session.model.insert(text.to_owned())?;
                 }
@@ -801,14 +1070,95 @@ impl JotrayApp {
         Ok(())
     }
 
+    fn handle_rename_key(
+        &mut self,
+        logical_key: &Key,
+        command: Option<Command>,
+        text: Option<&str>,
+    ) -> Result<()> {
+        if matches!(logical_key, Key::Named(NamedKey::Escape)) {
+            self.cancel_ime_composition();
+            self.shell.cancel_rename_document();
+            self.shell.editor_focused = self.session.model.has_open_documents();
+            self.reset_caret();
+            return Ok(());
+        }
+        if self.shell.preedit.is_some() {
+            return Ok(());
+        }
+        if let Some(command) = command {
+            match command {
+                Command::SelectAll => {
+                    self.shell.rename_select_all();
+                    self.reset_caret();
+                    return Ok(());
+                }
+                Command::Paste => {
+                    if let Ok(pasted) = self
+                        .clipboard_mut()
+                        .and_then(|cb| cb.get_text().context("clipboard unavailable"))
+                    {
+                        self.shell.rename_insert(&pasted);
+                    }
+                    self.reset_caret();
+                    return Ok(());
+                }
+                _ => return Ok(()),
+            }
+        }
+        if shortcuts::primary_pressed(self.modifiers) {
+            return Ok(());
+        }
+        match logical_key {
+            Key::Named(NamedKey::Enter) => {
+                if let Some(index) = self.shell.renaming_document_index() {
+                    self.apply_ui_action(UiAction::CommitRenameDocument(index))?;
+                }
+            }
+            Key::Named(NamedKey::Backspace | NamedKey::Delete) => {
+                self.shell.rename_backspace();
+                self.reset_caret();
+            }
+            _ if !self.modifiers.alt_key() => {
+                if let Some(text) =
+                    text.filter(|text| !text.is_empty() && !text.chars().any(char::is_control))
+                {
+                    self.shell.rename_insert(text);
+                    self.reset_caret();
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     fn run_command(&mut self, command: Command) -> Result<()> {
         match command {
             Command::Settings => self.apply_ui_action(UiAction::ToggleSettingsMenu)?,
             Command::Sidebar => self.toggle_sidebar(),
             Command::Search => self.apply_ui_action(UiAction::FocusSearch)?,
             Command::NewNote => self.apply_ui_action(UiAction::NewDocument)?,
+            Command::RenameNote if !self.session.model.workspace().documents.is_empty() => {
+                let index = self.session.model.workspace().current_document_index;
+                self.apply_ui_action(UiAction::StartRenameDocument(index))?;
+            }
             Command::NewBlock if self.session.model.has_open_documents() => {
                 self.apply_ui_action(UiAction::NewBlock)?;
+            }
+            Command::DeleteBlock if self.session.model.has_open_documents() => {
+                if let Some(index) = self
+                    .session
+                    .model
+                    .workspace()
+                    .current_document()
+                    .map(|document| document.current_block_index)
+                {
+                    self.apply_ui_action(UiAction::DeleteBlock(index))?;
+                }
+            }
+            Command::ToggleWordWrap => {
+                let next = !self.session.config.word_wrap;
+                self.apply_ui_action(UiAction::SetWordWrap(next))?;
             }
             Command::CloseTab if self.session.model.has_open_documents() => {
                 self.apply_ui_action(UiAction::CloseDocument(
@@ -830,6 +1180,9 @@ impl JotrayApp {
                     Command::Copy => self.copy_selection()?,
                     Command::Cut => self.cut_selection()?,
                     Command::Paste => self.paste()?,
+                    Command::DeleteLine => {
+                        self.session.model.delete_lines()?;
+                    }
                     Command::Format => self.start_format()?,
                     _ => {}
                 }
@@ -1039,6 +1392,8 @@ impl JotrayApp {
             }
         } else if self.shell.language_menu_is_open() {
             self.shell.language_menu_insert(&text);
+        } else if self.shell.is_renaming_document() {
+            self.shell.rename_insert(&text);
         } else if self.shell.search_focused {
             self.shell.search_insert(&text);
         } else if self.shell.editor_focused && self.session.model.has_open_documents() {
@@ -1049,23 +1404,30 @@ impl JotrayApp {
     }
 
     fn copy_selection(&mut self) -> Result<()> {
-        let Some(text) = self.session.model.selected_text()? else {
+        let Some((text, whole_line)) = self.session.model.copy_selection_or_line()? else {
             return Ok(());
         };
         self.clipboard_mut()?
-            .set_text(text)
-            .context("clipboard rejected copied text")
+            .set_text(text.clone())
+            .context("clipboard rejected copied text")?;
+        self.clipboard_whole_line = whole_line.then_some(text);
+        Ok(())
     }
 
     fn cut_selection(&mut self) -> Result<()> {
-        let Some(text) = self.session.model.selected_text()? else {
+        let Some((text, whole_line)) = self.session.model.copy_selection_or_line()? else {
             return Ok(());
         };
         // Clipboard success comes first: a clipboard failure must never delete user text.
         self.clipboard_mut()?
-            .set_text(text)
+            .set_text(text.clone())
             .context("clipboard rejected cut text")?;
-        self.session.model.cut_selection()?;
+        self.clipboard_whole_line = whole_line.then_some(text);
+        if whole_line {
+            self.session.model.delete_lines()?;
+        } else {
+            self.session.model.cut_selection()?;
+        }
         Ok(())
     }
 
@@ -1074,8 +1436,141 @@ impl JotrayApp {
             .clipboard_mut()?
             .get_text()
             .context("clipboard does not contain readable text")?;
-        self.session.model.insert(text)?;
+        let is_cursor = self
+            .session
+            .model
+            .editor()
+            .is_ok_and(|editor| editor.selection.is_cursor());
+        if is_cursor && self.clipboard_whole_line.as_deref() == Some(text.as_str()) {
+            self.session.model.insert_lines_above(&text)?;
+        } else {
+            self.session.model.insert(text)?;
+        }
         Ok(())
+    }
+
+    fn next_click_count(&mut self, x: f32, y: f32) -> u8 {
+        let now = Instant::now();
+        let count = match self.last_click {
+            Some((prev_time, (px, py), prev_count))
+                if now.saturating_duration_since(prev_time) <= MULTI_CLICK_INTERVAL
+                    && (x - px).abs() <= MULTI_CLICK_SLOP
+                    && (y - py).abs() <= MULTI_CLICK_SLOP =>
+            {
+                if prev_count >= 3 {
+                    1
+                } else {
+                    prev_count + 1
+                }
+            }
+            _ => 1,
+        };
+        self.last_click = Some((now, (x, y), count));
+        count
+    }
+
+    fn sync_cursor_icon(&mut self, x: f32, y: f32) {
+        let kind = if self.sidebar_dragging {
+            CursorKind::ColResize
+        } else if self.editor_drag.is_some() {
+            CursorKind::Text
+        } else {
+            self.shell.cursor_kind_at(x, y)
+        };
+        if kind == self.last_cursor_kind {
+            return;
+        }
+        self.last_cursor_kind = kind;
+        if let Some(window) = self.window.as_ref() {
+            let icon = match kind {
+                CursorKind::Default => CursorIcon::Default,
+                CursorKind::Text => CursorIcon::Text,
+                CursorKind::Pointer => CursorIcon::Pointer,
+                CursorKind::ColResize => CursorIcon::ColResize,
+            };
+            window.inner().set_cursor(icon);
+        }
+    }
+
+    fn drag_autoscroll(&mut self, x: f32, y: f32, allow_horizontal: bool) -> bool {
+        let vp = self.shell.editor_viewport_rect();
+        if vp.w <= 0.0 || vp.h <= 0.0 {
+            return false;
+        }
+        let outside_y = if y < vp.y {
+            y - vp.y
+        } else if y > vp.bottom() {
+            y - vp.bottom()
+        } else {
+            0.0
+        };
+        let clip = self.shell.editor_text_clip();
+        let outside_x = if allow_horizontal && !self.session.config.word_wrap && clip.w > 0.0 {
+            if x < clip.x {
+                x - clip.x
+            } else if x > clip.right() {
+                x - clip.right()
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
+        if outside_y == 0.0 && outside_x == 0.0 {
+            self.drag_scrolled_at = None;
+            return false;
+        }
+        let now = Instant::now();
+        let elapsed = self
+            .drag_scrolled_at
+            .map_or(DRAG_SCROLL_FRAME, |at| now.saturating_duration_since(at))
+            .min(Duration::from_millis(100));
+        self.drag_scrolled_at = Some(now);
+        let seconds = elapsed.as_secs_f32();
+        let speed = |px: f32| (120.0 + px * 6.0).min(1400.0);
+        let dy = if outside_y != 0.0 {
+            speed(outside_y.abs()) * seconds * outside_y.signum()
+        } else {
+            0.0
+        };
+        let dx = if outside_x != 0.0 {
+            speed(outside_x.abs()) * seconds * outside_x.signum()
+        } else {
+            0.0
+        };
+        self.shell.scroll_editor_by(dx, dy)
+    }
+
+    fn update_editor_drag(&mut self, x: f32, y: f32) -> Result<bool> {
+        let Some(drag) = self.editor_drag else {
+            return Ok(false);
+        };
+        let allow_x = !matches!(drag, EditorDrag::Lines { .. });
+        let scrolled = self.drag_autoscroll(x, y, allow_x);
+        let block_index = match drag {
+            EditorDrag::Chars { block_index, .. }
+            | EditorDrag::Words { block_index, .. }
+            | EditorDrag::Lines { block_index, .. } => block_index,
+        };
+        let Some((_, line, column)) = self.shell.editor_position_at(x, y, Some(block_index)) else {
+            return Ok(scrolled);
+        };
+        let before = self.session.model.editor()?.selection;
+        match drag {
+            EditorDrag::Chars { anchor_offset, .. } => {
+                self.session
+                    .model
+                    .drag_select_chars(anchor_offset, line, column)?;
+            }
+            EditorDrag::Words { origin, .. } => {
+                self.session.model.drag_select_words(origin, line, column)?;
+            }
+            EditorDrag::Lines { anchor_line, .. } => {
+                self.session.model.drag_select_lines(anchor_line, line)?;
+            }
+        }
+        let after = self.session.model.editor()?.selection;
+        Ok(scrolled || after != before)
     }
 
     fn clipboard_mut(&mut self) -> Result<&mut Clipboard> {
@@ -1270,11 +1765,20 @@ impl ApplicationHandler<AppEvent> for JotrayApp {
                     self.pointer = Some((x, y));
                     let hover_changed = self.shell.pointer_moved(x, y);
                     self.update_sidebar_drag(x);
-                    if hover_changed || self.sidebar_dragging {
-                        self.request_redraw();
+                    let drag_result = self.update_editor_drag(x, y);
+                    self.sync_cursor_icon(x, y);
+                    match drag_result {
+                        Ok(drag_changed) => {
+                            if hover_changed || self.sidebar_dragging || drag_changed {
+                                self.request_redraw();
+                            }
+                            Ok(())
+                        }
+                        Err(err) => Err(err),
                     }
+                } else {
+                    Ok(())
                 }
-                Ok(())
             }
             WindowEvent::CursorLeft { .. } => {
                 self.pointer = None;
@@ -1292,7 +1796,10 @@ impl ApplicationHandler<AppEvent> for JotrayApp {
                     ElementState::Pressed => self.handle_pointer_down(),
                     ElementState::Released => {
                         self.sidebar_dragging = false;
+                        self.editor_drag = None;
+                        self.drag_scrolled_at = None;
                         if let Some((x, y)) = self.pointer {
+                            self.sync_cursor_icon(x, y);
                             match self.shell.pointer_up(x, y) {
                                 Some(action) => self.apply_ui_action(action),
                                 None => Ok(()),
@@ -1311,21 +1818,40 @@ impl ApplicationHandler<AppEvent> for JotrayApp {
                     .as_ref()
                     .map(|window| window.inner().scale_factor() as f32)
                     .unwrap_or(1.0);
-                let logical_y = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => y * SCROLL_LINES,
-                    MouseScrollDelta::PixelDelta(position) => position.y as f32 / scale,
+                let (logical_x, logical_y) = match delta {
+                    MouseScrollDelta::LineDelta(x, y) => (x * SCROLL_LINES, y * SCROLL_LINES),
+                    MouseScrollDelta::PixelDelta(position) => {
+                        (position.x as f32 / scale, position.y as f32 / scale)
+                    }
                 };
-                if self.shell.wheel(logical_y) {
+                let mut changed = false;
+                if self.modifiers.shift_key() && logical_x.abs() <= f32::EPSILON {
+                    changed |= self.shell.scroll_horizontal(logical_y);
+                } else {
+                    if logical_y.abs() > f32::EPSILON {
+                        changed |= self.shell.wheel(logical_y);
+                    }
+                    if logical_x.abs() > f32::EPSILON {
+                        changed |= self.shell.scroll_horizontal(logical_x);
+                    }
+                }
+                if changed {
                     self.request_redraw();
                 }
                 Ok(())
             }
             WindowEvent::Focused(focused) => {
                 self.window_focused = focused;
+                if !focused {
+                    self.editor_drag = None;
+                    self.drag_scrolled_at = None;
+                    self.sidebar_dragging = false;
+                }
                 self.shell.editor_focused = focused
                     && !self.shell.settings_is_open()
                     && !self.shell.language_menu_is_open()
                     && !self.shell.search_focused
+                    && !self.shell.is_renaming_document()
                     && self.session.model.has_open_documents();
                 if let Some(renderer) = self.renderer.as_mut() {
                     renderer.set_foreground(focused && !self.occluded);
@@ -1410,9 +1936,26 @@ impl ApplicationHandler<AppEvent> for JotrayApp {
             }
         }
 
+        if self.editor_drag.is_some() {
+            if let Some((x, y)) = self.pointer {
+                if self.drag_scrolled_at.is_some() {
+                    if let Ok(true) = self.update_editor_drag(x, y) {
+                        self.request_redraw();
+                    }
+                }
+            }
+        }
+
         let mut wake_at = None;
+        if self.editor_drag.is_some() && self.drag_scrolled_at.is_some() {
+            wake_at = Some(now + DRAG_SCROLL_FRAME);
+        }
         if self.session.needs_save() && !self.worker.is_busy() {
-            wake_at = Some(self.last_save_attempt + save_interval);
+            let deadline = self.last_save_attempt + save_interval;
+            wake_at = Some(match wake_at {
+                Some(current) => current.min(deadline),
+                None => deadline,
+            });
         }
         if self.window_focused && !self.occluded && caret_active {
             wake_at = Some(match wake_at {
@@ -2328,6 +2871,107 @@ mod tests {
         app.apply_ui_action(UiAction::ShowNotes)?;
         assert!(app.shell.editor_focused);
         assert!(!app.shell.search_focused);
+        Ok(())
+    }
+
+    #[test]
+    fn mouse_drag_multi_click_gutter_and_shift_keys_select_text() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut app = offscreen_app(directory.path())?;
+        app.session
+            .model
+            .insert("alpha beta gamma\nsecond line\nthird line")?;
+        app.redraw()?;
+
+        let pos_rect = |app: &JotrayApp, line: usize, column: usize| -> (f32, f32) {
+            app.shell
+                .hit_regions()
+                .iter()
+                .find_map(|(rect, target)| match *target {
+                    UiAction::EditorPosition {
+                        block_index: 0,
+                        line: l,
+                        column: c,
+                    } if l == line && c == column => {
+                        Some((rect.x + rect.w * 0.5, rect.y + rect.h * 0.5))
+                    }
+                    _ => None,
+                })
+                .expect("expected painted EditorPosition hit")
+        };
+
+        // 1. Character drag selection from (0, 6) to (0, 10) selects "beta".
+        let p_start = pos_rect(&app, 0, 6);
+        let p_end = pos_rect(&app, 0, 10);
+        app.pointer = Some(p_start);
+        app.handle_pointer_down()?;
+        assert_eq!(app.session.model.selected_text()?, None);
+        app.pointer = Some(p_end);
+        assert!(app.update_editor_drag(p_end.0, p_end.1)?);
+        assert_eq!(app.session.model.selected_text()?.as_deref(), Some("beta"));
+        app.editor_drag = None;
+
+        // 2. Shift+click extends selection to (0, 16) -> "beta gamma".
+        let p_gamma_end = pos_rect(&app, 0, 16);
+        app.modifiers = ModifiersState::SHIFT;
+        app.pointer = Some(p_gamma_end);
+        app.last_click = None;
+        app.handle_pointer_down()?;
+        assert_eq!(
+            app.session.model.selected_text()?.as_deref(),
+            Some("beta gamma")
+        );
+        app.modifiers = ModifiersState::empty();
+        app.editor_drag = None;
+
+        // 3. Double-click selects word; triple-click selects entire line.
+        let p_beta = pos_rect(&app, 0, 7);
+        app.last_click = None;
+        app.pointer = Some(p_beta);
+        app.handle_pointer_down()?;
+        app.editor_drag = None;
+        app.handle_pointer_down()?;
+        assert_eq!(app.session.model.selected_text()?.as_deref(), Some("beta"));
+        app.editor_drag = None;
+        app.handle_pointer_down()?;
+        assert_eq!(
+            app.session.model.selected_text()?.as_deref(),
+            Some("alpha beta gamma\n")
+        );
+        app.editor_drag = None;
+
+        // 4. Clicking gutter selects line 1, and dragging down to line 2 extends to both lines.
+        let gutter1 = app
+            .shell
+            .hit_regions()
+            .iter()
+            .find_map(|(rect, target)| match *target {
+                UiAction::EditorGutter {
+                    block_index: 0,
+                    line: 1,
+                } => Some((rect.x + rect.w * 0.5, rect.y + rect.h * 0.5)),
+                _ => None,
+            })
+            .expect("expected painted gutter hit for line 1");
+        app.pointer = Some(gutter1);
+        app.handle_pointer_down()?;
+        assert_eq!(
+            app.session.model.selected_text()?.as_deref(),
+            Some("second line\n")
+        );
+        let p_line2 = pos_rect(&app, 2, 2);
+        app.update_editor_drag(p_line2.0, p_line2.1)?;
+        assert_eq!(
+            app.session.model.selected_text()?.as_deref(),
+            Some("second line\nthird line")
+        );
+        app.editor_drag = None;
+
+        // 5. Cursor icon reports Text over editor text.
+        assert_eq!(
+            app.shell.cursor_kind_at(p_beta.0, p_beta.1),
+            CursorKind::Text
+        );
         Ok(())
     }
 }

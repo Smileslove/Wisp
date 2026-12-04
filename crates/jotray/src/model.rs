@@ -63,6 +63,7 @@ pub struct AppModel {
     dirty_blocks: HashMap<String, u64>,
     dirty_documents: HashMap<String, u64>,
     dirty_document_ids: HashSet<String>,
+    removed_block_ids: HashSet<String>,
     active_unsynced: bool,
     open_document_ids: Vec<String>,
     document_indices: HashMap<String, usize>,
@@ -143,6 +144,7 @@ impl AppModel {
             dirty_blocks: HashMap::new(),
             dirty_documents: HashMap::new(),
             dirty_document_ids: HashSet::new(),
+            removed_block_ids: HashSet::new(),
             active_unsynced: false,
             open_document_ids,
             document_indices,
@@ -331,6 +333,242 @@ impl AppModel {
         Ok(index)
     }
 
+    /// Delete a block in the active note. When only one block remains, clear
+    /// its text (preserving undo) so the note always stays editable.
+    pub fn delete_block(&mut self, index: usize) -> Result<bool> {
+        let Some(document) = self.workspace.current_document() else {
+            return Ok(false);
+        };
+        if index >= document.blocks.len() {
+            return Ok(false);
+        }
+        if document.blocks.len() <= 1 {
+            self.select_block(0)?;
+            let is_empty = self.editor()?.get_content().is_empty();
+            if is_empty {
+                return Ok(false);
+            }
+            self.select_all()?;
+            return self.backspace();
+        }
+        self.sync_active_block()?;
+        let removed = self
+            .workspace
+            .current_document_mut()
+            .context("workspace has no active note")?
+            .remove_block(index)
+            .with_context(|| format!("failed to remove block {index}"))?;
+        self.purge_block_state(&removed.id);
+        self.removed_block_ids.insert(removed.id);
+        self.rebuild_indices();
+        self.active_unsynced = false;
+        self.ensure_current_editor()?;
+        self.queue_active_language_detection();
+        self.content_revision += 1;
+        self.mark_metadata_changed();
+        Ok(true)
+    }
+
+    /// Delete the currently selected block in the active note.
+    pub fn delete_current_block(&mut self) -> Result<bool> {
+        let Some(index) = self
+            .workspace
+            .current_document()
+            .map(|document| document.current_block_index)
+        else {
+            return Ok(false);
+        };
+        self.delete_block(index)
+    }
+
+    /// Rename a note in the workspace.
+    pub fn rename_document(&mut self, index: usize, name: impl Into<String>) -> Result<bool> {
+        let trimmed = name.into().trim().to_owned();
+        if trimmed.is_empty() {
+            return Ok(false);
+        }
+        let Some(document) = self.workspace.documents.get_mut(index) else {
+            return Ok(false);
+        };
+        if document.name == trimmed {
+            return Ok(false);
+        }
+        let document_id = document.id.clone();
+        document.set_name(trimmed);
+        self.revision += 1;
+        self.content_revision += 1;
+        self.dirty_documents
+            .insert(document_id.clone(), self.revision);
+        self.dirty_document_ids.insert(document_id);
+        Ok(true)
+    }
+
+    /// Permanently delete a note and schedule removal of its block files.
+    pub fn delete_document(&mut self, index: usize) -> Result<bool> {
+        if index >= self.workspace.documents.len() {
+            return Ok(false);
+        }
+        self.sync_active_block()?;
+        let removed_id = self.workspace.documents[index].id.clone();
+        let tab_pos = self
+            .open_document_ids
+            .iter()
+            .position(|open| open == &removed_id);
+        let removed = self
+            .workspace
+            .remove_document(index)
+            .with_context(|| format!("failed to delete note {index}"))?;
+        self.open_document_ids.retain(|id| id != &removed.id);
+        self.closed_document_ids.retain(|id| id != &removed.id);
+        self.dirty_documents.remove(&removed.id);
+        self.dirty_document_ids.remove(&removed.id);
+        for block in &removed.blocks {
+            self.purge_block_state(&block.id);
+            self.removed_block_ids.insert(block.id.clone());
+        }
+        self.rebuild_indices();
+        self.active_unsynced = false;
+        if !self.workspace.documents.is_empty() {
+            if let Some(pos) = tab_pos {
+                if let Some(next_id) = self
+                    .open_document_ids
+                    .get(pos.min(self.open_document_ids.len().saturating_sub(1)))
+                    .cloned()
+                {
+                    if let Some(&next_index) = self.document_indices.get(&next_id) {
+                        self.workspace.current_document_index = next_index;
+                    }
+                }
+            }
+            if self.workspace.current_document_index >= self.workspace.documents.len() {
+                self.workspace.current_document_index =
+                    self.workspace.documents.len().saturating_sub(1);
+            }
+            if let Some(document) = self.workspace.current_document_mut() {
+                if document.blocks.is_empty() {
+                    document.add_block(Block::new_auto());
+                    self.rebuild_indices();
+                } else if document.current_block_index >= document.blocks.len() {
+                    document.current_block_index = document.blocks.len().saturating_sub(1);
+                }
+            }
+            self.ensure_current_editor()?;
+            self.queue_current_document_auto_blocks();
+        }
+        self.revision += 1;
+        self.content_revision += 1;
+        Ok(true)
+    }
+
+    /// Move cursor up, crossing to the previous block's last line when at line 0.
+    /// Returns `true` when the active block changed.
+    pub fn move_up_across_blocks(&mut self) -> Result<bool> {
+        let (is_cursor, line, column) = {
+            let editor = self.editor()?;
+            let (start, _) = editor.selection.range();
+            (editor.selection.is_cursor(), start.0, start.1)
+        };
+        if !is_cursor || line > 0 {
+            self.editor_mut()?.move_up();
+            return Ok(false);
+        }
+        let current_block = self
+            .workspace
+            .current_document()
+            .context("workspace has no active note")?
+            .current_block_index;
+        if current_block == 0 {
+            return Ok(false);
+        }
+        self.select_block(current_block - 1)?;
+        let last_line = self.editor()?.line_count().saturating_sub(1);
+        self.editor_mut()?.move_cursor_to((last_line, column));
+        Ok(true)
+    }
+
+    /// Move cursor down, crossing to the next block's first line when on the last line.
+    /// Returns `true` when the active block changed.
+    pub fn move_down_across_blocks(&mut self) -> Result<bool> {
+        let (is_cursor, line, column, last_line) = {
+            let editor = self.editor()?;
+            let (_, end) = editor.selection.range();
+            (
+                editor.selection.is_cursor(),
+                end.0,
+                end.1,
+                editor.line_count().saturating_sub(1),
+            )
+        };
+        if !is_cursor || line < last_line {
+            self.editor_mut()?.move_down();
+            return Ok(false);
+        }
+        let (current_block, block_count) = {
+            let document = self
+                .workspace
+                .current_document()
+                .context("workspace has no active note")?;
+            (document.current_block_index, document.blocks.len())
+        };
+        if current_block + 1 >= block_count {
+            return Ok(false);
+        }
+        self.select_block(current_block + 1)?;
+        self.editor_mut()?.move_cursor_to((0, column));
+        Ok(true)
+    }
+
+    /// Move cursor left, crossing to the previous block's end when at `(0, 0)`.
+    /// Returns `true` when the active block changed.
+    pub fn move_left_across_blocks(&mut self) -> Result<bool> {
+        let at_start = {
+            let editor = self.editor()?;
+            editor.selection.is_cursor() && editor.selection.end == (0, 0)
+        };
+        if !at_start {
+            self.editor_mut()?.move_left();
+            return Ok(false);
+        }
+        let current_block = self
+            .workspace
+            .current_document()
+            .context("workspace has no active note")?
+            .current_block_index;
+        if current_block == 0 {
+            return Ok(false);
+        }
+        self.select_block(current_block - 1)?;
+        self.editor_mut()?.move_to_end();
+        Ok(true)
+    }
+
+    /// Move cursor right, crossing to the next block's start when at the end of the block.
+    /// Returns `true` when the active block changed.
+    pub fn move_right_across_blocks(&mut self) -> Result<bool> {
+        let before = {
+            let editor = self.editor()?;
+            (editor.selection.is_cursor(), editor.selection.end)
+        };
+        self.editor_mut()?.move_right();
+        let after = self.editor()?.selection.end;
+        if !before.0 || after != before.1 {
+            return Ok(false);
+        }
+        let (current_block, block_count) = {
+            let document = self
+                .workspace
+                .current_document()
+                .context("workspace has no active note")?;
+            (document.current_block_index, document.blocks.len())
+        };
+        if current_block + 1 >= block_count {
+            return Ok(false);
+        }
+        self.select_block(current_block + 1)?;
+        self.editor_mut()?.move_to_start();
+        Ok(true)
+    }
+
     /// Select a note and restore its active block's editor state.
     pub fn select_document(&mut self, index: usize) -> Result<bool> {
         if index == self.workspace.current_document_index {
@@ -469,6 +707,286 @@ impl AppModel {
     pub fn move_cursor_to(&mut self, line: usize, column: usize) -> Result<()> {
         self.editor_mut()?.move_cursor_to((line, column));
         Ok(())
+    }
+
+    /// Extend the active editor selection's head to a line and character column.
+    pub fn extend_selection_to(&mut self, line: usize, column: usize) -> Result<()> {
+        self.editor_mut()?.extend_selection_to((line, column));
+        Ok(())
+    }
+
+    /// Select the word at `(line, column)` and return its `(start, end)` character offsets.
+    pub fn select_word_at(&mut self, line: usize, column: usize) -> Result<(usize, usize)> {
+        Ok(self.editor_mut()?.select_word_at((line, column)))
+    }
+
+    /// Select the entire logical line and return its `(start, end)` character offsets.
+    pub fn select_line_at(&mut self, line: usize) -> Result<(usize, usize)> {
+        Ok(self.editor_mut()?.select_line_at(line))
+    }
+
+    /// Update a character-level drag selection from `anchor_offset` to `(line, column)`.
+    pub fn drag_select_chars(
+        &mut self,
+        anchor_offset: usize,
+        line: usize,
+        column: usize,
+    ) -> Result<()> {
+        let editor = self.editor_mut()?;
+        let head = editor.position_to_offset((line, column));
+        let len = editor.content.len_chars();
+        let _ = editor.set_selection_offsets(jotray_editor::CharSelection::new(
+            anchor_offset.min(len),
+            head.min(len),
+        ));
+        Ok(())
+    }
+
+    /// Update a word-level drag selection anchored on `origin` `(start, end)` offsets.
+    pub fn drag_select_words(
+        &mut self,
+        origin: (usize, usize),
+        line: usize,
+        column: usize,
+    ) -> Result<()> {
+        let editor = self.editor_mut()?;
+        let pos = editor.position_to_offset((line, column));
+        let (word_start, word_end) = editor.word_range_at((line, column));
+        let len = editor.content.len_chars();
+        let (anchor, head) = if pos < origin.0 {
+            (origin.1.min(len), word_start.min(len))
+        } else {
+            (origin.0.min(len), word_end.min(len))
+        };
+        let _ = editor.set_selection_offsets(jotray_editor::CharSelection::new(anchor, head));
+        Ok(())
+    }
+
+    /// Update a line-level drag selection anchored on `anchor_line` to `line`.
+    pub fn drag_select_lines(&mut self, anchor_line: usize, line: usize) -> Result<()> {
+        let editor = self.editor_mut()?;
+        let (anchor_start, anchor_end) = editor.line_span_offsets(anchor_line);
+        let (target_start, target_end) = editor.line_span_offsets(line);
+        let (anchor, head) = if line < anchor_line {
+            (anchor_end, target_start)
+        } else {
+            (anchor_start, target_end)
+        };
+        let _ = editor.set_selection_offsets(jotray_editor::CharSelection::new(anchor, head));
+        Ok(())
+    }
+
+    /// Move left by grapheme or word, optionally extending selection. Crosses to previous
+    /// block when moving by single grapheme without extending from `(0, 0)`.
+    pub fn move_left_ext(&mut self, word: bool, extend: bool) -> Result<bool> {
+        if !word && !extend {
+            return self.move_left_across_blocks();
+        }
+        self.editor_mut()?.move_left_ext(word, extend);
+        Ok(false)
+    }
+
+    /// Move right by grapheme or word, optionally extending selection. Crosses to next
+    /// block when moving by single grapheme without extending from block end.
+    pub fn move_right_ext(&mut self, word: bool, extend: bool) -> Result<bool> {
+        if !word && !extend {
+            return self.move_right_across_blocks();
+        }
+        self.editor_mut()?.move_right_ext(word, extend);
+        Ok(false)
+    }
+
+    /// Move vertically by `delta` lines, optionally extending selection. Single-line non-extending
+    /// moves cross adjacent blocks when already on the first/last line.
+    pub fn move_vertical_ext(
+        &mut self,
+        delta: isize,
+        extend: bool,
+        tab_width: usize,
+    ) -> Result<bool> {
+        if !extend && delta == -1 {
+            return self.move_up_across_blocks();
+        }
+        if !extend && delta == 1 {
+            return self.move_down_across_blocks();
+        }
+        self.editor_mut()?
+            .move_vertical_by(delta, extend, tab_width);
+        Ok(false)
+    }
+
+    /// Move to the first non-whitespace character of the line (or column 0 if already there).
+    pub fn move_smart_home(&mut self, extend: bool) -> Result<()> {
+        self.editor_mut()?.move_smart_home(extend);
+        Ok(())
+    }
+
+    /// Move to column 0 of the active line.
+    pub fn move_line_start(&mut self, extend: bool) -> Result<()> {
+        self.editor_mut()?.move_line_start(extend);
+        Ok(())
+    }
+
+    /// Move to the end of the active line.
+    pub fn move_line_end(&mut self, extend: bool) -> Result<()> {
+        self.editor_mut()?.move_line_end(extend);
+        Ok(())
+    }
+
+    /// Move to the start of the active block.
+    pub fn move_doc_start(&mut self, extend: bool) -> Result<()> {
+        self.editor_mut()?.move_doc_start(extend);
+        Ok(())
+    }
+
+    /// Move to the end of the active block.
+    pub fn move_doc_end(&mut self, extend: bool) -> Result<()> {
+        self.editor_mut()?.move_doc_end(extend);
+        Ok(())
+    }
+
+    /// Delete selection or the previous word before the cursor.
+    pub fn backspace_word(&mut self, indent_spaces: u8) -> Result<bool> {
+        let changed = self.editor_mut()?.backspace_word(indent_spaces);
+        if changed {
+            self.mark_content_changed()?;
+        }
+        Ok(changed)
+    }
+
+    /// Delete selection or the next word after the cursor.
+    pub fn delete_word(&mut self) -> Result<bool> {
+        let changed = self.editor_mut()?.delete_word();
+        if changed {
+            self.mark_content_changed()?;
+        }
+        Ok(changed)
+    }
+
+    /// Delete from cursor to start of the current line (or active selection).
+    pub fn delete_to_line_start(&mut self) -> Result<bool> {
+        let changed = self.editor_mut()?.delete_to_line_start();
+        if changed {
+            self.mark_content_changed()?;
+        }
+        Ok(changed)
+    }
+
+    /// Delete from cursor to end of the current line (or active selection).
+    pub fn delete_to_line_end(&mut self) -> Result<bool> {
+        let changed = self.editor_mut()?.delete_to_line_end();
+        if changed {
+            self.mark_content_changed()?;
+        }
+        Ok(changed)
+    }
+
+    /// Insert a newline that preserves/expands indentation according to the active line.
+    pub fn insert_smart_newline(&mut self, indent_spaces: u8) -> Result<bool> {
+        let line_ending = match self.line_ending() {
+            LineEnding::Lf => "\n",
+            LineEnding::CrLf => "\r\n",
+        };
+        let changed = self
+            .editor_mut()?
+            .insert_smart_newline(line_ending, indent_spaces);
+        if changed {
+            self.mark_content_changed()?;
+        }
+        Ok(changed)
+    }
+
+    /// Indent the cursor or all lines touched by a multi-line selection.
+    pub fn indent_selection(&mut self, indent_spaces: u8) -> Result<bool> {
+        let changed = self.editor_mut()?.indent_selection(indent_spaces);
+        if changed {
+            self.mark_content_changed()?;
+        }
+        Ok(changed)
+    }
+
+    /// Outdent all lines touched by the current selection.
+    pub fn outdent_selection(&mut self, indent_spaces: u8) -> Result<bool> {
+        let changed = self.editor_mut()?.outdent_selection(indent_spaces);
+        if changed {
+            self.mark_content_changed()?;
+        }
+        Ok(changed)
+    }
+
+    /// Delete the current line or all lines covered by the selection.
+    pub fn delete_lines(&mut self) -> Result<bool> {
+        let changed = self.editor_mut()?.delete_lines();
+        if changed {
+            self.mark_content_changed()?;
+        }
+        Ok(changed)
+    }
+
+    /// Swap the current line(s) with the line above (`down == false`) or below.
+    pub fn move_lines(&mut self, down: bool) -> Result<bool> {
+        let changed = self.editor_mut()?.move_lines(down);
+        if changed {
+            self.mark_content_changed()?;
+        }
+        Ok(changed)
+    }
+
+    /// Duplicate the current line(s) above (`down == false`) or below.
+    pub fn copy_lines(&mut self, down: bool, indent_spaces: u8) -> Result<bool> {
+        let line_ending = match self.line_ending() {
+            LineEnding::Lf => "\n",
+            LineEnding::CrLf => "\r\n",
+        };
+        let changed = self
+            .editor_mut()?
+            .copy_lines(down, line_ending, indent_spaces);
+        if changed {
+            self.mark_content_changed()?;
+        }
+        Ok(changed)
+    }
+
+    /// Insert whole-line clipboard text above the current line.
+    pub fn insert_lines_above(&mut self, lines: &str) -> Result<bool> {
+        let changed = self.editor_mut()?.insert_lines_above(lines);
+        if changed {
+            self.mark_content_changed()?;
+        }
+        Ok(changed)
+    }
+
+    /// Return `(text, whole_line)` for copying: the active selection if non-empty, or the
+    /// complete current line when only a caret is present.
+    pub fn copy_selection_or_line(&self) -> Result<Option<(String, bool)>> {
+        if let Some(selected) = self.selected_text()? {
+            return Ok(Some((selected, false)));
+        }
+        let editor = self.editor()?;
+        if editor.content.len_chars() == 0 {
+            return Ok(None);
+        }
+        Ok(Some((editor.current_line_text(), true)))
+    }
+
+    /// Cut and return `(text, whole_line)`: removes the active selection if non-empty, or
+    /// removes the complete current line when only a caret is present.
+    pub fn cut_selection_or_line(&mut self) -> Result<Option<(String, bool)>> {
+        if let Some(selected) = self.cut_selection()? {
+            return Ok(Some((selected, false)));
+        }
+        let line_text = {
+            let editor = self.editor()?;
+            if editor.content.len_chars() == 0 {
+                return Ok(None);
+            }
+            editor.current_line_text()
+        };
+        if self.delete_lines()? {
+            Ok(Some((line_text, true)))
+        } else {
+            Ok(None)
+        }
     }
 
     /// Select the complete active block.
@@ -871,6 +1389,27 @@ impl AppModel {
         Ok(())
     }
 
+    fn purge_block_state(&mut self, block_id: &str) {
+        self.editors.remove(block_id);
+        self.block_revisions.remove(block_id);
+        self.dirty_blocks.remove(block_id);
+        self.line_endings.remove(block_id);
+        self.detected_languages.remove(block_id);
+        self.pending_language_detections.remove(block_id);
+    }
+
+    fn rebuild_indices(&mut self) {
+        self.document_indices.clear();
+        self.block_indices.clear();
+        for (doc_index, document) in self.workspace.documents.iter().enumerate() {
+            self.document_indices.insert(document.id.clone(), doc_index);
+            for (block_index, block) in document.blocks.iter().enumerate() {
+                self.block_indices
+                    .insert(block.id.clone(), (doc_index, block_index));
+            }
+        }
+    }
+
     fn acknowledge_save(&mut self, token: &SaveToken) {
         self.saved_revision = self.saved_revision.max(token.model_revision);
         self.dirty_blocks
@@ -879,6 +1418,8 @@ impl AppModel {
             .retain(|id, revision| token.document_revisions.get(id) != Some(revision));
         self.dirty_document_ids
             .retain(|id| self.dirty_documents.contains_key(id));
+        self.removed_block_ids
+            .retain(|id| !token.removed_block_ids.contains(id));
     }
 
     fn active_block_id(&self) -> Result<&str> {
@@ -1121,7 +1662,11 @@ impl PersistentSession {
             let ids = self.model.dirty_blocks.keys().cloned().collect();
             Some(
                 self.storage
-                    .prepare_save(&self.model.workspace, &ids)
+                    .prepare_save_with_removals(
+                        &self.model.workspace,
+                        &ids,
+                        &self.model.removed_block_ids,
+                    )
                     .context("failed to prepare workspace save")?,
             )
         } else {
@@ -1138,6 +1683,7 @@ impl PersistentSession {
                 config_revision: self.config_revision,
                 block_revisions: self.model.dirty_blocks.clone(),
                 document_revisions: self.model.dirty_documents.clone(),
+                removed_block_ids: self.model.removed_block_ids.clone(),
             },
         }))
     }
@@ -1232,6 +1778,14 @@ impl PersistentSession {
     pub fn set_line_numbers(&mut self, visible: bool) {
         if self.config.show_line_numbers != visible {
             self.config.show_line_numbers = visible;
+            self.config_revision += 1;
+        }
+    }
+
+    /// Store whether the editor soft-wraps long lines.
+    pub fn set_word_wrap(&mut self, enabled: bool) {
+        if self.config.word_wrap != enabled {
+            self.config.word_wrap = enabled;
             self.config_revision += 1;
         }
     }

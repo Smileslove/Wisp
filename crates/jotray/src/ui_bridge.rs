@@ -72,14 +72,15 @@ pub struct AppView<'a> {
     indent: ModelIndentStyle,
     font_size: u32,
     show_line_numbers: bool,
+    word_wrap: bool,
     typography: TypographyOptions<'a>,
-    editor_text: EditorText<'a>,
+    editor_text: Option<EditorText<'a>>,
 }
 
 impl<'a> AppView<'a> {
     /// Construct a view without cloning workspace or editor text.
     pub fn new(model: &'a AppModel, indent_spaces: u8) -> Result<Self> {
-        let editor = model.editor()?;
+        let editor_text = model.editor().ok().map(EditorText::new);
         let indent = if indent_spaces == 0 {
             ModelIndentStyle::Tabs
         } else {
@@ -90,8 +91,9 @@ impl<'a> AppView<'a> {
             indent,
             font_size: EditorOptions::default().font_size,
             show_line_numbers: true,
+            word_wrap: EditorOptions::default().word_wrap,
             typography: TypographyOptions::default(),
-            editor_text: EditorText::new(editor),
+            editor_text,
         })
     }
 
@@ -100,6 +102,7 @@ impl<'a> AppView<'a> {
         let mut view = Self::new(model, config.indent_spaces)?;
         view.font_size = config.font_size.clamp(10, 32);
         view.show_line_numbers = config.show_line_numbers;
+        view.word_wrap = config.word_wrap;
         view.typography = TypographyOptions {
             editor_font_family: &config.editor_font_family,
             ui_font_family: &config.ui_font_family,
@@ -164,9 +167,10 @@ impl UiModel for AppView<'_> {
             return None;
         }
         let editor = self.model.editor().ok()?;
+        let editor_text = self.editor_text.as_ref()?;
         let block = self.model.workspace().current_document()?.current_block()?;
         Some(EditorView {
-            text: &self.editor_text,
+            text: editor_text,
             selection: SelectionView::new(
                 text_position(editor.selection.start),
                 text_position(editor.selection.end),
@@ -181,6 +185,7 @@ impl UiModel for AppView<'_> {
             indent: ui_indent(self.indent),
             font_size: self.font_size,
             show_line_numbers: self.show_line_numbers,
+            word_wrap: self.word_wrap,
         }
     }
 

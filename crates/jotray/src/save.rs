@@ -3,7 +3,7 @@
 
 use anyhow::{bail, Context, Result};
 use jotray_core::{Config, SaveStats, Storage, WorkspaceSave};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
@@ -15,6 +15,7 @@ pub struct SaveToken {
     pub(crate) config_revision: u64,
     pub(crate) block_revisions: HashMap<String, u64>,
     pub(crate) document_revisions: HashMap<String, u64>,
+    pub(crate) removed_block_ids: HashSet<String>,
 }
 
 /// An immutable, owned snapshot containing only changed bodies and small metadata.

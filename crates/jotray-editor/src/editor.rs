@@ -6,6 +6,10 @@ use crate::transaction::{CharSelection, EditBatch, EditError, TextEdit};
 use crate::undo::UndoStack;
 use jotray_core::Block;
 use ropey::Rope;
+use winc_core::edit::{self as winc_edit, EditOptions as WincEditOptions};
+use winc_core::movement as winc_movement;
+use winc_core::text::Lines as WincLines;
+use winc_core::Selection as WincSelection;
 
 /// Main editor state and interface.
 ///
@@ -18,6 +22,8 @@ pub struct Editor {
     pub selection: Selection,
     /// Undo/redo stack.
     pub undo_stack: UndoStack,
+    /// Remembered visual column for consecutive vertical cursor moves.
+    goal_cell: Option<usize>,
 }
 
 impl Editor {
@@ -27,6 +33,7 @@ impl Editor {
             content: Rope::new(),
             selection: Selection::cursor((0, 0)),
             undo_stack: UndoStack::new(),
+            goal_cell: None,
         }
     }
 
@@ -36,6 +43,7 @@ impl Editor {
             content: Rope::from(block.content.as_str()),
             selection: Selection::cursor((0, 0)),
             undo_stack: UndoStack::new(),
+            goal_cell: None,
         };
         editor.move_to_end();
         editor
@@ -144,6 +152,7 @@ impl Editor {
                 len_chars,
             });
         }
+        self.goal_cell = None;
         self.set_selection_offsets_unchecked(selection);
         Ok(())
     }
@@ -176,75 +185,377 @@ impl Editor {
 
     /// Move the cursor to a valid document position and clear the selection.
     pub fn move_cursor_to(&mut self, pos: (usize, usize)) {
-        let line = pos.0.min(self.content.len_lines() - 1);
-        self.selection = Selection::cursor((line, pos.1.min(self.visible_line_len(line))));
+        self.goal_cell = None;
+        let offset = self.clamped_pos_to_offset(pos);
+        let snapped = winc_movement::snap_to_grapheme(&self.content, offset);
+        self.selection = Selection::cursor(self.char_offset_to_pos(snapped));
+    }
+
+    /// Extend the current selection's head to a valid document position while keeping its anchor.
+    pub fn extend_selection_to(&mut self, pos: (usize, usize)) {
+        self.goal_cell = None;
+        let anchor = self.pos_to_char_offset(self.selection.start);
+        let offset = self.clamped_pos_to_offset(pos);
+        let snapped = winc_movement::snap_to_grapheme(&self.content, offset);
+        self.set_selection_offsets_unchecked(CharSelection::new(anchor, snapped));
+    }
+
+    /// Convert a `(line, column)` document position to a snapped character offset.
+    pub fn position_to_offset(&self, pos: (usize, usize)) -> usize {
+        let offset = self.clamped_pos_to_offset(pos);
+        winc_movement::snap_to_grapheme(&self.content, offset)
+    }
+
+    /// Select the word (or punctuation/whitespace run) containing `pos` and return its
+    /// `(start, end)` character offsets.
+    pub fn select_word_at(&mut self, pos: (usize, usize)) -> (usize, usize) {
+        self.goal_cell = None;
+        let offset = self.clamped_pos_to_offset(pos);
+        let (from, to) = winc_movement::word_at(&self.content, offset);
+        self.set_selection_offsets_unchecked(CharSelection::new(from, to));
+        (from, to)
+    }
+
+    /// Return the `(start, end)` character offsets of the word run at `pos`.
+    pub fn word_range_at(&self, pos: (usize, usize)) -> (usize, usize) {
+        let offset = self.clamped_pos_to_offset(pos);
+        winc_movement::word_at(&self.content, offset)
+    }
+
+    /// Select an entire logical line (including its line ending if present) and return
+    /// its `(start, end)` character offsets.
+    pub fn select_line_at(&mut self, line: usize) -> (usize, usize) {
+        self.goal_cell = None;
+        let (from, to) = self.line_span_offsets(line);
+        self.set_selection_offsets_unchecked(CharSelection::new(from, to));
+        (from, to)
+    }
+
+    /// Return the `(start, end)` character offsets covering logical `line` (including its
+    /// trailing newline when present).
+    pub fn line_span_offsets(&self, line: usize) -> (usize, usize) {
+        let last_line = self.content.line_count().saturating_sub(1);
+        let line = line.min(last_line);
+        let span = self.content.line_span(line);
+        (span.start, span.end)
+    }
+
+    /// Return the text of the current line (including its trailing newline, or a synthetic `\n`
+    /// for the last line) for whole-line copy/cut when no selection is active.
+    pub fn current_line_text(&self) -> String {
+        let line = self
+            .selection
+            .end
+            .0
+            .min(self.content.line_count().saturating_sub(1));
+        let span = self.content.line_span(line);
+        let mut text = self.content.substring(span.start, span.end);
+        if !text.ends_with('\n') && !text.ends_with('\r') {
+            text.push('\n');
+        }
+        text
     }
 
     /// Move the cursor to the start of the document.
     pub fn move_to_start(&mut self) {
-        self.selection = Selection::cursor((0, 0));
+        self.move_doc_start(false);
     }
 
     /// Move the cursor to the end of the document.
     pub fn move_to_end(&mut self) {
-        self.selection = Selection::cursor(self.char_offset_to_pos(self.content.len_chars()));
+        self.move_doc_end(false);
     }
 
-    /// Move one Unicode scalar value to the left.
+    /// Move to the start of the document, optionally extending the selection.
+    pub fn move_doc_start(&mut self, extend: bool) {
+        self.goal_cell = None;
+        let next = self.winc_selection().moved_to(0, extend);
+        self.set_winc_selection(next);
+    }
+
+    /// Move to the end of the document, optionally extending the selection.
+    pub fn move_doc_end(&mut self, extend: bool) {
+        self.goal_cell = None;
+        let end = self.content.end_pos();
+        let next = self.winc_selection().moved_to(end, extend);
+        self.set_winc_selection(next);
+    }
+
+    /// Move one grapheme cluster to the left, collapsing an active selection to its start.
     pub fn move_left(&mut self) {
-        let offset = self.pos_to_char_offset(self.selection.start);
-        let width = if offset >= 2
-            && self.content.char(offset - 1) == '\n'
-            && self.content.char(offset - 2) == '\r'
-        {
-            2
-        } else {
-            1
-        };
-        self.selection = Selection::cursor(self.char_offset_to_pos(offset.saturating_sub(width)));
+        self.move_left_ext(false, false);
     }
 
-    /// Move one Unicode scalar value to the right.
+    /// Move left by one grapheme or word, optionally extending the selection.
+    pub fn move_left_ext(&mut self, word: bool, extend: bool) {
+        self.goal_cell = None;
+        let sel = self.winc_selection();
+        let next = if !extend && !word && !sel.is_empty() {
+            WincSelection::point(sel.from())
+        } else {
+            let target = if word {
+                winc_movement::prev_word(&self.content, sel.head)
+            } else {
+                winc_movement::prev_grapheme(&self.content, sel.head)
+            };
+            sel.moved_to(target, extend)
+        };
+        self.set_winc_selection(next);
+    }
+
+    /// Move one grapheme cluster to the right, collapsing an active selection to its end.
     pub fn move_right(&mut self) {
-        let offset = self.pos_to_char_offset(self.selection.start);
-        let width = if offset + 1 < self.content.len_chars()
-            && self.content.char(offset) == '\r'
-            && self.content.char(offset + 1) == '\n'
-        {
-            2
+        self.move_right_ext(false, false);
+    }
+
+    /// Move right by one grapheme or word, optionally extending the selection.
+    pub fn move_right_ext(&mut self, word: bool, extend: bool) {
+        self.goal_cell = None;
+        let sel = self.winc_selection();
+        let next = if !extend && !word && !sel.is_empty() {
+            WincSelection::point(sel.to())
         } else {
-            1
+            let target = if word {
+                winc_movement::next_word(&self.content, sel.head)
+            } else {
+                winc_movement::next_grapheme(&self.content, sel.head)
+            };
+            sel.moved_to(target, extend)
         };
-        self.selection = Selection::cursor(
-            self.char_offset_to_pos((offset + width).min(self.content.len_chars())),
-        );
+        self.set_winc_selection(next);
     }
 
-    /// Move the cursor one line up, keeping its column where possible.
+    /// Move the cursor one line up, preserving visual column where possible.
     pub fn move_up(&mut self) {
-        let (line, column) = self.selection.start;
-        if line > 0 {
-            self.move_cursor_to((line - 1, column));
-        }
+        self.move_vertical_by(-1, false, 4);
     }
 
-    /// Move the cursor one line down, keeping its column where possible.
+    /// Move the cursor one line down, preserving visual column where possible.
     pub fn move_down(&mut self) {
-        let (line, column) = self.selection.start;
-        if line + 1 < self.content.len_lines() {
-            self.move_cursor_to((line + 1, column));
-        }
+        self.move_vertical_by(1, false, 4);
     }
 
-    /// Move the cursor to the start of its line.
+    /// Move vertically by `delta` logical lines (negative = up, positive = down),
+    /// preserving the remembered visual column across consecutive vertical moves.
+    pub fn move_vertical_by(&mut self, delta: isize, extend: bool, tab_width: usize) {
+        let sel = self.winc_selection();
+        let base = if !extend && !sel.is_empty() {
+            if delta < 0 {
+                sel.from()
+            } else {
+                sel.to()
+            }
+        } else {
+            sel.head
+        };
+        let (target, goal) =
+            winc_movement::vertical(&self.content, base, delta, self.goal_cell, tab_width.max(1));
+        self.goal_cell = Some(goal);
+        let next = sel.moved_to(target, extend);
+        self.set_winc_selection(next);
+    }
+
+    /// Move the cursor to column 0 of its line.
     pub fn move_home(&mut self) {
-        self.selection = Selection::cursor((self.selection.start.0, 0));
+        self.move_line_start(false);
     }
 
     /// Move the cursor to the end of its line.
     pub fn move_end(&mut self) {
-        let line = self.selection.start.0.min(self.content.len_lines() - 1);
-        self.selection = Selection::cursor((line, self.visible_line_len(line)));
+        self.move_line_end(false);
+    }
+
+    /// Move to column 0 of the active line, optionally extending the selection.
+    pub fn move_line_start(&mut self, extend: bool) {
+        self.goal_cell = None;
+        let sel = self.winc_selection();
+        let line = self.content.line_of(sel.head);
+        let start = self.content.line_start(line);
+        self.set_winc_selection(sel.moved_to(start, extend));
+    }
+
+    /// Move to the first non-whitespace character of the line, or column 0 if already there.
+    pub fn move_smart_home(&mut self, extend: bool) {
+        self.goal_cell = None;
+        let sel = self.winc_selection();
+        let target = winc_movement::smart_home(&self.content, sel.head);
+        self.set_winc_selection(sel.moved_to(target, extend));
+    }
+
+    /// Move to the end of the active line, optionally extending the selection.
+    pub fn move_line_end(&mut self, extend: bool) {
+        self.goal_cell = None;
+        let sel = self.winc_selection();
+        let line = self.content.line_of(sel.head);
+        let end = self.content.line_end(line);
+        self.set_winc_selection(sel.moved_to(end, extend));
+    }
+
+    /// Delete the selection or the previous word before the cursor.
+    pub fn backspace_word(&mut self, indent_spaces: u8) -> bool {
+        let indent_unit = Self::indent_unit_string(indent_spaces);
+        let opts = Self::winc_edit_options(&indent_unit, "\n", indent_spaces);
+        let sel = self.winc_selection();
+        let Some(tx) = winc_edit::backspace(&self.content, sel, true, &opts) else {
+            return false;
+        };
+        self.commit_winc_transaction(tx)
+    }
+
+    /// Delete the selection or the next word after the cursor.
+    pub fn delete_word(&mut self) -> bool {
+        let sel = self.winc_selection();
+        let Some(tx) = winc_edit::delete_forward(&self.content, sel, true) else {
+            return false;
+        };
+        self.commit_winc_transaction(tx)
+    }
+
+    /// Delete from the cursor to the start of the current line (or delete active selection).
+    pub fn delete_to_line_start(&mut self) -> bool {
+        let sel = self.winc_selection();
+        let Some(tx) = winc_edit::delete_to_line_start(&self.content, sel) else {
+            return false;
+        };
+        self.commit_winc_transaction(tx)
+    }
+
+    /// Delete from the cursor to the end of the current line (or delete active selection).
+    pub fn delete_to_line_end(&mut self) -> bool {
+        let sel = self.winc_selection();
+        let Some(tx) = winc_edit::delete_to_line_end(&self.content, sel) else {
+            return false;
+        };
+        self.commit_winc_transaction(tx)
+    }
+
+    /// Insert a newline preserving the current line's indentation.
+    pub fn insert_smart_newline(&mut self, line_ending: &str, indent_spaces: u8) -> bool {
+        let indent_unit = Self::indent_unit_string(indent_spaces);
+        let opts = Self::winc_edit_options(&indent_unit, line_ending, indent_spaces);
+        let tx = winc_edit::newline(&self.content, self.winc_selection(), &opts);
+        self.commit_winc_transaction(tx)
+    }
+
+    /// Indent the cursor or all lines touched by a multi-line selection.
+    pub fn indent_selection(&mut self, indent_spaces: u8) -> bool {
+        let indent_unit = Self::indent_unit_string(indent_spaces);
+        let opts = Self::winc_edit_options(&indent_unit, "\n", indent_spaces);
+        let tx = winc_edit::indent(&self.content, self.winc_selection(), &opts);
+        self.commit_winc_transaction(tx)
+    }
+
+    /// Outdent (Shift+Tab) all lines touched by the current selection.
+    pub fn outdent_selection(&mut self, indent_spaces: u8) -> bool {
+        let indent_unit = Self::indent_unit_string(indent_spaces);
+        let opts = Self::winc_edit_options(&indent_unit, "\n", indent_spaces);
+        let Some(tx) = winc_edit::outdent(&self.content, self.winc_selection(), &opts) else {
+            return false;
+        };
+        self.commit_winc_transaction(tx)
+    }
+
+    /// Delete the current line or all lines covered by the selection.
+    pub fn delete_lines(&mut self) -> bool {
+        let Some(tx) = winc_edit::delete_lines(&self.content, self.winc_selection()) else {
+            return false;
+        };
+        self.commit_winc_transaction(tx)
+    }
+
+    /// Swap the current line(s) with the adjacent line above (`down == false`) or below.
+    pub fn move_lines(&mut self, down: bool) -> bool {
+        let Some(tx) = winc_edit::move_lines(&self.content, self.winc_selection(), down) else {
+            return false;
+        };
+        self.commit_winc_transaction(tx)
+    }
+
+    /// Duplicate the current line(s) above (`down == false`) or below.
+    pub fn copy_lines(&mut self, down: bool, line_ending: &str, indent_spaces: u8) -> bool {
+        let indent_unit = Self::indent_unit_string(indent_spaces);
+        let opts = Self::winc_edit_options(&indent_unit, line_ending, indent_spaces);
+        let tx = winc_edit::copy_lines(&self.content, self.winc_selection(), down, &opts);
+        self.commit_winc_transaction(tx)
+    }
+
+    /// Insert whole-line text above the current line (matching whole-line copy/cut paste).
+    pub fn insert_lines_above(&mut self, lines: &str) -> bool {
+        if lines.is_empty() {
+            return false;
+        }
+        let tx = winc_edit::insert_lines_above(&self.content, self.winc_selection(), lines);
+        self.commit_winc_transaction(tx)
+    }
+
+    fn indent_unit_string(indent_spaces: u8) -> String {
+        match indent_spaces {
+            0 => "\t".to_owned(),
+            width => " ".repeat(usize::from(width)),
+        }
+    }
+
+    fn winc_edit_options<'a>(
+        indent_unit: &'a str,
+        line_ending: &'a str,
+        indent_spaces: u8,
+    ) -> WincEditOptions<'a> {
+        WincEditOptions {
+            tab_width: if indent_spaces == 0 {
+                4
+            } else {
+                usize::from(indent_spaces)
+            },
+            indent_unit,
+            line_ending,
+            indent_after: &['{', '[', '(', ':'],
+            tag_indent: false,
+            line_comment: None,
+            block_comment: None,
+            single_quote_string: false,
+        }
+    }
+
+    fn winc_selection(&self) -> WincSelection {
+        let offsets = self.selection_offsets();
+        WincSelection::new(offsets.anchor, offsets.head)
+    }
+
+    fn set_winc_selection(&mut self, selection: WincSelection) {
+        self.set_selection_offsets_unchecked(CharSelection::new(selection.anchor, selection.head));
+    }
+
+    fn clamped_pos_to_offset(&self, pos: (usize, usize)) -> usize {
+        let line = pos.0.min(self.content.len_lines().saturating_sub(1));
+        let col = pos.1.min(self.visible_line_len(line));
+        self.pos_to_char_offset((line, col))
+    }
+
+    fn commit_winc_transaction(&mut self, tx: winc_edit::Transaction) -> bool {
+        if tx.changes.is_empty() {
+            return false;
+        }
+        let mut delta: isize = 0;
+        let mut edits = Vec::with_capacity(tx.changes.len());
+        for change in tx.changes {
+            let orig_start = change.start.saturating_add_signed(-delta);
+            let removed_len = change.removed.chars().count();
+            let inserted_len = change.inserted.chars().count();
+            edits.push(TextEdit::new(
+                orig_start..orig_start + removed_len,
+                change.removed,
+                change.inserted,
+            ));
+            delta += inserted_len as isize - removed_len as isize;
+        }
+        let batch = EditBatch::new(
+            edits,
+            CharSelection::new(tx.before.anchor, tx.before.head),
+            CharSelection::new(tx.after.anchor, tx.after.head),
+        );
+        self.goal_cell = None;
+        self.commit_batch(batch);
+        true
     }
 
     fn delete_range(&mut self, start: (usize, usize), end: (usize, usize)) -> Option<String> {
@@ -384,6 +695,7 @@ impl Editor {
     }
 
     fn commit_batch(&mut self, batch: EditBatch) {
+        self.goal_cell = None;
         self.apply_batch_unrecorded(&batch);
         self.undo_stack.push(EditOperation::Batch(batch));
     }
@@ -727,5 +1039,106 @@ mod tests {
         assert!(editor.undo());
         assert_eq!(editor.get_content(), "a");
         assert!(!editor.undo());
+    }
+
+    #[test]
+    fn word_selection_extension_and_collapse_preserve_direction() {
+        let mut editor = Editor::new();
+        editor.insert("alpha beta gamma");
+        editor.move_cursor_to((0, 7));
+
+        let word = editor.select_word_at((0, 7));
+        assert_eq!(word, (6, 10));
+        assert_eq!(editor.selection_offsets(), CharSelection::new(6, 10));
+
+        // Left arrow without Shift collapses to selection start.
+        editor.move_left_ext(false, false);
+        assert_eq!(editor.selection_offsets(), CharSelection::cursor(6));
+
+        // Shift+Word right selects next word.
+        editor.move_right_ext(true, true);
+        assert_eq!(editor.selection_offsets(), CharSelection::new(6, 11));
+
+        // Right arrow without Shift collapses to selection end.
+        editor.move_right_ext(false, false);
+        assert_eq!(editor.selection_offsets(), CharSelection::cursor(11));
+
+        // Shift+Word left extends backward.
+        editor.move_left_ext(true, true);
+        assert_eq!(editor.selection_offsets(), CharSelection::new(11, 6));
+    }
+
+    #[test]
+    fn smart_home_and_vertical_goal_column_work_across_short_lines() {
+        let mut editor = Editor::new();
+        editor.insert("    abcdef\nx\n    012345");
+        editor.move_cursor_to((0, 8));
+
+        // Smart home stops at first non-whitespace, then toggles to column 0.
+        editor.move_smart_home(false);
+        assert_eq!(editor.selection.end, (0, 4));
+        editor.move_smart_home(false);
+        assert_eq!(editor.selection.end, (0, 0));
+
+        // Vertical moves preserve visual goal column across a shorter middle line.
+        editor.move_cursor_to((0, 8));
+        editor.move_vertical_by(1, false, 4);
+        assert_eq!(editor.selection.end, (1, 1));
+        editor.move_vertical_by(1, false, 4);
+        assert_eq!(editor.selection.end, (2, 8));
+    }
+
+    #[test]
+    fn winc_word_delete_multiline_indent_outdent_and_line_ops_undo_cleanly() {
+        let mut editor = Editor::new();
+        editor.insert("  first line\n  second line\nthird");
+
+        // Multi-line indent and outdent round-trip through undo.
+        editor
+            .set_selection_offsets(CharSelection::new(2, 20))
+            .unwrap();
+        assert!(editor.indent_selection(2));
+        assert_eq!(
+            editor.get_content(),
+            "    first line\n    second line\nthird"
+        );
+        assert!(editor.outdent_selection(2));
+        assert_eq!(editor.get_content(), "  first line\n  second line\nthird");
+        assert!(editor.undo());
+        assert_eq!(
+            editor.get_content(),
+            "    first line\n    second line\nthird"
+        );
+        assert!(editor.undo());
+        assert_eq!(editor.get_content(), "  first line\n  second line\nthird");
+
+        // Move line down & duplicate line.
+        editor.move_cursor_to((0, 2));
+        assert!(editor.move_lines(true));
+        assert_eq!(editor.get_content(), "  second line\n  first line\nthird");
+        assert!(editor.copy_lines(true, "\n", 2));
+        assert_eq!(
+            editor.get_content(),
+            "  second line\n  first line\n  first line\nthird"
+        );
+        assert!(editor.delete_lines());
+        assert_eq!(editor.get_content(), "  second line\n  first line\nthird");
+
+        // Word backspace & delete-to-line-start.
+        editor.move_cursor_to((0, 13));
+        assert!(editor.backspace_word(2));
+        assert_eq!(editor.get_content(), "  second \n  first line\nthird");
+        assert!(editor.delete_to_line_start());
+        assert_eq!(editor.get_content(), "\n  first line\nthird");
+    }
+
+    #[test]
+    fn smart_newline_preserves_indentation() {
+        let mut editor = Editor::new();
+        editor.insert("    hello");
+        assert!(editor.insert_smart_newline("\n", 2));
+        assert_eq!(editor.get_content(), "    hello\n    ");
+        assert!(editor.undo());
+        assert_eq!(editor.get_content(), "    hello");
     }
 }

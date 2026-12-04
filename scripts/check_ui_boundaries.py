@@ -22,6 +22,7 @@ def check_dependencies(metadata: dict) -> list[str]:
         "jotray-ui": {"winc-render"},
         "jotray-syntax": {"winc-syntax"},
         "jotray-format": {"winc-core"},
+        "jotray-editor": {"winc-core"},
     }
     for package in metadata["packages"]:
         if package["id"] not in members:
@@ -123,6 +124,7 @@ def check_sources(root: Path) -> list[str]:
         ui = relative.startswith("crates/jotray-ui/")
         syntax_adapter = relative.startswith("crates/jotray-syntax/")
         format_adapter = relative.startswith("crates/jotray-format/")
+        editor_adapter = relative.startswith("crates/jotray-editor/")
         model = relative == "crates/jotray/src/model.rs" or relative.startswith("crates/jotray/src/model/")
         for line_number, line in enumerate(code.splitlines(), 1):
             if re.search(r"\bwinc_(?:render|emoji)\b", line) and not backend:
@@ -131,9 +133,9 @@ def check_sources(root: Path) -> list[str]:
                 errors.append(
                     f"{relative}:{line_number}: WinC syntax types/calls belong only in jotray-syntax"
                 )
-            if re.search(r"\bwinc_core\b", line) and not format_adapter:
+            if re.search(r"\bwinc_core\b", line) and not (format_adapter or editor_adapter):
                 errors.append(
-                    f"{relative}:{line_number}: WinC core types/calls belong only in jotray-format"
+                    f"{relative}:{line_number}: WinC core types/calls belong only in jotray-format or jotray-editor"
                 )
             if ui and re.search(r"\bjotray_(?:core|editor)\b", line):
                 errors.append(f"{relative}:{line_number}: UI must use its own read-only view contracts")
@@ -145,7 +147,7 @@ def check_sources(root: Path) -> list[str]:
             r"\bpub(?:\s*\([^)]*\))?\s+(?:use|type)\b[^;]*\bwinc_(?:syntax|core)\b", code
         ):
             errors.append(f"{relative}: upstream WinC syntax types must stay behind the adapter boundary")
-        if format_adapter and re.search(
+        if (format_adapter or editor_adapter) and re.search(
             r"\bpub(?:\s*\([^)]*\))?\s+(?:use|type)\b[^;]*\bwinc_core\b", code
         ):
             errors.append(f"{relative}: upstream WinC core types must stay behind the format adapter boundary")

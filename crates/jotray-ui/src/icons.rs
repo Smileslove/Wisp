@@ -242,6 +242,35 @@ pub fn gear(frame: &mut Painter<'_, '_>, center: (f32, f32), color: Color, clip:
     frame.stroke(&gear_shape(center, (4.6, 6.4, 1.9)), STROKE, color, clip);
 }
 
+/// Draw a compact pencil icon for inline rename controls.
+pub fn pencil(frame: &mut Painter<'_, '_>, (cx, cy): (f32, f32), color: Color, clip: Rect) {
+    frame.stroke(
+        &[
+            Stroke::Line(cx - 4.0, cy + 4.0, cx - 2.6, cy + 1.0),
+            Stroke::Line(cx - 2.6, cy + 1.0, cx + 2.0, cy - 3.6),
+            Stroke::Line(cx + 2.0, cy - 3.6, cx + 3.6, cy - 2.0),
+            Stroke::Line(cx + 3.6, cy - 2.0, cx - 1.0, cy + 2.6),
+            Stroke::Line(cx - 1.0, cy + 2.6, cx - 4.0, cy + 4.0),
+        ],
+        1.15,
+        color,
+        clip,
+    );
+}
+
+/// Draw a compact checkmark icon for inline confirmation controls.
+pub fn check(frame: &mut Painter<'_, '_>, (cx, cy): (f32, f32), color: Color, clip: Rect) {
+    frame.stroke(
+        &[
+            Stroke::Line(cx - 3.6, cy + 0.2, cx - 1.0, cy + 2.8),
+            Stroke::Line(cx - 1.0, cy + 2.8, cx + 4.0, cy - 2.8),
+        ],
+        1.3,
+        color,
+        clip,
+    );
+}
+
 fn gear_shape((cx, cy): (f32, f32), (root, tip, hub): (f32, f32, f32)) -> [Stroke; 33] {
     let step = PI / 4.0;
     let (base, top) = (step * 0.3, step * 0.17);

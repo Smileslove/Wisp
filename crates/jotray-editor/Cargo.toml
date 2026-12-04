@@ -12,6 +12,7 @@ description = "Editing engine for Jotray - handles text operations, undo/redo, a
 jotray-core.path = "../jotray-core"
 
 ropey.workspace = true
+winc-core.workspace = true
 
 [lib]
 name = "jotray_editor"
