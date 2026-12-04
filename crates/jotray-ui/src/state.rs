@@ -12,8 +12,8 @@ use crate::renderer::{
 };
 use crate::theme::ThemeMode;
 use crate::{
-    font_catalog, EditorOptions, HitRegion, HitTarget, IndentStyle, Rect, SettingsChoice,
-    SettingsPage, ThemeMode as PublicThemeMode, UiModel, UiRenderer, WindowOptions,
+    font_catalog, DiffPane, EditorOptions, HitRegion, HitTarget, IndentStyle, Rect, SettingsChoice,
+    SettingsPage, ThemeMode as PublicThemeMode, ToolKind, UiModel, UiRenderer, WindowOptions,
 };
 
 /// Mouse pointer cursor shape suggested by the shell for a window coordinate.
@@ -29,7 +29,7 @@ pub enum CursorKind {
     ColResize,
 }
 
-/// Sidebar's two top-level views.
+/// Sidebar's top-level workspace views.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SidebarView {
     /// Flat list of all notes in the application-managed library.
@@ -37,6 +37,8 @@ pub enum SidebarView {
     Notes,
     /// Query field and application-provided matches.
     Search,
+    /// Unified developer tools hub (e.g. dual-pane Text Diff).
+    Tools,
 }
 
 /// Active inline note rename state in the sidebar.
@@ -1074,6 +1076,13 @@ pub struct ShellState {
     pub preedit: Option<Preedit>,
     /// Current sidebar segment.
     pub sidebar_view: SidebarView,
+    /// Currently selected built-in tool when `sidebar_view == SidebarView::Tools`.
+    pub active_tool: ToolKind,
+    /// Active input pane inside the dual-pane Diff tool.
+    pub diff_focused_pane: DiffPane,
+    /// Vertical scroll offset inside the active Tools workspace.
+    pub tool_scroll_y: f32,
+    max_tool_scroll_y: f32,
     /// Search query edited by keyboard and IME routing in the application.
     pub search_query: String,
     /// Whether keyboard/IME input currently belongs to the search field.
@@ -1119,6 +1128,10 @@ impl ShellState {
             caret_visible: true,
             preedit: None,
             sidebar_view: SidebarView::Notes,
+            active_tool: ToolKind::Diff,
+            diff_focused_pane: DiffPane::Left,
+            tool_scroll_y: 0.0,
+            max_tool_scroll_y: 0.0,
             search_query: String::new(),
             search_focused: false,
             search_all_selected: false,
@@ -1246,6 +1259,8 @@ impl ShellState {
             .is_some_and(|(x, y)| self.last_tree.contains(x, y));
         let (scroll, maximum) = if sidebar {
             (&mut self.sidebar_scroll_y, self.max_sidebar_scroll_y)
+        } else if self.sidebar_view == SidebarView::Tools {
+            (&mut self.tool_scroll_y, self.max_tool_scroll_y)
         } else {
             (&mut self.scroll_y, self.max_scroll_y)
         };
@@ -1526,6 +1541,33 @@ impl ShellState {
             }
             HitTarget::ShowSearch => {
                 self.focus_search();
+                true
+            }
+            HitTarget::ShowTools => {
+                self.close_open_menu();
+                self.cancel_rename_document();
+                self.pending_delete_document = None;
+                self.sidebar_view = SidebarView::Tools;
+                self.sidebar_scroll_y = 0.0;
+                self.search_focused = false;
+                self.editor_focused = false;
+                self.find.focused = false;
+                self.clear_preedit();
+                true
+            }
+            HitTarget::SelectTool(tool) => {
+                self.active_tool = tool;
+                self.sidebar_view = SidebarView::Tools;
+                self.tool_scroll_y = 0.0;
+                self.search_focused = false;
+                self.editor_focused = false;
+                self.clear_preedit();
+                true
+            }
+            HitTarget::DiffFocusPane(pane) => {
+                self.diff_focused_pane = pane;
+                self.search_focused = false;
+                self.editor_focused = false;
                 true
             }
             HitTarget::FocusSearch => {
@@ -2871,6 +2913,7 @@ impl ShellState {
             self.max_scroll_y = result.max_scroll_y;
             self.max_scroll_x = result.max_scroll_x;
             self.max_sidebar_scroll_y = result.max_sidebar_scroll_y;
+            self.max_tool_scroll_y = result.max_tool_scroll_y;
             self.settings.max_scroll_y = result.max_settings_scroll_y;
             self.settings.last_card = result.settings_card;
             self.settings.last_body = result.settings_body;
@@ -2890,6 +2933,7 @@ impl ShellState {
             self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y);
             self.scroll_x = self.scroll_x.clamp(0.0, self.max_scroll_x);
             self.sidebar_scroll_y = self.sidebar_scroll_y.clamp(0.0, self.max_sidebar_scroll_y);
+            self.tool_scroll_y = self.tool_scroll_y.clamp(0.0, self.max_tool_scroll_y);
             self.settings.scroll_y = self
                 .settings
                 .scroll_y

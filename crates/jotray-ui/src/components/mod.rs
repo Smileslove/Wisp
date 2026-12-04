@@ -19,6 +19,7 @@ mod settings;
 mod sidebar;
 mod status;
 mod tabs;
+mod tools;
 
 use editor::draw_blocks;
 use menus::draw_overlays;
@@ -27,6 +28,7 @@ use settings::draw_settings;
 use sidebar::draw_sidebar;
 use status::draw_status;
 use tabs::draw_top_bar;
+use tools::draw_tools_workspace;
 
 pub(crate) use editor::{active_caret_content_rect, document_content_height};
 
@@ -40,6 +42,7 @@ pub(crate) struct DrawOutput {
     pub(crate) max_scroll_y: f32,
     pub(crate) max_scroll_x: f32,
     pub(crate) max_sidebar_scroll_y: f32,
+    pub(crate) max_tool_scroll_y: f32,
     pub(crate) caret_rect: Option<Rect>,
     pub(crate) text_clip: Rect,
     pub(crate) active_caret_x: Option<f32>,
@@ -75,7 +78,11 @@ pub(crate) fn draw_shell(
 
     draw_sidebar(frame, layout, model, state, palette, &mut output);
     draw_top_bar(frame, layout, model, state, palette, &mut output);
-    draw_blocks(frame, layout, model, state, palette, &mut output);
+    if state.sidebar_view == crate::SidebarView::Tools {
+        draw_tools_workspace(frame, layout, model, state, palette, &mut output);
+    } else {
+        draw_blocks(frame, layout, model, state, palette, &mut output);
+    }
     // Scrolled/current-line rectangles are clipped to a rectangular viewport.
     // Restore the two island silhouettes last, as Winc does for editor cards.
     if layout.sidebar_visible {

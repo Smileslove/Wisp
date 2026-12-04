@@ -38,6 +38,45 @@ pub enum SettingsChoice {
     UiFont,
 }
 
+/// Built-in standalone developer tools hosted in the unified Tools workspace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ToolKind {
+    /// Side-by-side line and inline character text comparison.
+    #[default]
+    Diff,
+}
+
+impl ToolKind {
+    /// All built-in tools in sidebar display order.
+    pub const fn all() -> &'static [Self] {
+        &[Self::Diff]
+    }
+
+    /// Primary localized display title.
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Diff => "文本对比",
+        }
+    }
+
+    /// Short subtitle shown in the Tools sidebar directory.
+    pub const fn subtitle(self) -> &'static str {
+        match self {
+            Self::Diff => "左右双栏行级与字符级 Diff",
+        }
+    }
+}
+
+/// Active input side in the dual-pane Diff tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum DiffPane {
+    /// Left (original) text pane.
+    #[default]
+    Left,
+    /// Right (modified) text pane.
+    Right,
+}
+
 /// Application or shell action associated with a hit region.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UiAction {
@@ -97,6 +136,26 @@ pub enum UiAction {
     ShowNotes,
     /// Switch the sidebar to its search segment locally.
     ShowSearch,
+    /// Switch to the unified developer Tools workspace.
+    ShowTools,
+    /// Select a built-in tool inside the Tools workspace.
+    SelectTool(ToolKind),
+    /// Focus the left or right pane in the Diff tool.
+    DiffFocusPane(DiffPane),
+    /// Paste clipboard text directly into the left or right Diff pane.
+    DiffPastePane(DiffPane),
+    /// Clear the left or right Diff pane.
+    DiffClearPane(DiffPane),
+    /// Swap left and right texts in the Diff tool.
+    DiffSwap,
+    /// Clear both panes in the Diff tool.
+    DiffClearAll,
+    /// Toggle showing only changed rows in the Diff tool.
+    DiffToggleOnlyChanges,
+    /// Toggle ignoring leading/trailing whitespace in the Diff tool.
+    DiffToggleIgnoreWhitespace,
+    /// Save the current diff summary as a new note in the workspace.
+    DiffSaveToNote,
     /// Open the sidebar search segment and focus its query locally.
     FocusSearch,
     /// Clear the local search query.

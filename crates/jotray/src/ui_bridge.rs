@@ -4,6 +4,7 @@
 //! visible lines through [`TextLines`], so a frame never clones the workspace or
 //! materializes the complete active block as a `String`.
 
+use crate::diff::{DiffOptions, DiffResult, DiffRowKind as ModelDiffRowKind};
 use crate::math::MathBlockCache;
 use crate::model::{AppModel, IndentStyle as ModelIndentStyle, LineEnding as ModelLineEnding};
 use crate::transforms::PaletteEntry;
@@ -11,9 +12,9 @@ use anyhow::Result;
 use jotray_core::{Config, LanguageMode};
 use jotray_editor::Editor;
 use jotray_ui::{
-    BlockView, DocumentView, EditorOptions, EditorView, IndentStyle, LineEnding, PaletteItemView,
-    SearchResultView, SelectionView, ShortcutView, SyntaxLine, TextLines, TextPosition,
-    TypographyOptions, UiModel, WindowOptions,
+    BlockView, DiffRowKind, DiffRowView, DiffSummaryView, DocumentView, EditorOptions, EditorView,
+    IndentStyle, LineEnding, PaletteItemView, SearchResultView, SelectionView, ShortcutView,
+    SyntaxLine, TextLines, TextPosition, TypographyOptions, UiModel, WindowOptions,
 };
 use std::borrow::Cow;
 
@@ -83,6 +84,8 @@ pub struct AppView<'a> {
     palette_entries: &'a [PaletteEntry],
     palette_scope_label: &'a str,
     math_annotations: Option<&'a MathBlockCache>,
+    diff_result: Option<&'a DiffResult>,
+    diff_options: DiffOptions,
     editor_text: Option<EditorText<'a>>,
 }
 
@@ -108,6 +111,8 @@ impl<'a> AppView<'a> {
             palette_entries: &[],
             palette_scope_label: "",
             math_annotations: None,
+            diff_result: None,
+            diff_options: DiffOptions::default(),
             editor_text,
         })
     }
@@ -115,6 +120,13 @@ impl<'a> AppView<'a> {
     /// Attach cached Math Block results keyed by block ID for virtual inline display.
     pub(crate) fn with_math_annotations(mut self, cache: &'a MathBlockCache) -> Self {
         self.math_annotations = Some(cache);
+        self
+    }
+
+    /// Attach computed Diff tool rows and options for the Tools workspace.
+    pub(crate) fn with_diff(mut self, result: &'a DiffResult, options: DiffOptions) -> Self {
+        self.diff_result = Some(result);
+        self.diff_options = options;
         self
     }
 
@@ -294,6 +306,48 @@ impl UiModel for AppView<'_> {
         }
         let (_, lines) = cache.get(&block.id)?;
         lines.get(line_index)?.as_ref().map(|r| r.display.as_str())
+    }
+
+    fn diff_summary(&self) -> DiffSummaryView {
+        let Some(result) = self.diff_result else {
+            return DiffSummaryView {
+                ignore_whitespace: self.diff_options.ignore_whitespace,
+                only_changes: self.diff_options.only_changes,
+                ..DiffSummaryView::default()
+            };
+        };
+        DiffSummaryView {
+            added: result.added_count,
+            removed: result.removed_count,
+            modified: result.modified_count,
+            left_lines: result.left_lines,
+            right_lines: result.right_lines,
+            ignore_whitespace: self.diff_options.ignore_whitespace,
+            only_changes: self.diff_options.only_changes,
+        }
+    }
+
+    fn diff_row_count(&self) -> usize {
+        self.diff_result.map_or(0, |r| r.rows.len())
+    }
+
+    fn diff_row(&self, index: usize) -> Option<DiffRowView<'_>> {
+        let row = self.diff_result?.rows.get(index)?;
+        let kind = match row.kind {
+            ModelDiffRowKind::Equal => DiffRowKind::Equal,
+            ModelDiffRowKind::Added => DiffRowKind::Added,
+            ModelDiffRowKind::Removed => DiffRowKind::Removed,
+            ModelDiffRowKind::Modified => DiffRowKind::Modified,
+        };
+        Some(DiffRowView {
+            left_line: row.left_line,
+            right_line: row.right_line,
+            left_text: &row.left_text,
+            right_text: &row.right_text,
+            kind,
+            left_highlights: &row.left_highlights,
+            right_highlights: &row.right_highlights,
+        })
     }
 }
 

@@ -329,6 +329,57 @@ pub struct PaletteItemView<'a> {
     pub hint: &'a str,
 }
 
+/// Classification of one aligned side-by-side row in the Diff tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffRowKind {
+    /// Identical line on both sides.
+    Equal,
+    /// Line present only on the right side.
+    Added,
+    /// Line present only on the left side.
+    Removed,
+    /// Paired modified line with optional inline character highlight spans.
+    Modified,
+}
+
+/// Read-only projection of one side-by-side Diff row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiffRowView<'a> {
+    /// 1-based line number on the left side, if present.
+    pub left_line: Option<usize>,
+    /// 1-based line number on the right side, if present.
+    pub right_line: Option<usize>,
+    /// Text displayed on the left side.
+    pub left_text: &'a str,
+    /// Text displayed on the right side.
+    pub right_text: &'a str,
+    /// Row diff classification.
+    pub kind: DiffRowKind,
+    /// Character ranges highlighted as changed on the left side.
+    pub left_highlights: &'a [(usize, usize)],
+    /// Character ranges highlighted as changed on the right side.
+    pub right_highlights: &'a [(usize, usize)],
+}
+
+/// Summary statistics and active option flags for the Diff tool header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DiffSummaryView {
+    /// Count of added-only rows.
+    pub added: usize,
+    /// Count of removed-only rows.
+    pub removed: usize,
+    /// Count of paired modified rows.
+    pub modified: usize,
+    /// Total lines in the left input.
+    pub left_lines: usize,
+    /// Total lines in the right input.
+    pub right_lines: usize,
+    /// Whether leading/trailing whitespace is ignored.
+    pub ignore_whitespace: bool,
+    /// Whether unchanged rows are hidden.
+    pub only_changes: bool,
+}
+
 /// Object-safe read-only UI projection implemented by the executable.
 ///
 /// Document and block IDs remain stable for their lifetime. Corresponding
@@ -394,6 +445,18 @@ pub trait UiModel {
     /// Optional virtual inline annotation rendered at the end of one logical line
     /// (for example, a live Math Block calculation result like `= 2,560 MB`).
     fn block_line_annotation(&self, _block_index: usize, _line_index: usize) -> Option<&str> {
+        None
+    }
+    /// Summary statistics and flags for the dual-pane Diff tool.
+    fn diff_summary(&self) -> DiffSummaryView {
+        DiffSummaryView::default()
+    }
+    /// Number of aligned side-by-side rows in the Diff tool.
+    fn diff_row_count(&self) -> usize {
+        0
+    }
+    /// Borrow one side-by-side Diff row by index.
+    fn diff_row(&self, _index: usize) -> Option<DiffRowView<'_>> {
         None
     }
 }

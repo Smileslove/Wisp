@@ -8,7 +8,7 @@ use crate::backend::{FontKind, Painter};
 use crate::icons;
 use crate::layout::{Layout, RADIUS_ROW};
 use crate::theme::Palette;
-use crate::{HitTarget, Rect, ShellState, SidebarView, UiModel};
+use crate::{HitTarget, Rect, ShellState, SidebarView, ToolKind, UiModel};
 
 use super::common::{
     center, centered_baseline, draw_elided, draw_hover, draw_inline_preedit, draw_outline,
@@ -58,6 +58,10 @@ pub(super) fn draw_sidebar(
 
     if state.sidebar_view == SidebarView::Search {
         draw_search_sidebar(frame, layout, model, state, palette, output);
+        return;
+    }
+    if state.sidebar_view == SidebarView::Tools {
+        draw_tools_sidebar(frame, layout, state, palette, output);
         return;
     }
 
@@ -593,5 +597,142 @@ fn draw_search_sidebar(
                 HitTarget::SelectSearchResult(result_index),
             );
         }
+    });
+}
+
+fn draw_tools_sidebar(
+    frame: &mut Painter<'_, '_>,
+    layout: &Layout,
+    state: &ShellState,
+    palette: &Palette,
+    output: &mut DrawOutput,
+) {
+    let metrics = layout.metrics;
+    let pad = metrics.scale(SIDEBAR_PAD);
+    let row_h = metrics.scale(48.0);
+    let tools = ToolKind::all();
+    let content_h = pad + tools.len() as f32 * (row_h + metrics.scale(4.0)) + metrics.scale(40.0);
+    output.max_sidebar_scroll_y = (content_h - layout.tree.h).max(0.0);
+    let scroll = state
+        .sidebar_scroll_y
+        .min(output.max_sidebar_scroll_y)
+        .max(0.0);
+    let mut y = layout.tree.y + pad - scroll;
+
+    frame.within(layout.tree, |frame| {
+        let heading = Rect::new(
+            layout.tree.x + metrics.scale(10.0),
+            y,
+            (layout.tree.w - metrics.scale(20.0)).max(0.0),
+            metrics.scale(22.0),
+        );
+        let h_base = centered_baseline(frame, FontKind::Ui, metrics.ui_font_small, heading);
+        frame.text(
+            FontKind::Ui,
+            metrics.ui_font_small,
+            heading.x,
+            h_base,
+            "开发者工具箱",
+            palette.text_dim,
+            layout.tree,
+        );
+        y += heading.h + metrics.scale(6.0);
+
+        for &tool in tools {
+            let row = Rect::new(
+                layout.tree.x + metrics.scale(6.0),
+                y,
+                (layout.tree.w - metrics.scale(12.0)).max(0.0),
+                row_h,
+            );
+            let selected = state.active_tool == tool;
+            if vertically_visible(row, layout.tree) {
+                if selected {
+                    frame.rect_clipped(row, palette.selected, RADIUS_ROW, layout.tree);
+                } else if hovered(state, row) {
+                    frame.rect_clipped(row, palette.hover, RADIUS_ROW, layout.tree);
+                }
+
+                let icon_box = Rect::new(
+                    row.x + metrics.scale(10.0),
+                    row.y + metrics.scale(8.0),
+                    metrics.scale(16.0),
+                    metrics.scale(16.0),
+                );
+                icons::tools(
+                    frame,
+                    center(icon_box),
+                    if selected {
+                        palette.accent
+                    } else {
+                        palette.text_muted
+                    },
+                    layout.tree,
+                );
+
+                let text_x = icon_box.right() + metrics.scale(8.0);
+                let text_w = (row.right() - text_x - metrics.scale(8.0)).max(0.0);
+                let title_row = Rect::new(
+                    text_x,
+                    row.y + metrics.scale(5.0),
+                    text_w,
+                    metrics.scale(20.0),
+                );
+                draw_elided(
+                    frame,
+                    FontKind::Ui,
+                    metrics.ui_font_size,
+                    title_row.x,
+                    centered_baseline(frame, FontKind::Ui, metrics.ui_font_size, title_row),
+                    tool.title(),
+                    title_row.w,
+                    palette.text,
+                    layout.tree,
+                );
+                let sub_row = Rect::new(
+                    text_x,
+                    row.y + metrics.scale(25.0),
+                    text_w,
+                    metrics.scale(18.0),
+                );
+                draw_elided(
+                    frame,
+                    FontKind::Ui,
+                    metrics.ui_font_small,
+                    sub_row.x,
+                    centered_baseline(frame, FontKind::Ui, metrics.ui_font_small, sub_row),
+                    tool.subtitle(),
+                    sub_row.w,
+                    palette.text_dim,
+                    layout.tree,
+                );
+
+                push_clipped_hit(
+                    &mut output.hits,
+                    row,
+                    layout.tree,
+                    HitTarget::SelectTool(tool),
+                );
+            }
+            y += row_h + metrics.scale(4.0);
+        }
+
+        let upcoming = Rect::new(
+            layout.tree.x + metrics.scale(10.0),
+            y + metrics.scale(8.0),
+            (layout.tree.w - metrics.scale(20.0)).max(0.0),
+            metrics.scale(20.0),
+        );
+        draw_elided(
+            frame,
+            FontKind::Ui,
+            metrics.ui_font_small,
+            upcoming.x,
+            centered_baseline(frame, FontKind::Ui, metrics.ui_font_small, upcoming),
+            "后续扩展：正则 · JWT · Cron",
+            upcoming.w,
+            palette.text_dim,
+            layout.tree,
+        );
     });
 }

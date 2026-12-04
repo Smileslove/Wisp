@@ -1,6 +1,7 @@
 //! Jotray desktop integration: persistence, native lifecycle, and offscreen QA.
 
 pub mod cli;
+mod diff;
 mod format_worker;
 mod hotkey;
 mod math;

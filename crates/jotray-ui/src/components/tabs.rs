@@ -129,6 +129,11 @@ pub(super) fn draw_top_bar(
         draw_view_switch(frame, layout, state, palette, output);
     }
 
+    if state.sidebar_view == SidebarView::Tools {
+        draw_tools_top_bar(frame, layout, state, palette, output);
+        return;
+    }
+
     let button_y = layout.top_bar.y + (layout.top_bar.h - metrics.button_size) / 2.0;
     let available = layout.tabs.w;
     let plus_room = metrics.button_size + metrics.tab_gap;
@@ -318,6 +323,56 @@ pub(super) fn draw_top_bar(
     output.hits.push((plus, HitTarget::NewDocument));
 }
 
+fn draw_tools_top_bar(
+    frame: &mut Painter<'_, '_>,
+    layout: &Layout,
+    state: &ShellState,
+    palette: &Palette,
+    output: &mut DrawOutput,
+) {
+    let metrics = layout.metrics;
+    let bar = layout.tabs;
+    let title = format!("工具箱  /  {}", state.active_tool.title());
+    let title_base = centered_baseline(frame, FontKind::Ui, metrics.ui_font_size, bar);
+    frame.text(
+        FontKind::Ui,
+        metrics.ui_font_size,
+        bar.x + metrics.scale(6.0),
+        title_base,
+        &title,
+        palette.text,
+        bar,
+    );
+
+    let back_label = "← 返回笔记";
+    let small_font = metrics.ui_font_small;
+    let text_w = frame.measure(FontKind::Ui, small_font, back_label);
+    let btn_w = text_w + metrics.scale(14.0);
+    let btn_h = metrics.scale(24.0);
+    let btn = Rect::new(
+        (bar.right() - btn_w - metrics.scale(4.0)).max(bar.x),
+        bar.y + (bar.h - btn_h) * 0.5,
+        btn_w,
+        btn_h,
+    );
+    if hovered(state, btn) {
+        frame.rect_clipped(btn, palette.hover, RADIUS_ROW, bar);
+    } else {
+        frame.rect_clipped(btn, palette.group_bg, RADIUS_ROW, bar);
+    }
+    let btn_base = centered_baseline(frame, FontKind::Ui, small_font, btn);
+    frame.text(
+        FontKind::Ui,
+        small_font,
+        btn.x + metrics.scale(7.0),
+        btn_base,
+        back_label,
+        palette.text_muted,
+        btn,
+    );
+    output.hits.push((btn, HitTarget::ShowNotes));
+}
+
 fn draw_view_switch(
     frame: &mut Painter<'_, '_>,
     layout: &Layout,
@@ -330,7 +385,7 @@ fn draw_view_switch(
     let segment_height = metrics.scale(SEGMENT_HEIGHT);
     let segment_spacing = metrics.scale(SEGMENT_SPACING);
     let segment_padding = metrics.scale(SEGMENT_PADDING);
-    let track_width = 2.0 * segment_width + segment_spacing + 2.0 * segment_padding;
+    let track_width = 3.0 * segment_width + 2.0 * segment_spacing + 2.0 * segment_padding;
     let track = Rect::new(
         (layout.sidebar.right() - metrics.scale(SEGMENT_RIGHT_INSET) - track_width)
             .max(layout.sidebar_button.right() + metrics.scale(SEGMENT_TOGGLE_GAP)),
@@ -349,6 +404,7 @@ fn draw_view_switch(
     for (index, (view, target)) in [
         (SidebarView::Notes, HitTarget::ShowNotes),
         (SidebarView::Search, HitTarget::ShowSearch),
+        (SidebarView::Tools, HitTarget::ShowTools),
     ]
     .into_iter()
     .enumerate()
@@ -378,6 +434,7 @@ fn draw_view_switch(
         match view {
             SidebarView::Notes => icons::files(frame, center(segment), color, layout.sidebar),
             SidebarView::Search => icons::search(frame, center(segment), color, layout.sidebar),
+            SidebarView::Tools => icons::tools(frame, center(segment), color, layout.sidebar),
         }
         output
             .hits

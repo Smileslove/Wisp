@@ -329,6 +329,33 @@ pub fn arrow_vertical(
     );
 }
 
+/// Draw a compact split-compare / developer tools icon for the sidebar segment switch.
+pub fn tools(frame: &mut Painter<'_, '_>, (cx, cy): (f32, f32), color: Color, clip: Rect) {
+    let w = 11.0;
+    let h = 10.0;
+    let x0 = cx - w * 0.5;
+    let y0 = cy - h * 0.5;
+    let x1 = x0 + w;
+    let y1 = y0 + h;
+    frame.stroke(
+        &[
+            // Outer frame
+            Stroke::Line(x0, y0, x1, y0),
+            Stroke::Line(x1, y0, x1, y1),
+            Stroke::Line(x1, y1, x0, y1),
+            Stroke::Line(x0, y1, x0, y0),
+            // Center vertical split
+            Stroke::Line(cx, y0, cx, y1),
+            // Left & right diff indicator dashes
+            Stroke::Line(x0 + 2.0, cy - 1.8, cx - 1.8, cy - 1.8),
+            Stroke::Line(cx + 1.8, cy + 1.8, x1 - 2.0, cy + 1.8),
+        ],
+        STROKE,
+        color,
+        clip,
+    );
+}
+
 fn gear_shape((cx, cy): (f32, f32), (root, tip, hub): (f32, f32, f32)) -> [Stroke; 33] {
     let step = PI / 4.0;
     let (base, top) = (step * 0.3, step * 0.17);

@@ -3,6 +3,7 @@
 //! Dependencies: `jotray-ui` provides layout, drawing, hit testing, and the native window;
 //! this module owns keyboard semantics, clipboard access, persistence, and event routing.
 
+use crate::diff::{self, DiffOptions, DiffResult};
 use crate::format_worker::{FormatJob, FormatToken, FormatWorker};
 use crate::hotkey::{self, GlobalHotkeyController, HotkeyDispatchState};
 use crate::math::{self, MathBlockCache};
@@ -25,7 +26,10 @@ use jotray_format::{
 use jotray_syntax::Language;
 #[cfg(test)]
 use jotray_ui::layout::MIN_SIDEBAR_WIDTH;
-use jotray_ui::{CursorKind, Layout, ShellState, ThemeMode, UiAction, UiRenderer, Window};
+use jotray_ui::{
+    CursorKind, DiffPane, Layout, ShellState, SidebarView, ThemeMode, ToolKind, UiAction,
+    UiRenderer, Window,
+};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -173,6 +177,11 @@ struct JotrayApp {
     palette_entries: Vec<PaletteEntry>,
     palette_scope_label: String,
     math_cache: MathBlockCache,
+    diff_left: String,
+    diff_right: String,
+    diff_options: DiffOptions,
+    diff_result: DiffResult,
+    diff_pane_all_selected: bool,
     tray: Option<TrayController>,
     font_catalog_started: bool,
     modifiers: ModifiersState,
@@ -227,6 +236,11 @@ impl JotrayApp {
             palette_entries: Vec::new(),
             palette_scope_label: String::new(),
             math_cache: HashMap::new(),
+            diff_left: String::new(),
+            diff_right: String::new(),
+            diff_options: DiffOptions::default(),
+            diff_result: DiffResult::default(),
+            diff_pane_all_selected: false,
             tray: None,
             font_catalog_started: false,
             modifiers: ModifiersState::empty(),
@@ -665,7 +679,8 @@ impl JotrayApp {
         let view = AppView::from_config(&self.session.model, &self.session.config)?
             .with_global_hotkey(&self.hotkey_display, self.hotkey_status.as_deref())
             .with_palette(&self.palette_entries, &self.palette_scope_label)
-            .with_math_annotations(&self.math_cache);
+            .with_math_annotations(&self.math_cache)
+            .with_diff(&self.diff_result, self.diff_options);
         let drawn = self.shell.draw(renderer, &view, &status);
         if !drawn {
             self.request_redraw();
@@ -1182,6 +1197,85 @@ impl JotrayApp {
                 self.request_redraw();
                 return Ok(());
             }
+            UiAction::ShowTools => {
+                self.cancel_ime_composition();
+                self.shell.apply_local(action);
+                self.diff_pane_all_selected = false;
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::SelectTool(_) | UiAction::DiffFocusPane(_) => {
+                self.cancel_ime_composition();
+                self.shell.apply_local(action);
+                self.diff_pane_all_selected = false;
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::DiffPastePane(pane) => {
+                self.shell.diff_focused_pane = pane;
+                self.diff_pane_all_selected = false;
+                if let Ok(pasted) = self
+                    .clipboard_mut()
+                    .and_then(|cb| cb.get_text().context("clipboard unavailable"))
+                {
+                    match pane {
+                        DiffPane::Left => self.diff_left = pasted,
+                        DiffPane::Right => self.diff_right = pasted,
+                    }
+                    self.recompute_diff();
+                    self.format_status = Some(match pane {
+                        DiffPane::Left => "已粘贴到左侧原文本".to_owned(),
+                        DiffPane::Right => "已粘贴到右侧新文本".to_owned(),
+                    });
+                }
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::DiffClearPane(pane) => {
+                self.shell.diff_focused_pane = pane;
+                self.diff_pane_all_selected = false;
+                match pane {
+                    DiffPane::Left => self.diff_left.clear(),
+                    DiffPane::Right => self.diff_right.clear(),
+                }
+                self.recompute_diff();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::DiffSwap => {
+                std::mem::swap(&mut self.diff_left, &mut self.diff_right);
+                self.diff_pane_all_selected = false;
+                self.recompute_diff();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::DiffClearAll => {
+                self.diff_left.clear();
+                self.diff_right.clear();
+                self.diff_pane_all_selected = false;
+                self.shell.tool_scroll_y = 0.0;
+                self.recompute_diff();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::DiffToggleOnlyChanges => {
+                self.diff_options.only_changes = !self.diff_options.only_changes;
+                self.shell.tool_scroll_y = 0.0;
+                self.recompute_diff();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::DiffToggleIgnoreWhitespace => {
+                self.diff_options.ignore_whitespace = !self.diff_options.ignore_whitespace;
+                self.recompute_diff();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::DiffSaveToNote => {
+                self.save_diff_to_new_note()?;
+                self.request_redraw();
+                return Ok(());
+            }
             UiAction::ShowNotes
             | UiAction::ShowSearch
             | UiAction::FocusSearch
@@ -1318,6 +1412,9 @@ impl JotrayApp {
         }
         if self.shell.is_renaming_document() {
             return self.handle_rename_key(logical_key, command, text);
+        }
+        if self.shell.sidebar_view == SidebarView::Tools {
+            return self.handle_tools_key(logical_key, command, text);
         }
         if matches!(logical_key, Key::Named(NamedKey::Escape)) {
             self.cancel_ime_composition();
@@ -1849,6 +1946,145 @@ impl JotrayApp {
         }
     }
 
+    fn recompute_diff(&mut self) {
+        self.diff_result = diff::compute_diff(&self.diff_left, &self.diff_right, self.diff_options);
+    }
+
+    fn save_diff_to_new_note(&mut self) -> Result<()> {
+        if self.diff_left.is_empty() && self.diff_right.is_empty() {
+            self.action_error = Some("对比内容为空，无法保存".to_owned());
+            return Ok(());
+        }
+        let summary =
+            diff::format_unified_summary(&self.diff_left, &self.diff_right, self.diff_options);
+        self.apply_ui_action(UiAction::ShowNotes)?;
+        self.apply_ui_action(UiAction::NewDocument)?;
+        self.session.model.insert(summary)?;
+        self.format_status = Some("已将对比结果存为新笔记".to_owned());
+        Ok(())
+    }
+
+    fn handle_tools_key(
+        &mut self,
+        logical_key: &Key,
+        command: Option<Command>,
+        text: Option<&str>,
+    ) -> Result<()> {
+        if let Some(command) = command {
+            match command {
+                Command::Palette => {
+                    self.open_palette();
+                    return Ok(());
+                }
+                Command::Settings => {
+                    self.apply_ui_action(UiAction::ToggleSettingsMenu)?;
+                    return Ok(());
+                }
+                Command::Sidebar => {
+                    self.toggle_sidebar();
+                    return Ok(());
+                }
+                Command::Quit => {
+                    self.quit_requested = true;
+                    return Ok(());
+                }
+                Command::SelectAll => {
+                    self.diff_pane_all_selected = true;
+                    return Ok(());
+                }
+                Command::Copy => {
+                    let text = match self.shell.diff_focused_pane {
+                        DiffPane::Left => self.diff_left.clone(),
+                        DiffPane::Right => self.diff_right.clone(),
+                    };
+                    if let Ok(cb) = self.clipboard_mut() {
+                        let _ = cb.set_text(text);
+                    }
+                    self.format_status = Some("已复制当前对比栏文本".to_owned());
+                    return Ok(());
+                }
+                Command::Paste => {
+                    if let Ok(pasted) = self
+                        .clipboard_mut()
+                        .and_then(|cb| cb.get_text().context("clipboard unavailable"))
+                    {
+                        let target = match self.shell.diff_focused_pane {
+                            DiffPane::Left => &mut self.diff_left,
+                            DiffPane::Right => &mut self.diff_right,
+                        };
+                        if self.diff_pane_all_selected || target.is_empty() {
+                            *target = pasted;
+                            self.diff_pane_all_selected = false;
+                        } else {
+                            target.push_str(&pasted);
+                        }
+                        self.recompute_diff();
+                    }
+                    return Ok(());
+                }
+                _ => return Ok(()),
+            }
+        }
+        if shortcuts::primary_pressed(self.modifiers) {
+            return Ok(());
+        }
+        match logical_key {
+            Key::Named(NamedKey::Escape) => {
+                self.apply_ui_action(UiAction::ShowNotes)?;
+            }
+            Key::Named(NamedKey::Tab) => {
+                self.shell.diff_focused_pane = match self.shell.diff_focused_pane {
+                    DiffPane::Left => DiffPane::Right,
+                    DiffPane::Right => DiffPane::Left,
+                };
+                self.diff_pane_all_selected = false;
+            }
+            Key::Named(NamedKey::Backspace | NamedKey::Delete) => {
+                let target = match self.shell.diff_focused_pane {
+                    DiffPane::Left => &mut self.diff_left,
+                    DiffPane::Right => &mut self.diff_right,
+                };
+                if self.diff_pane_all_selected {
+                    target.clear();
+                    self.diff_pane_all_selected = false;
+                } else {
+                    target.pop();
+                }
+                self.recompute_diff();
+            }
+            Key::Named(NamedKey::Enter) => {
+                let target = match self.shell.diff_focused_pane {
+                    DiffPane::Left => &mut self.diff_left,
+                    DiffPane::Right => &mut self.diff_right,
+                };
+                if self.diff_pane_all_selected {
+                    target.clear();
+                    self.diff_pane_all_selected = false;
+                }
+                target.push('\n');
+                self.recompute_diff();
+            }
+            _ if !self.modifiers.alt_key() => {
+                if let Some(text) =
+                    text.filter(|text| !text.is_empty() && !text.chars().any(char::is_control))
+                {
+                    let target = match self.shell.diff_focused_pane {
+                        DiffPane::Left => &mut self.diff_left,
+                        DiffPane::Right => &mut self.diff_right,
+                    };
+                    if self.diff_pane_all_selected {
+                        target.clear();
+                        self.diff_pane_all_selected = false;
+                    }
+                    target.push_str(text);
+                    self.recompute_diff();
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     fn copy_full_block(&mut self, block_index: usize) -> Result<()> {
         let Some(text) = self.session.model.block_text(block_index)? else {
             return Ok(());
@@ -1991,6 +2227,43 @@ impl JotrayApp {
                     .map(|doc| doc.current_block_index)
                 {
                     self.apply_ui_action(UiAction::MoveBlockDown(index))?;
+                }
+            }
+            PaletteCommandId::ToolOpenDiff => {
+                self.apply_ui_action(UiAction::SelectTool(ToolKind::Diff))?;
+            }
+            PaletteCommandId::ToolDiffSendLeft => {
+                if let Some(index) = self
+                    .session
+                    .model
+                    .workspace()
+                    .current_document()
+                    .map(|doc| doc.current_block_index)
+                {
+                    if let Some(text) = self.session.model.block_text(index)? {
+                        self.diff_left = text;
+                        self.recompute_diff();
+                        self.shell.diff_focused_pane = DiffPane::Right;
+                        self.apply_ui_action(UiAction::SelectTool(ToolKind::Diff))?;
+                        self.format_status = Some("已发送当前块到左侧原文本".to_owned());
+                    }
+                }
+            }
+            PaletteCommandId::ToolDiffSendRight => {
+                if let Some(index) = self
+                    .session
+                    .model
+                    .workspace()
+                    .current_document()
+                    .map(|doc| doc.current_block_index)
+                {
+                    if let Some(text) = self.session.model.block_text(index)? {
+                        self.diff_right = text;
+                        self.recompute_diff();
+                        self.shell.diff_focused_pane = DiffPane::Left;
+                        self.apply_ui_action(UiAction::SelectTool(ToolKind::Diff))?;
+                        self.format_status = Some("已发送当前块到右侧新文本".to_owned());
+                    }
                 }
             }
             PaletteCommandId::AppFormat => {
@@ -2378,6 +2651,17 @@ impl JotrayApp {
             if is_query {
                 self.run_find_step(true, true)?;
             }
+        } else if self.shell.sidebar_view == SidebarView::Tools {
+            let target = match self.shell.diff_focused_pane {
+                DiffPane::Left => &mut self.diff_left,
+                DiffPane::Right => &mut self.diff_right,
+            };
+            if self.diff_pane_all_selected {
+                target.clear();
+                self.diff_pane_all_selected = false;
+            }
+            target.push_str(&text);
+            self.recompute_diff();
         } else if self.shell.search_focused {
             self.shell.search_insert(&text);
         } else if self.shell.editor_focused && self.session.model.has_open_documents() {
@@ -4409,6 +4693,72 @@ mod tests {
         // 4. Copy full block sets user-visible status confirmation.
         app.apply_ui_action(UiAction::CopyBlock(1))?;
         assert_eq!(app.format_status.as_deref(), Some("已复制整块（2 行）"));
+        Ok(())
+    }
+
+    #[test]
+    fn tools_workspace_diff_compares_blocks_and_saves_to_note() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let session = PersistentSession::load(Some(directory.path()))?;
+        let mut app = JotrayApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+
+        // Send block 0 to Diff left, block 1 to Diff right via Command Palette
+        app.session.model.insert("line a\nport = 3000\nline c")?;
+        app.run_command(Command::Palette)?;
+        app.handle_key_input(
+            &Key::Character("对比 左侧".into()),
+            PhysicalKey::Code(KeyCode::KeyD),
+            Some("对比 左侧"),
+        )?;
+        assert_eq!(
+            app.palette_entries.first().map(|e| e.id),
+            Some(PaletteCommandId::ToolDiffSendLeft)
+        );
+        app.handle_key_input(
+            &Key::Named(NamedKey::Enter),
+            PhysicalKey::Code(KeyCode::Enter),
+            None,
+        )?;
+        assert_eq!(app.shell.sidebar_view, SidebarView::Tools);
+        assert_eq!(app.diff_left, "line a\nport = 3000\nline c");
+
+        // Switch back to Notes, create a second block, send it to Diff right
+        app.apply_ui_action(UiAction::ShowNotes)?;
+        app.apply_ui_action(UiAction::NewBlock)?;
+        app.session
+            .model
+            .insert("line a\nport = 8080\nline c\nextra")?;
+        app.run_command(Command::Palette)?;
+        app.handle_key_input(
+            &Key::Character("对比 右侧".into()),
+            PhysicalKey::Code(KeyCode::KeyD),
+            Some("对比 右侧"),
+        )?;
+        app.handle_key_input(
+            &Key::Named(NamedKey::Enter),
+            PhysicalKey::Code(KeyCode::Enter),
+            None,
+        )?;
+        assert_eq!(app.diff_result.modified_count, 1);
+        assert_eq!(app.diff_result.added_count, 1);
+        assert_eq!(app.diff_result.removed_count, 0);
+
+        // Toggle only-changes filters down to just the 2 changed rows
+        app.apply_ui_action(UiAction::DiffToggleOnlyChanges)?;
+        assert_eq!(app.diff_result.rows.len(), 2);
+
+        // Save unified diff summary into a new note
+        let docs_before = app.session.model.workspace().documents.len();
+        app.apply_ui_action(UiAction::DiffSaveToNote)?;
+        assert_eq!(app.shell.sidebar_view, SidebarView::Notes);
+        assert_eq!(
+            app.session.model.workspace().documents.len(),
+            docs_before + 1
+        );
+        let saved_note = app.session.model.editor()?.get_content();
+        assert!(saved_note.contains("- port = 3000"));
+        assert!(saved_note.contains("+ port = 8080"));
+        assert!(saved_note.contains("+ extra"));
         Ok(())
     }
 }
