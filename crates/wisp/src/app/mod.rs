@@ -39,7 +39,7 @@ use wisp_tools::transforms::PaletteEntry;
 use wisp_ui::{CursorKind, DiffPane, ShellState, SidebarView, ThemeMode, UiRenderer, Window};
 
 const CARET_BLINK: Duration = Duration::from_millis(530);
-const BLUR_HIDE_GRACE: Duration = Duration::from_millis(250);
+const BLUR_HIDE_GRACE: Duration = Duration::from_millis(400);
 const MULTI_CLICK_INTERVAL: Duration = Duration::from_millis(400);
 const MULTI_CLICK_SLOP: f32 = 5.0;
 const DRAG_SCROLL_FRAME: Duration = Duration::from_millis(16);
@@ -398,7 +398,6 @@ impl ApplicationHandler<AppEvent> for WispApp {
         renderer.resize();
         self.renderer = Some(renderer);
         self.window = Some(window);
-        self.window_visible = true;
 
         if let Some(dispatch) = self.hotkey_dispatch.clone() {
             match GlobalHotkeyController::new(dispatch) {
@@ -449,8 +448,7 @@ impl ApplicationHandler<AppEvent> for WispApp {
                 self.action_error = Some(concise_error(&error));
             }
         }
-        self.shell.request_reveal_caret();
-        self.request_redraw();
+        self.show_window();
         tracing::info!("Native Wisp window and WinC renderer are ready");
     }
 

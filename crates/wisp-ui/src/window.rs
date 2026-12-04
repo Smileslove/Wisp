@@ -173,7 +173,8 @@ impl Window {
             .with_inner_size(LogicalSize::new(width, height))
             .with_min_inner_size(LogicalSize::new(640_u32, 420_u32))
             .with_title("Wisp")
-            .with_resizable(true);
+            .with_resizable(true)
+            .with_visible(false);
         #[cfg(target_os = "macos")]
         let attributes = {
             use winit::platform::macos::WindowAttributesExtMacOS;
