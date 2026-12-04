@@ -10,6 +10,7 @@ description = "Bounded language detection and WinC syntax adaptation for Wisp"
 
 [dependencies]
 serde_json.workspace = true
+toml.workspace = true
 winc-syntax.workspace = true
 
 [lib]
