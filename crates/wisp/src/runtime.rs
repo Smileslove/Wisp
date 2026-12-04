@@ -4,15 +4,12 @@
 //! this module owns keyboard semantics, clipboard access, persistence, and event routing.
 
 use crate::autostart;
-use crate::diff::{self, DiffOptions, DiffResult};
 use crate::format_worker::{FormatJob, FormatToken, FormatWorker};
 use crate::hotkey::{self, GlobalHotkeyController, HotkeyDispatchState};
-use crate::math::{self, MathBlockCache};
 use crate::model::{LineEnding as ModelLineEnding, PersistentSession};
 use crate::save::SaveWorker;
 use crate::shortcuts::{self, Command};
 use crate::single_instance::{InstanceAcquire, PendingSingleInstance};
-use crate::transforms::{self, PaletteCommandId, PaletteEntry};
 use crate::tray::{TrayAction, TrayController};
 use crate::ui_bridge::{model_indent, model_line_ending, AppView};
 use anyhow::{bail, Context, Result};
@@ -35,6 +32,9 @@ use wisp_format::{
     LineEnding as FormatLineEnding,
 };
 use wisp_syntax::Language;
+use wisp_tools::diff::{self, DiffOptions, DiffResult};
+use wisp_tools::math::{self, MathBlockCache};
+use wisp_tools::transforms::{self, PaletteCommandId, PaletteEntry};
 #[cfg(test)]
 use wisp_ui::layout::MIN_SIDEBAR_WIDTH;
 use wisp_ui::{

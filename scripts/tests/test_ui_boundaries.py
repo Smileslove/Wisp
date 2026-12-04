@@ -33,6 +33,25 @@ class BoundaryTests(unittest.TestCase):
         packages[1]["dependencies"].append({"name": "winc-core"})
         self.assertEqual(len(boundaries.check_dependencies(metadata)), 1)
 
+    def test_wisp_tools_stays_pure_domain_and_isolated_from_ui(self):
+        packages = [
+            {"id": "tools", "name": "wisp-tools", "dependencies": [{"name": "wisp-editor"}, {"name": "wisp-syntax"}]},
+            {"id": "ui", "name": "wisp-ui", "dependencies": [{"name": "wisp-syntax"}]},
+        ]
+        metadata = {"workspace_members": ["tools", "ui"], "packages": packages}
+        self.assertEqual(boundaries.check_dependencies(metadata), [])
+
+        packages[0]["dependencies"].append({"name": "winit"})
+        self.assertEqual(len(boundaries.check_dependencies(metadata)), 1)
+        packages[0]["dependencies"].pop()
+
+        packages[0]["dependencies"].append({"name": "wisp-ui"})
+        self.assertEqual(len(boundaries.check_dependencies(metadata)), 1)
+        packages[0]["dependencies"].pop()
+
+        packages[1]["dependencies"].append({"name": "wisp-tools"})
+        self.assertEqual(len(boundaries.check_dependencies(metadata)), 1)
+
     def test_source_imports_and_public_reexports_are_guarded(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

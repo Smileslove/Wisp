@@ -4,14 +4,14 @@
 //! visible lines through [`TextLines`], so a frame never clones the workspace or
 //! materializes the complete active block as a `String`.
 
-use crate::diff::{DiffOptions, DiffResult, DiffRowKind as ModelDiffRowKind};
-use crate::math::MathBlockCache;
 use crate::model::{AppModel, IndentStyle as ModelIndentStyle, LineEnding as ModelLineEnding};
-use crate::transforms::PaletteEntry;
 use anyhow::Result;
 use std::borrow::Cow;
 use wisp_core::{Config, LanguageMode};
 use wisp_editor::Editor;
+use wisp_tools::diff::{DiffOptions, DiffResult, DiffRowKind as ModelDiffRowKind};
+use wisp_tools::math::MathBlockCache;
+use wisp_tools::transforms::PaletteEntry;
 use wisp_ui::{
     BlockView, DiffPane, DiffPaneSelection, DiffRowKind, DiffRowView, DiffSummaryView,
     DocumentView, EditorOptions, EditorView, IndentStyle, LineEnding, PaletteItemView,

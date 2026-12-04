@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 /// Stable identifier for every built-in Command Palette action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum PaletteCommandId {
+pub enum PaletteCommandId {
     JsonFormat,
     JsonMinify,
     JsonEscape,
@@ -52,7 +52,7 @@ pub(crate) enum PaletteCommandId {
 
 impl PaletteCommandId {
     /// Stable string identifier for UI views and diagnostics.
-    pub(crate) const fn as_str(self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::JsonFormat => "json.format",
             Self::JsonMinify => "json.minify",
@@ -398,21 +398,18 @@ const COMMANDS: &[PaletteCommandSpec] = &[
 
 /// Materialized row displayed in the Command Palette after filtering and live previews.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PaletteEntry {
-    pub(crate) id: PaletteCommandId,
-    pub(crate) category: &'static str,
-    pub(crate) label: &'static str,
-    pub(crate) hint: String,
+pub struct PaletteEntry {
+    pub id: PaletteCommandId,
+    pub category: &'static str,
+    pub label: &'static str,
+    pub hint: String,
     /// Optional pure computed preview value (e.g. converted timestamp) copyable with `⌘C`.
-    pub(crate) copy_preview: Option<String>,
+    pub copy_preview: Option<String>,
 }
 
 /// Filter and rank Command Palette entries for `query`, attaching live previews when
 /// `sample_input` (active selection or short block) matches a convertible value.
-pub(crate) fn filter_palette_commands(
-    query: &str,
-    sample_input: Option<&str>,
-) -> Vec<PaletteEntry> {
+pub fn filter_palette_commands(query: &str, sample_input: Option<&str>) -> Vec<PaletteEntry> {
     let trimmed = query.trim().to_lowercase();
     let tokens: Vec<&str> = trimmed.split_whitespace().collect();
 
@@ -532,7 +529,7 @@ fn is_subsequence(needle: &str, haystack: &str) -> bool {
 }
 
 /// Apply a pure text transformation command to `input`.
-pub(crate) fn apply_text_transform(id: PaletteCommandId, input: &str) -> Result<String> {
+pub fn apply_text_transform(id: PaletteCommandId, input: &str) -> Result<String> {
     match id {
         PaletteCommandId::JsonFormat => json_format(input),
         PaletteCommandId::JsonMinify => json_minify(input),
@@ -554,7 +551,7 @@ pub(crate) fn apply_text_transform(id: PaletteCommandId, input: &str) -> Result<
 }
 
 /// Produce text for a generator command (inserted at cursor or replacing selection).
-pub(crate) fn generate_value(id: PaletteCommandId) -> Option<String> {
+pub fn generate_value(id: PaletteCommandId) -> Option<String> {
     match id {
         PaletteCommandId::GenerateUuid => Some(Uuid::new_v4().to_string()),
         PaletteCommandId::InsertTimestampSec => Some(Utc::now().timestamp().to_string()),
@@ -567,21 +564,21 @@ pub(crate) fn generate_value(id: PaletteCommandId) -> Option<String> {
 }
 
 /// Format JSON with 2-space indentation.
-pub(crate) fn json_format(input: &str) -> Result<String> {
+pub fn json_format(input: &str) -> Result<String> {
     let value: serde_json::Value =
         serde_json::from_str(input.trim()).context("内容不是有效的 JSON")?;
     serde_json::to_string_pretty(&value).context("JSON 格式化失败")
 }
 
 /// Minify JSON onto a single compact line.
-pub(crate) fn json_minify(input: &str) -> Result<String> {
+pub fn json_minify(input: &str) -> Result<String> {
     let value: serde_json::Value =
         serde_json::from_str(input.trim()).context("内容不是有效的 JSON")?;
     serde_json::to_string(&value).context("JSON 压缩失败")
 }
 
 /// Escape raw text as a JSON string literal's inner content (without outer quotes).
-pub(crate) fn json_escape(input: &str) -> String {
+pub fn json_escape(input: &str) -> String {
     match serde_json::to_string(input) {
         Ok(quoted) if quoted.len() >= 2 => quoted[1..quoted.len() - 1].to_string(),
         Ok(other) => other,
@@ -590,7 +587,7 @@ pub(crate) fn json_escape(input: &str) -> String {
 }
 
 /// Unescape either a quoted JSON string (`"..."`) or raw JSON-escaped text (`{\"a\":1}`).
-pub(crate) fn json_unescape(input: &str) -> Result<String> {
+pub fn json_unescape(input: &str) -> Result<String> {
     let trimmed = input.trim();
     if trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2 {
         return serde_json::from_str::<String>(trimmed).context("不是有效的 JSON 转义字符串");
@@ -600,7 +597,7 @@ pub(crate) fn json_unescape(input: &str) -> Result<String> {
 }
 
 /// Encode bytes to standard RFC 4648 Base64.
-pub(crate) fn base64_encode(bytes: &[u8]) -> String {
+pub fn base64_encode(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     let (chunks, rem) = bytes.as_chunks::<3>();
@@ -632,7 +629,7 @@ pub(crate) fn base64_encode(bytes: &[u8]) -> String {
 }
 
 /// Decode standard or URL-safe Base64 (with optional padding and whitespace) to UTF-8.
-pub(crate) fn base64_decode_utf8(input: &str) -> Result<String> {
+pub fn base64_decode_utf8(input: &str) -> Result<String> {
     let cleaned: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
     if cleaned.is_empty() {
         return Ok(String::new());
@@ -692,7 +689,7 @@ pub(crate) fn base64_decode_utf8(input: &str) -> Result<String> {
 }
 
 /// Percent-encode a UTF-8 string (RFC 3986 unreserved characters pass through).
-pub(crate) fn url_encode(input: &str) -> String {
+pub fn url_encode(input: &str) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut out = String::with_capacity(input.len());
     for byte in input.bytes() {
@@ -708,7 +705,7 @@ pub(crate) fn url_encode(input: &str) -> String {
 }
 
 /// Percent-decode a URL-encoded UTF-8 string (`+` decodes as space).
-pub(crate) fn url_decode(input: &str) -> Result<String> {
+pub fn url_decode(input: &str) -> Result<String> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut index = 0;
@@ -748,7 +745,7 @@ fn hex_value(byte: u8) -> Option<u8> {
 }
 
 /// Convert a Unix timestamp (10-digit seconds or 13-digit milliseconds) to local datetime.
-pub(crate) fn timestamp_to_local_date(input: &str) -> Result<String> {
+pub fn timestamp_to_local_date(input: &str) -> Result<String> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
         bail!("未检测到时间戳");
@@ -779,7 +776,7 @@ pub(crate) fn timestamp_to_local_date(input: &str) -> Result<String> {
 }
 
 /// Convert a datetime string (RFC 3339, `YYYY-MM-DD HH:MM:SS`, or `YYYY-MM-DD`) to Unix seconds.
-pub(crate) fn date_to_timestamp_secs(input: &str) -> Result<String> {
+pub fn date_to_timestamp_secs(input: &str) -> Result<String> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
         bail!("未检测到日期时间");
@@ -819,7 +816,7 @@ pub(crate) fn date_to_timestamp_secs(input: &str) -> Result<String> {
 }
 
 /// Sort lines ascending or descending while preserving CRLF vs LF line endings.
-pub(crate) fn sort_lines(input: &str, descending: bool) -> String {
+pub fn sort_lines(input: &str, descending: bool) -> String {
     let (sep, trailing) = detect_line_ending(input);
     let mut lines: Vec<&str> = split_logical_lines(input);
     lines.sort();
@@ -830,7 +827,7 @@ pub(crate) fn sort_lines(input: &str, descending: bool) -> String {
 }
 
 /// Remove duplicate lines while preserving the first occurrence order.
-pub(crate) fn dedupe_lines(input: &str) -> String {
+pub fn dedupe_lines(input: &str) -> String {
     let (sep, trailing) = detect_line_ending(input);
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -843,7 +840,7 @@ pub(crate) fn dedupe_lines(input: &str) -> String {
 }
 
 /// Remove empty or whitespace-only lines.
-pub(crate) fn remove_empty_lines(input: &str) -> String {
+pub fn remove_empty_lines(input: &str) -> String {
     let (sep, trailing) = detect_line_ending(input);
     let out: Vec<&str> = split_logical_lines(input)
         .into_iter()
@@ -853,7 +850,7 @@ pub(crate) fn remove_empty_lines(input: &str) -> String {
 }
 
 /// Trim leading and trailing whitespace on every line.
-pub(crate) fn trim_lines(input: &str) -> String {
+pub fn trim_lines(input: &str) -> String {
     let (sep, trailing) = detect_line_ending(input);
     let out: Vec<&str> = split_logical_lines(input)
         .into_iter()

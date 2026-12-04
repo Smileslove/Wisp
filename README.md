@@ -174,6 +174,7 @@ crates/
 ├── wisp-editor/    基于 Ropey 的编辑引擎、选区、撤销栈与窄 Diff 适配层
 ├── wisp-syntax/    70+ 语言定义、Auto 自动检测与主题无关语义 Token 适配层
 ├── wisp-format/    离线格式化注册表（WinC 严格 JSON + dprint 原生 Rust provider）
+├── wisp-tools/     纯领域开发者工具算法（Diff、Math Block、Command Palette 文本转换）
 └── wisp-ui/        原生 CPU 渲染外壳、双岛布局、主题系统、控件与工具箱视图
 assets/               纯 SVG 1.1 品牌矢量源文件、macOS .icns 与预览截图
 scripts/              SVG 图标生成、macOS 打包、上游校验与架构边界检查脚本

@@ -16,15 +16,15 @@ use std::collections::HashMap;
 const MAX_RECURSION_DEPTH: usize = 64;
 
 /// Cached per-block Math evaluation results keyed by block ID and content revision.
-pub(crate) type MathBlockCache = HashMap<String, (u64, Vec<Option<MathLineResult>>)>;
+pub type MathBlockCache = HashMap<String, (u64, Vec<Option<MathLineResult>>)>;
 
 /// Evaluated display & copy values for a single line in a Math Block.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct MathLineResult {
+pub struct MathLineResult {
     /// Formatted annotation shown at the end of the line (e.g. `= 2,560 MB`).
-    pub(crate) display: String,
+    pub display: String,
     /// Clean value copied to the clipboard on click (e.g. `2560 MB` or `103680000`).
-    pub(crate) copy_value: String,
+    pub copy_value: String,
 }
 
 /// Dimension of a physical/computing unit.
@@ -178,7 +178,7 @@ impl Value {
 }
 
 /// Evaluate every line of a Math Block, returning one `Option<MathLineResult>` per line.
-pub(crate) fn evaluate_math_block(content: &str) -> Vec<Option<MathLineResult>> {
+pub fn evaluate_math_block(content: &str) -> Vec<Option<MathLineResult>> {
     let mut vars: HashMap<String, Value> = HashMap::new();
     let mut last_value: Option<Value> = None;
     let mut section_values: Vec<Value> = Vec::new();

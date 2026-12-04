@@ -7,6 +7,7 @@ members = [
     "crates/wisp-syntax",
     "crates/wisp-format",
     "crates/wisp-editor",
+    "crates/wisp-tools",
     "crates/wisp-ui",
     "crates/wisp",
 ]
@@ -44,6 +45,7 @@ winc-syntax = { path = "vendor/winc/crates/winc-syntax" }
 winc-core = { path = "vendor/winc/crates/winc-core" }
 
 # Utilities
+anyhow = "1.0"
 tracing = "0.1"
 tracing-subscriber = "0.3"
 dirs = "5.0"

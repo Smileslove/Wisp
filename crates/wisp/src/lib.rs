@@ -2,17 +2,14 @@
 
 mod autostart;
 pub mod cli;
-mod diff;
 mod format_worker;
 mod hotkey;
-mod math;
 pub mod model;
 pub mod preview;
 mod runtime;
 pub mod save;
 mod shortcuts;
 mod single_instance;
-mod transforms;
 mod tray;
 pub mod ui_bridge;
 

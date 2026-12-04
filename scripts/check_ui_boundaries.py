@@ -35,10 +35,18 @@ def check_dependencies(metadata: dict) -> list[str]:
             errors.append(
                 f"{name}: unexpected direct WinC dependencies: {', '.join(sorted(unexpected_winc))}"
             )
-        if name == "wisp-ui" and dependencies & {"wisp", "wisp-core", "wisp-editor"}:
-            errors.append("wisp-ui: rendering must depend on view contracts, not application/core/editor crates")
-        if name in {"wisp-core", "wisp-editor", "wisp-syntax", "wisp-format"} and dependencies & {"wisp", "wisp-ui"}:
+        if name == "wisp-ui" and dependencies & {"wisp", "wisp-core", "wisp-editor", "wisp-tools"}:
+            errors.append("wisp-ui: rendering must depend on view contracts, not application/core/editor/tools crates")
+        if name in {"wisp-core", "wisp-editor", "wisp-syntax", "wisp-format", "wisp-tools"} and dependencies & {"wisp", "wisp-ui"}:
             errors.append(f"{name}: domain code must not depend on application or UI crates")
+        if name == "wisp-tools" and dependencies & {
+            "winit",
+            "tray-icon",
+            "global-hotkey",
+            "arboard",
+            "dirs",
+        }:
+            errors.append("wisp-tools: pure domain tools must not depend on UI or OS integration crates")
     return errors
 
 
@@ -137,7 +145,7 @@ def check_sources(root: Path) -> list[str]:
                 errors.append(
                     f"{relative}:{line_number}: WinC core types/calls belong only in wisp-format or wisp-editor"
                 )
-            if ui and re.search(r"\bwisp_(?:core|editor)\b", line):
+            if ui and re.search(r"\bwisp_(?:core|editor|tools)\b", line):
                 errors.append(f"{relative}:{line_number}: UI must use its own read-only view contracts")
             if model and re.search(r"\bwisp_ui\b", line):
                 errors.append(f"{relative}:{line_number}: AppModel must not import UI projection types")

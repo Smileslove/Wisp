@@ -1,10 +1,7 @@
 //! Offscreen visual QA using the same WinC renderer and shell draw path as the app.
 
 use crate::cli::{PreviewOptions, PreviewScene};
-use crate::diff::{compute_diff, DiffOptions};
-use crate::math::{evaluate_math_block, MathBlockCache};
 use crate::model::AppModel;
-use crate::transforms::filter_palette_commands;
 use crate::ui_bridge::AppView;
 use anyhow::{bail, Context, Result};
 use std::ffi::OsString;
@@ -12,6 +9,9 @@ use std::fs::{File, OpenOptions};
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use wisp_core::{Block, Config, Document, Workspace};
+use wisp_tools::diff::{compute_diff, DiffOptions};
+use wisp_tools::math::{evaluate_math_block, MathBlockCache};
+use wisp_tools::transforms::filter_palette_commands;
 use wisp_ui::{
     DiffPaneSelection, SettingsChoice, SettingsPage, ShellState, TextPosition, ThemeMode, ToolKind,
     UiAction, UiRenderer,

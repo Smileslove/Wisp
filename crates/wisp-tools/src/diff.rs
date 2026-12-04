@@ -10,20 +10,20 @@ use wisp_syntax::{detect_content, Language, DETECTION_MAX_BYTES};
 
 /// Number of unchanged context lines preserved above and below each diff hunk
 /// when `only_changes` context folding is active.
-pub(crate) const DIFF_CONTEXT_LINES: usize = 3;
+pub const DIFF_CONTEXT_LINES: usize = 3;
 
 /// Options controlling how text differences are computed and filtered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) struct DiffOptions {
+pub struct DiffOptions {
     /// Ignore leading/trailing whitespace differences on each line.
-    pub(crate) ignore_whitespace: bool,
+    pub ignore_whitespace: bool,
     /// Fold long stretches of unchanged lines, keeping 3 lines of context around hunks.
-    pub(crate) only_changes: bool,
+    pub only_changes: bool,
 }
 
 /// Classification of one aligned side-by-side diff row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DiffRowKind {
+pub enum DiffRowKind {
     Equal,
     Added,
     Removed,
@@ -34,31 +34,31 @@ pub(crate) enum DiffRowKind {
 
 /// One aligned side-by-side row in the diff output.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct DiffRow {
-    pub(crate) left_line: Option<usize>,
-    pub(crate) right_line: Option<usize>,
-    pub(crate) left_text: String,
-    pub(crate) right_text: String,
-    pub(crate) kind: DiffRowKind,
+pub struct DiffRow {
+    pub left_line: Option<usize>,
+    pub right_line: Option<usize>,
+    pub left_text: String,
+    pub right_text: String,
+    pub kind: DiffRowKind,
     /// Zero-based Unicode scalar ranges highlighted as removed/changed on the left.
-    pub(crate) left_highlights: Vec<(usize, usize)>,
+    pub left_highlights: Vec<(usize, usize)>,
     /// Zero-based Unicode scalar ranges highlighted as added/changed on the right.
-    pub(crate) right_highlights: Vec<(usize, usize)>,
+    pub right_highlights: Vec<(usize, usize)>,
 }
 
 /// Complete computed diff state ready for UI projection.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct DiffResult {
-    pub(crate) rows: Vec<DiffRow>,
+pub struct DiffResult {
+    pub rows: Vec<DiffRow>,
     /// Row ranges `(start_row, end_row_exclusive)` in `rows` for each contiguous diff hunk.
-    pub(crate) hunk_rows: Vec<(usize, usize)>,
-    pub(crate) added_count: usize,
-    pub(crate) removed_count: usize,
-    pub(crate) modified_count: usize,
-    pub(crate) left_lines: usize,
-    pub(crate) right_lines: usize,
+    pub hunk_rows: Vec<(usize, usize)>,
+    pub added_count: usize,
+    pub removed_count: usize,
+    pub modified_count: usize,
+    pub left_lines: usize,
+    pub right_lines: usize,
     /// Automatically detected canonical language ID (e.g. `"json"`, `"rust"`, `"text"`).
-    pub(crate) language_hint: &'static str,
+    pub language_hint: &'static str,
 }
 
 impl Default for DiffResult {
@@ -78,7 +78,7 @@ impl Default for DiffResult {
 
 /// Compute side-by-side line diff with WinC Myers hunking, word-level inline
 /// highlights, 3-line context folding, and automatic language detection.
-pub(crate) fn compute_diff(left: &str, right: &str, options: DiffOptions) -> DiffResult {
+pub fn compute_diff(left: &str, right: &str, options: DiffOptions) -> DiffResult {
     let left_lines = split_lines(left);
     let right_lines = split_lines(right);
     let left_count = left_lines.len();
