@@ -1,6 +1,9 @@
 # AI Agent & IDE 相关文件
 .codex/
 .claude/
+.gemini/
+.cursor/
+.windsurf/
 AGENTS.md
 CLAUDE.md
 DESIGN.md
@@ -8,6 +11,8 @@ DESIGN.md
 # 本地参考资料、设计与执行记录
 doc/
 docs/
+docker/
+Docker/
 
 # Rust 编译产物
 target/

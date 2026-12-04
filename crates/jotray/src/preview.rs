@@ -1,11 +1,17 @@
 //! Offscreen visual QA using the same WinC renderer and shell draw path as the app.
 
 use crate::cli::{PreviewOptions, PreviewScene};
+use crate::diff::{compute_diff, DiffOptions};
+use crate::math::{evaluate_math_block, MathBlockCache};
 use crate::model::AppModel;
+use crate::transforms::filter_palette_commands;
 use crate::ui_bridge::AppView;
 use anyhow::{bail, Context, Result};
 use jotray_core::{Block, Config, Document, Workspace};
-use jotray_ui::{SettingsChoice, SettingsPage, ShellState, ThemeMode, UiAction, UiRenderer};
+use jotray_ui::{
+    DiffPaneSelection, SettingsChoice, SettingsPage, ShellState, TextPosition, ThemeMode, ToolKind,
+    UiAction, UiRenderer,
+};
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::BufWriter;
@@ -78,6 +84,12 @@ pub fn render_preview(options: &PreviewOptions) -> Result<()> {
             }
             shell.editor_focused = false;
         }
+        PreviewScene::ToolsDiff => {
+            shell.apply_local(UiAction::SelectTool(ToolKind::Diff));
+        }
+        PreviewScene::Palette => {
+            shell.open_palette();
+        }
     }
     let config = Config {
         editor_font_family: options.editor_font.clone(),
@@ -86,7 +98,35 @@ pub fn render_preview(options: &PreviewOptions) -> Result<()> {
         ui_font_size: options.ui_size,
         ..Config::default()
     };
-    let view = AppView::from_config(&model, &config)?;
+    let mut math_cache = MathBlockCache::new();
+    for document in &model.workspace().documents {
+        for block in &document.blocks {
+            if block.language == "math" {
+                math_cache.insert(block.id.clone(), (0, evaluate_math_block(&block.content)));
+            }
+        }
+    }
+    let diff_options = DiffOptions::default();
+    let diff_result = compute_diff(PREVIEW_DIFF_LEFT, PREVIEW_DIFF_RIGHT, diff_options);
+    let palette_entries = filter_palette_commands("", Some("1764840000"));
+
+    let mut view = AppView::from_config(&model, &config)?
+        .with_math_annotations(&math_cache)
+        .with_global_hotkey("⌥Space", None);
+    if options.scene == PreviewScene::ToolsDiff {
+        let caret = TextPosition {
+            line: 2,
+            column: 18,
+        };
+        let sel = DiffPaneSelection {
+            anchor: caret,
+            caret,
+        };
+        view = view.with_diff(&diff_result, diff_options, Some(0), sel, sel);
+    }
+    if options.scene == PreviewScene::Palette {
+        view = view.with_palette(&palette_entries, "当前块");
+    }
     if !shell.draw(&mut renderer, &view, "") {
         bail!("WinC did not produce an offscreen frame");
     }
@@ -97,37 +137,68 @@ pub fn render_preview(options: &PreviewOptions) -> Result<()> {
         .with_context(|| format!("failed to write preview to {}", options.path.display()))
 }
 
+const PREVIEW_DIFF_LEFT: &str = "\
+{
+  \"app\": \"Wisp\",
+  \"theme\": \"night\",
+  \"window\": {
+    \"always_on_top\": true,
+    \"width\": 960,
+    \"height\": 680
+  },
+  \"editor\": {
+    \"tab_size\": 2,
+    \"word_wrap\": false
+  }
+}";
+
+const PREVIEW_DIFF_RIGHT: &str = "\
+{
+  \"app\": \"Wisp\",
+  \"theme\": \"day\",
+  \"window\": {
+    \"always_on_top\": false,
+    \"hide_on_blur\": true,
+    \"width\": 1100,
+    \"height\": 740
+  },
+  \"editor\": {
+    \"tab_size\": 4,
+    \"word_wrap\": true
+  }
+}";
+
 fn preview_model() -> Result<AppModel> {
     let mut workspace = Workspace::new("Preview");
 
-    let mut inbox = Document::new("Inbox");
+    let mut inbox = Document::new("Wisp 工作台");
     inbox.add_block(text_block(
-        "text",
-        "随手记下想法，稍后再整理。 ✨\n\nShip the fast idea before it gets buried.\n\n• Review the renderer migration\n• Capture the API notes\n• Keep the first release focused",
+        "markdown",
+        "## Wisp · 随叫随到的开发者浮窗\n\n快捷键一键呼出，点击其他应用自动隐去；右上角图钉可随时固定置顶。\n• 多块混合语言笔记 · 70+ 语言原生语法高亮\n• 离线格式化 (JSON / JS / TS / Markdown / TOML)",
+    ));
+    inbox.add_block(text_block(
+        "math",
+        "# 发布预算 & 带宽估算\nrequests_per_sec = 420\npayload_kb = 18.5\ndaily_gb = requests_per_sec * payload_kb * 86400 / 1024 / 1024\nmonthly_tb = daily_gb * 30 / 1024",
     ));
     inbox.add_block(text_block(
         "json",
-        "{\n  \"mode\": \"quick-note\",\n  \"local\": true\n}",
-    ));
-    inbox.add_block(text_block(
-        "markdown",
-        "## Later\n\nTry global summon after the native shell is stable.",
+        "{\n  \"app\": \"Wisp\",\n  \"author\": \"smileslove\",\n  \"local_first\": true,\n  \"hotkey\": \"Option+Space\"\n}",
     ));
 
-    let mut snippets = Document::new("Snippets");
+    let mut snippets = Document::new("Rust 片段");
     snippets.add_block(text_block(
         "rust",
-        "fn main() {\n    println!(\"small tools, sharp edges\");\n}",
+        "fn main() {\n    println!(\"Wisp — light as mist, sharp as a blade\");\n}",
     ));
     snippets.add_block(text_block(
         "sql",
         "select title, updated_at\nfrom notes\norder by updated_at desc;",
     ));
 
-    let mut today = Document::new("Today");
+    let mut today = Document::new("今日待办");
     today.add_block(text_block(
         "text",
-        "09:30  Design review\n11:00  Pair on persistence\n15:00  Visual QA at 1× and 2×",
+        "09:30  接口字段对比与联调\n14:00  性能压测与内存采样\n17:30  打包发布 Wisp.app",
     ));
 
     workspace.add_document(inbox);

@@ -31,6 +31,10 @@ pub enum PreviewScene {
     SettingsFonts,
     /// Recoverable empty editor after all tabs close.
     ClosedTabs,
+    /// Unified developer tools workspace showing side-by-side Text Diff.
+    ToolsDiff,
+    /// Command Palette (⌘K) overlay over the active editor.
+    Palette,
 }
 
 /// Offscreen preview settings.
@@ -155,6 +159,8 @@ impl CliOptions {
                         Some("settings-search") => PreviewScene::SettingsSearch,
                         Some("settings-fonts") => PreviewScene::SettingsFonts,
                         Some("closed-tabs") => PreviewScene::ClosedTabs,
+                        Some("tools-diff") => PreviewScene::ToolsDiff,
+                        Some("palette") => PreviewScene::Palette,
                         _ => bail!("unknown preview scene"),
                     };
                 }
@@ -196,7 +202,7 @@ impl CliOptions {
 }
 
 /// CLI usage shown by `--help`.
-pub const USAGE: &str = "Jotray quick notes\n\n\
+pub const USAGE: &str = "Wisp — instant developer scratchpad & workbench\n\n\
 Usage:\n\
   jotray [--data-dir PATH]\n\
   jotray --preview PNG [--light] [--scale 1|2] [--width PX] [--height PX]\n\n\
@@ -204,9 +210,9 @@ Options:\n\
   --data-dir PATH  Use an isolated note store (desktop mode only)\n\
   --preview PNG    Render the real shell offscreen without opening note storage\n\
   --light          Use the day theme for the preview\n\
-  --scene NAME     notes, search, language-menu, line-ending-menu, indent-menu,\n\
-                   settings-appearance, settings-editor, settings-shortcuts, settings-search,\n\
-                   settings-fonts, closed-tabs\n\
+  --scene NAME     notes, search, tools-diff, palette, language-menu, line-ending-menu,\n\
+                   indent-menu, settings-appearance, settings-editor, settings-shortcuts,\n\
+                   settings-search, settings-fonts, closed-tabs\n\
   --editor-font NAME  Preview editor font family\n\
   --ui-font NAME      Preview interface font family\n\
   --editor-size PX    Preview editor font size (10–32, default: 14)\n\
