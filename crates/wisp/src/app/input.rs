@@ -22,6 +22,7 @@ impl WispApp {
 
     pub(super) fn handle_pointer_down(&mut self) -> Result<()> {
         self.action_error = None;
+        self.shell.all_blocks_selected = false;
         let Some((x, y)) = self.pointer else {
             return Ok(());
         };
@@ -106,6 +107,12 @@ impl WispApp {
         }
         if matches!(logical_key, Key::Named(NamedKey::Escape)) {
             self.cancel_ime_composition();
+            if self.shell.all_blocks_selected {
+                self.shell.all_blocks_selected = false;
+                let (line, col) = self.session.model.active_cursor_position();
+                let _ = self.session.model.move_cursor_to(line, col);
+                return Ok(());
+            }
             let was_searching = self.shell.search_focused;
             let was_finding = self.shell.find_is_open();
             self.shell.dismiss_overlays();
@@ -196,9 +203,16 @@ impl WispApp {
         } else {
             usize::from(indent_spaces)
         };
+        let all_selected = self.shell.all_blocks_selected;
+        let mut switched_block = false;
         match logical_key {
             Key::Named(NamedKey::Backspace) => {
-                if cfg!(target_os = "macos") && primary && !alt && !ctrl {
+                if all_selected {
+                    self.shell.all_blocks_selected = false;
+                    self.session.model.clear_all_blocks()?;
+                    self.shell.scroll_y = 0.0;
+                    self.shell.scroll_x = 0.0;
+                } else if cfg!(target_os = "macos") && primary && !alt && !ctrl {
                     self.session.model.delete_to_line_start()?;
                 } else if word_mod {
                     self.session.model.backspace_word(indent_spaces)?;
@@ -207,16 +221,28 @@ impl WispApp {
                 }
             }
             Key::Named(NamedKey::Delete) => {
-                if word_mod {
+                if all_selected {
+                    self.shell.all_blocks_selected = false;
+                    self.session.model.clear_all_blocks()?;
+                    self.shell.scroll_y = 0.0;
+                    self.shell.scroll_x = 0.0;
+                } else if word_mod {
                     self.session.model.delete_word()?;
                 } else {
                     self.session.model.delete()?;
                 }
             }
             Key::Named(NamedKey::Enter) => {
+                if all_selected {
+                    self.shell.all_blocks_selected = false;
+                    self.session.model.clear_all_blocks()?;
+                    self.shell.scroll_y = 0.0;
+                    self.shell.scroll_x = 0.0;
+                }
                 self.session.model.insert_smart_newline(indent_spaces)?;
             }
             Key::Named(NamedKey::Tab) => {
+                self.shell.all_blocks_selected = false;
                 if shift {
                     self.session.model.outdent_selection(indent_spaces)?;
                 } else {
@@ -224,58 +250,55 @@ impl WispApp {
                 }
             }
             Key::Named(NamedKey::ArrowLeft) => {
+                self.shell.all_blocks_selected = false;
                 if cfg!(target_os = "macos") && primary && !alt && !ctrl {
                     self.session.model.move_smart_home(shift)?;
                 } else {
-                    self.session.model.move_left_ext(word_mod, shift)?;
+                    switched_block = self.session.model.move_left_ext(word_mod, shift)?;
                 }
             }
             Key::Named(NamedKey::ArrowRight) => {
+                self.shell.all_blocks_selected = false;
                 if cfg!(target_os = "macos") && primary && !alt && !ctrl {
                     self.session.model.move_line_end(shift)?;
                 } else {
-                    self.session.model.move_right_ext(word_mod, shift)?;
+                    switched_block = self.session.model.move_right_ext(word_mod, shift)?;
                 }
             }
             Key::Named(NamedKey::F7) if !primary => {
                 self.navigate_diff_hunk(!shift);
                 return Ok(());
             }
-            Key::Named(NamedKey::ArrowUp) if self.modifiers.alt_key() && !primary => {
-                self.navigate_diff_hunk(false);
-                return Ok(());
-            }
-            Key::Named(NamedKey::ArrowDown) if self.modifiers.alt_key() && !primary => {
-                self.navigate_diff_hunk(true);
-                return Ok(());
-            }
             Key::Named(NamedKey::ArrowUp) => {
+                self.shell.all_blocks_selected = false;
                 if alt && !primary && !ctrl {
                     if shift {
                         self.session.model.copy_lines(false, indent_spaces)?;
                     } else {
                         self.session.model.move_lines(false)?;
                     }
-                } else if cfg!(target_os = "macos") && primary && !alt && !ctrl {
-                    self.session.model.move_doc_start(shift)?;
+                } else if primary && !alt && (!cfg!(target_os = "macos") || !ctrl) {
+                    switched_block = self.session.model.jump_previous_block(shift)?;
                 } else {
-                    self.session.model.move_vertical_ext(-1, shift, tab_width)?;
+                    switched_block = self.session.model.move_vertical_ext(-1, shift, tab_width)?;
                 }
             }
             Key::Named(NamedKey::ArrowDown) => {
+                self.shell.all_blocks_selected = false;
                 if alt && !primary && !ctrl {
                     if shift {
                         self.session.model.copy_lines(true, indent_spaces)?;
                     } else {
                         self.session.model.move_lines(true)?;
                     }
-                } else if cfg!(target_os = "macos") && primary && !alt && !ctrl {
-                    self.session.model.move_doc_end(shift)?;
+                } else if primary && !alt && (!cfg!(target_os = "macos") || !ctrl) {
+                    switched_block = self.session.model.jump_next_block(shift)?;
                 } else {
-                    self.session.model.move_vertical_ext(1, shift, tab_width)?;
+                    switched_block = self.session.model.move_vertical_ext(1, shift, tab_width)?;
                 }
             }
             Key::Named(NamedKey::Home) => {
+                self.shell.all_blocks_selected = false;
                 if primary {
                     self.session.model.move_doc_start(shift)?;
                 } else {
@@ -283,6 +306,7 @@ impl WispApp {
                 }
             }
             Key::Named(NamedKey::End) => {
+                self.shell.all_blocks_selected = false;
                 if primary {
                     self.session.model.move_doc_end(shift)?;
                 } else {
@@ -290,12 +314,14 @@ impl WispApp {
                 }
             }
             Key::Named(NamedKey::PageUp) => {
+                self.shell.all_blocks_selected = false;
                 let lines = self.shell.editor_page_lines() as isize;
                 self.session
                     .model
                     .move_vertical_ext(-lines, shift, tab_width)?;
             }
             Key::Named(NamedKey::PageDown) => {
+                self.shell.all_blocks_selected = false;
                 let lines = self.shell.editor_page_lines() as isize;
                 self.session
                     .model
@@ -309,14 +335,25 @@ impl WispApp {
                     && !shift
                     && ch.eq_ignore_ascii_case("k") =>
             {
+                self.shell.all_blocks_selected = false;
                 self.session.model.delete_to_line_end()?;
             }
             _ if !alt && !primary && !ctrl => {
                 if let Some(text) = text.filter(|text| !text.is_empty()) {
+                    if all_selected {
+                        self.shell.all_blocks_selected = false;
+                        self.session.model.clear_all_blocks()?;
+                        self.shell.scroll_y = 0.0;
+                        self.shell.scroll_x = 0.0;
+                    }
                     self.session.model.insert_typed(text)?;
                 }
             }
             _ => {}
+        }
+        if switched_block {
+            self.expand_active_block();
+            self.shell.request_reveal_caret();
         }
         self.reset_caret();
         Ok(())
@@ -818,6 +855,12 @@ impl WispApp {
         } else if self.shell.search_focused {
             self.shell.search_insert(&text);
         } else if self.shell.editor_focused && self.session.model.has_open_documents() {
+            if self.shell.all_blocks_selected {
+                self.shell.all_blocks_selected = false;
+                self.session.model.clear_all_blocks()?;
+                self.shell.scroll_y = 0.0;
+                self.shell.scroll_x = 0.0;
+            }
             self.session.model.insert(text)?;
         }
         self.reset_caret();

@@ -63,6 +63,19 @@ impl Document {
         self.blocks.len() - 1
     }
 
+    /// Insert a new block at `index` (clamped to `self.blocks.len()`), keeping
+    /// `current_block_index` pointing to the previously active block when needed.
+    pub fn insert_block(&mut self, index: usize, block: Block) -> usize {
+        let insert_at = index.min(self.blocks.len());
+        let had_blocks = !self.blocks.is_empty();
+        self.blocks.insert(insert_at, block);
+        if had_blocks && insert_at <= self.current_block_index {
+            self.current_block_index += 1;
+        }
+        self.modified_at = Utc::now();
+        insert_at
+    }
+
     /// Add a new block with a specific language
     pub fn add_block_with_language(&mut self, language: impl Into<String>) -> usize {
         let block = Block::new(language);
@@ -245,5 +258,23 @@ mod tests {
         assert_eq!(doc.current_block_index, 2);
         doc.next_block(); // circular wrap
         assert_eq!(doc.current_block_index, 0);
+    }
+
+    #[test]
+    fn test_insert_block_preserves_active_index() {
+        let mut doc = Document::new("Test");
+        doc.add_block_with_language("javascript");
+        doc.add_block_with_language("python");
+        doc.set_current_block(1).unwrap();
+
+        let inserted = doc.insert_block(0, Block::new("rust"));
+        assert_eq!(inserted, 0);
+        assert_eq!(doc.current_block_index, 2);
+        assert_eq!(doc.current_block().unwrap().language, "python");
+
+        let inserted_after = doc.insert_block(3, Block::new("sql"));
+        assert_eq!(inserted_after, 3);
+        assert_eq!(doc.current_block_index, 2);
+        assert_eq!(doc.block_count(), 4);
     }
 }

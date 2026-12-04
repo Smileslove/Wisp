@@ -18,6 +18,7 @@ impl WispApp {
         match action {
             UiAction::ToggleSidebar => self.toggle_sidebar(),
             UiAction::NewDocument => {
+                self.shell.all_blocks_selected = false;
                 self.cancel_ime_composition();
                 self.session.model.new_document()?;
                 self.shell.scroll_y = 0.0;
@@ -25,6 +26,7 @@ impl WispApp {
                 self.shell.editor_focused = true;
             }
             UiAction::SelectDocument(index) => {
+                self.shell.all_blocks_selected = false;
                 self.cancel_ime_composition();
                 if self.session.model.select_document(index)? {
                     self.shell.scroll_y = 0.0;
@@ -33,6 +35,7 @@ impl WispApp {
                 self.shell.editor_focused = true;
             }
             UiAction::SelectBlock(index) => {
+                self.shell.all_blocks_selected = false;
                 self.cancel_ime_composition();
                 self.session.model.select_block(index)?;
                 if let Some(block_id) = self
@@ -48,11 +51,14 @@ impl WispApp {
                 self.shell.editor_focused = true;
             }
             UiAction::NewBlock => {
+                self.shell.all_blocks_selected = false;
                 self.cancel_ime_composition();
                 self.session.model.new_block()?;
                 self.shell.editor_focused = true;
+                self.shell.request_reveal_caret();
             }
             UiAction::DeleteBlock(index) => {
+                self.shell.all_blocks_selected = false;
                 self.cancel_ime_composition();
                 if let Some(block_id) = self
                     .session

@@ -1148,6 +1148,8 @@ pub struct ShellState {
     pub sidebar_scroll_y: f32,
     /// Whether keyboard input currently belongs to the editor.
     pub editor_focused: bool,
+    /// Whether the second-stage `Cmd+A` / `Ctrl+A` whole-note selection is active.
+    pub all_blocks_selected: bool,
     /// Whether the blinking caret is in its visible phase.
     pub caret_visible: bool,
     /// Current IME composition, if any.
@@ -1205,6 +1207,7 @@ impl ShellState {
             scroll_x: 0.0,
             sidebar_scroll_y: 0.0,
             editor_focused: true,
+            all_blocks_selected: false,
             caret_visible: true,
             preedit: None,
             sidebar_view: SidebarView::Notes,

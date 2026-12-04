@@ -241,24 +241,199 @@ impl AppModel {
         Ok(index)
     }
 
-    /// Add and select a block in the active note.
-    pub fn new_block(&mut self) -> Result<usize> {
+    /// Insert and select `block` at `index` in the active note.
+    fn insert_block_at(&mut self, index: usize, block: Block) -> Result<usize> {
         self.sync_active_block()?;
-        let document_index = self.workspace.current_document_index;
         let document = self
             .workspace
             .current_document_mut()
             .context("workspace has no active note")?;
-        let index = document.add_block(Block::new_auto());
-        let block_id = document.blocks[index].id.clone();
+        let inserted = document.insert_block(index, block);
         document
-            .set_current_block(index)
+            .set_current_block(inserted)
             .context("failed to select the new block")?;
-        self.block_indices.insert(block_id, (document_index, index));
+        self.rebuild_indices();
+        self.active_unsynced = false;
         self.ensure_current_editor()?;
         self.ensure_open_current();
         self.mark_content_changed()?;
-        Ok(index)
+        Ok(inserted)
+    }
+
+    /// Add and select a new empty block at the end of the active note.
+    pub fn new_block(&mut self) -> Result<usize> {
+        self.new_block_at_end()
+    }
+
+    /// Add and select a new empty block after the currently active block.
+    pub fn new_block_after_current(&mut self) -> Result<usize> {
+        let next_index = self
+            .workspace
+            .current_document()
+            .context("workspace has no active note")?
+            .current_block_index
+            + 1;
+        self.insert_block_at(next_index, Block::new_auto())
+    }
+
+    /// Add and select a new empty block before the currently active block.
+    pub fn new_block_before_current(&mut self) -> Result<usize> {
+        let current_index = self
+            .workspace
+            .current_document()
+            .context("workspace has no active note")?
+            .current_block_index;
+        self.insert_block_at(current_index, Block::new_auto())
+    }
+
+    /// Add and select a new empty block at the start of the active note.
+    pub fn new_block_at_start(&mut self) -> Result<usize> {
+        self.insert_block_at(0, Block::new_auto())
+    }
+
+    /// Add and select a new empty block at the end of the active note.
+    pub fn new_block_at_end(&mut self) -> Result<usize> {
+        let len = self
+            .workspace
+            .current_document()
+            .context("workspace has no active note")?
+            .blocks
+            .len();
+        self.insert_block_at(len, Block::new_auto())
+    }
+
+    /// Split the active block at the current cursor position. Content before the cursor
+    /// stays in the original block; content after the cursor moves into a newly inserted
+    /// block immediately below (inheriting language settings), with cursor at `(0, 0)`.
+    pub fn split_current_block_at_cursor(&mut self) -> Result<usize> {
+        self.sync_active_block()?;
+        let cursor_char = {
+            let editor = self.editor()?;
+            editor.position_to_offset(editor.selection.end)
+        };
+        let (current_index, old_id, old_lang, old_mode, before, after) = {
+            let document = self
+                .workspace
+                .current_document()
+                .context("workspace has no active note")?;
+            let index = document.current_block_index;
+            let block = document
+                .blocks
+                .get(index)
+                .context("active note has no current block")?;
+            let byte_pos = block
+                .content
+                .char_indices()
+                .nth(cursor_char)
+                .map_or(block.content.len(), |(byte, _)| byte);
+            let before = block.content[..byte_pos].to_owned();
+            let raw_after = &block.content[byte_pos..];
+            let after = raw_after
+                .strip_prefix("\r\n")
+                .or_else(|| raw_after.strip_prefix('\n'))
+                .unwrap_or(raw_after)
+                .to_owned();
+            (
+                index,
+                block.id.clone(),
+                block.language.clone(),
+                block.language_mode,
+                before,
+                after,
+            )
+        };
+
+        // Update original block with the prefix and mark it dirty for incremental saves.
+        if let Some(block) = self
+            .workspace
+            .current_document_mut()
+            .and_then(|doc| doc.blocks.get_mut(current_index))
+        {
+            block.set_content(before);
+        }
+        self.editors.remove(&old_id);
+        self.mark_metadata_changed();
+        self.block_revisions.insert(old_id.clone(), self.revision);
+        self.dirty_blocks.insert(old_id.clone(), self.revision);
+        if old_mode == LanguageMode::Auto {
+            self.pending_language_detections.insert(old_id);
+            self.language_detection_revision += 1;
+        }
+
+        let mut new_block = match old_mode {
+            LanguageMode::Auto => Block::new_auto(),
+            LanguageMode::Manual => Block::new(old_lang),
+        };
+        new_block.set_content(after);
+
+        let inserted = self.insert_block_at(current_index + 1, new_block)?;
+        self.editor_mut()?.move_cursor_to((0, 0));
+        Ok(inserted)
+    }
+
+    /// Merge the active block into the immediately preceding block and delete the active
+    /// block. Keeps the previous block's language and places the cursor at the join point.
+    pub fn merge_current_block_with_previous(&mut self) -> Result<bool> {
+        let current_index = {
+            let Some(document) = self.workspace.current_document() else {
+                return Ok(false);
+            };
+            document.current_block_index
+        };
+        if current_index == 0 {
+            return Ok(false);
+        }
+        self.sync_active_block()?;
+
+        let prev_index = current_index - 1;
+        let (prev_id, prev_mode, merged_content, join_char_offset) = {
+            let document = self
+                .workspace
+                .current_document()
+                .context("workspace has no active note")?;
+            let prev = &document.blocks[prev_index];
+            let curr = &document.blocks[current_index];
+            let prev_chars = prev.content.chars().count();
+            let (merged, join_offset) = match (prev.content.is_empty(), curr.content.is_empty()) {
+                (false, false) => (
+                    format!("{}\n{}", prev.content, curr.content),
+                    prev_chars + 1,
+                ),
+                (true, _) => (curr.content.clone(), 0),
+                (false, true) => (prev.content.clone(), prev_chars),
+            };
+            (prev.id.clone(), prev.language_mode, merged, join_offset)
+        };
+
+        let removed = {
+            let document = self
+                .workspace
+                .current_document_mut()
+                .context("workspace has no active note")?;
+            document.blocks[prev_index].set_content(merged_content);
+            let removed = document
+                .remove_block(current_index)
+                .with_context(|| format!("failed to remove merged block {current_index}"))?;
+            document
+                .set_current_block(prev_index)
+                .context("failed to select previous block after merge")?;
+            removed
+        };
+
+        self.purge_block_state(&removed.id);
+        self.removed_block_ids.insert(removed.id);
+        self.editors.remove(&prev_id);
+        self.rebuild_indices();
+        self.active_unsynced = false;
+        self.ensure_current_editor()?;
+        let _ = self
+            .editor_mut()?
+            .set_selection_offsets(wisp_editor::CharSelection::cursor(join_char_offset));
+        self.mark_content_changed()?;
+        if prev_mode == LanguageMode::Auto {
+            self.queue_active_language_detection();
+        }
+        Ok(true)
     }
 
     /// Delete a block in the active note. When only one block remains, clear
@@ -867,6 +1042,133 @@ impl AppModel {
     pub fn move_doc_end(&mut self, extend: bool) -> Result<()> {
         self.editor_mut()?.move_doc_end(extend);
         Ok(())
+    }
+
+    /// Two-step jump toward the previous block (`⌘↑` / `Ctrl+Up`):
+    /// - When extending selection (`Shift`), stays inside the active block (`move_doc_start(true)`).
+    /// - Otherwise, if not already at `(0, 0)`, jumps to the start of the active block.
+    /// - If already at `(0, 0)` and a previous block exists, switches to the previous block's start.
+    ///
+    /// Returns `true` when the active block changed.
+    pub fn jump_previous_block(&mut self, extend: bool) -> Result<bool> {
+        if extend {
+            self.move_doc_start(true)?;
+            return Ok(false);
+        }
+        let at_start = {
+            let editor = self.editor()?;
+            editor.selection.is_cursor() && editor.selection.end == (0, 0)
+        };
+        if !at_start {
+            self.move_doc_start(false)?;
+            return Ok(false);
+        }
+        let current_block = self
+            .workspace
+            .current_document()
+            .context("workspace has no active note")?
+            .current_block_index;
+        if current_block == 0 {
+            return Ok(false);
+        }
+        self.select_block(current_block - 1)?;
+        self.editor_mut()?.move_cursor_to((0, 0));
+        Ok(true)
+    }
+
+    /// Two-step jump toward the next block (`⌘↓` / `Ctrl+Down`):
+    /// - When extending selection (`Shift`), stays inside the active block (`move_doc_end(true)`).
+    /// - Otherwise, if not already at the end of the active block, jumps to its end.
+    /// - If already at the end and a next block exists, switches to the next block's end.
+    ///
+    /// Returns `true` when the active block changed.
+    pub fn jump_next_block(&mut self, extend: bool) -> Result<bool> {
+        if extend {
+            self.move_doc_end(true)?;
+            return Ok(false);
+        }
+        let at_end = {
+            let editor = self.editor()?;
+            editor.selection.is_cursor()
+                && editor.position_to_offset(editor.selection.end) == editor.content.len_chars()
+        };
+        if !at_end {
+            self.move_doc_end(false)?;
+            return Ok(false);
+        }
+        let (current_block, block_count) = {
+            let document = self
+                .workspace
+                .current_document()
+                .context("workspace has no active note")?;
+            (document.current_block_index, document.blocks.len())
+        };
+        if current_block + 1 >= block_count {
+            return Ok(false);
+        }
+        self.select_block(current_block + 1)?;
+        self.editor_mut()?.move_to_end();
+        Ok(true)
+    }
+
+    /// Whether the active block's entire content is currently selected (or the block is empty).
+    pub fn is_active_block_fully_selected(&self) -> Result<bool> {
+        let editor = self.editor()?;
+        let len = editor.content.len_chars();
+        if len == 0 {
+            return Ok(true);
+        }
+        let (start, end) = editor.selection.range();
+        Ok(editor.position_to_offset(start) == 0 && editor.position_to_offset(end) == len)
+    }
+
+    /// Number of blocks in the active note (0 when no note is open).
+    pub fn active_document_block_count(&self) -> usize {
+        self.workspace
+            .current_document()
+            .map_or(0, |doc| doc.blocks.len())
+    }
+
+    /// Concatenate every block's up-to-date text in the active note, separated by blank lines.
+    pub fn all_blocks_text(&mut self) -> Result<String> {
+        self.sync_active_block()?;
+        let Some(document) = self.workspace.current_document() else {
+            return Ok(String::new());
+        };
+        Ok(document
+            .blocks
+            .iter()
+            .map(|block| block.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n"))
+    }
+
+    /// Clear every block in the active note, leaving a single empty auto-detected block.
+    pub fn clear_all_blocks(&mut self) -> Result<bool> {
+        if self.workspace.current_document().is_none() {
+            return Ok(false);
+        }
+        self.sync_active_block()?;
+        let removed_ids: Vec<String> = {
+            let document = self
+                .workspace
+                .current_document_mut()
+                .context("workspace has no active note")?;
+            let ids = document.blocks.iter().map(|b| b.id.clone()).collect();
+            document.blocks.clear();
+            document.add_block(Block::new_auto());
+            document.current_block_index = 0;
+            ids
+        };
+        for id in removed_ids {
+            self.purge_block_state(&id);
+            self.removed_block_ids.insert(id);
+        }
+        self.rebuild_indices();
+        self.active_unsynced = false;
+        self.ensure_current_editor()?;
+        self.mark_content_changed()?;
+        Ok(true)
     }
 
     /// Insert user-typed text with auto-pairing, selection wrapping, and closing-delimiter skip.

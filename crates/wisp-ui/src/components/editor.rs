@@ -603,6 +603,19 @@ pub(super) fn draw_blocks(
             if block_rect.bottom() > viewport.y && block_rect.y < viewport.bottom() {
                 let block_background = block_fill(palette, block_index);
                 frame.rect_clipped(block_rect, block_background, 0.0, viewport);
+                if state.all_blocks_selected {
+                    let selection_color = if state.editor_focused {
+                        palette.selection
+                    } else {
+                        palette.selection_inactive
+                    };
+                    frame.rect_clipped(
+                        block_rect.intersect(text_clip),
+                        selection_color,
+                        0.0,
+                        viewport,
+                    );
+                }
                 if let Some((gutter, gutter_separator)) =
                     block_gutter_rects(block_rect, columns, options.show_line_numbers)
                 {
@@ -713,13 +726,31 @@ pub(super) fn draw_blocks(
         );
         let new_block_baseline =
             centered_baseline(frame, FontKind::Ui, layout.metrics.ui_font_small, new_block);
+        let new_block_label = "New block";
+        let new_block_label_x = new_block.x + layout.metrics.scale(24.0);
         frame.text(
             FontKind::Ui,
             layout.metrics.ui_font_small,
-            new_block.x + layout.metrics.scale(24.0),
+            new_block_label_x,
             new_block_baseline,
-            "New block",
+            new_block_label,
             palette.text_dim,
+            viewport,
+        );
+        let shortcut_hint = if cfg!(target_os = "macos") {
+            "⌘↵"
+        } else {
+            "Ctrl+Enter"
+        };
+        let label_width =
+            frame.measure(FontKind::Ui, layout.metrics.ui_font_small, new_block_label);
+        frame.text(
+            FontKind::Ui,
+            layout.metrics.ui_font_small,
+            new_block_label_x + label_width + layout.metrics.scale(8.0),
+            new_block_baseline,
+            shortcut_hint,
+            palette.gutter_text,
             viewport,
         );
         push_clipped_hit(&mut output.hits, new_block, viewport, HitTarget::NewBlock);
@@ -1174,21 +1205,23 @@ fn draw_block_lines(
             }
 
             let is_last_segment = seg_index + 1 == segments.len();
-            if let Some(editor) = editor.filter(|_| active) {
-                draw_selection(
-                    frame,
-                    row,
-                    text_origin,
-                    positions,
-                    segment,
-                    is_last_segment,
-                    line_index,
-                    positions.len().saturating_sub(1),
-                    editor.selection,
-                    state.editor_focused,
-                    palette,
-                    text_clip,
-                );
+            if !state.all_blocks_selected {
+                if let Some(editor) = editor.filter(|_| active) {
+                    draw_selection(
+                        frame,
+                        row,
+                        text_origin,
+                        positions,
+                        segment,
+                        is_last_segment,
+                        line_index,
+                        positions.len().saturating_sub(1),
+                        editor.selection,
+                        state.editor_focused,
+                        palette,
+                        text_clip,
+                    );
+                }
             }
 
             if options.show_line_numbers && seg_index == 0 {
@@ -1282,7 +1315,11 @@ fn draw_block_lines(
                 }
             }
 
-            if current && state.editor_focused && active_seg_index == Some(seg_index) {
+            if current
+                && state.editor_focused
+                && !state.all_blocks_selected
+                && active_seg_index == Some(seg_index)
+            {
                 let caret_x = text_origin + (positions[caret_col] - segment.start_x);
                 if caret_x >= text_clip.x - 1.0 && caret_x <= text_clip.right() + 1.0 {
                     *caret_rect =

@@ -1540,3 +1540,240 @@ fn diff_tool_supports_inline_cursor_positioning_editing_undo_and_live_recompute(
     assert_eq!(app.tools.diff.pane_selection(DiffPane::Right).caret.line, 0);
     Ok(())
 }
+
+#[test]
+fn block_enter_family_creates_splits_and_merges_blocks() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let session = PersistentSession::load(Some(directory.path()))?;
+    let mut app = WispApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+
+    // Seed block 0 with manual rust language and two lines, then split at end of line 0.
+    app.apply_ui_action(UiAction::SetLanguage("rust"))?;
+    app.session.model.insert("fn a() {}\nfn b() {}")?;
+    app.session.model.move_cursor_to(0, 9)?;
+
+    app.run_command(Command::SplitBlock)?;
+    {
+        let doc = app.session.model.workspace().current_document().unwrap();
+        assert_eq!(doc.blocks.len(), 2);
+        assert_eq!(doc.current_block_index, 1);
+        assert_eq!(doc.blocks[0].content, "fn a() {}");
+        assert_eq!(doc.blocks[0].language, "rust");
+        assert_eq!(doc.blocks[1].language, "rust");
+        assert_eq!(app.session.model.editor()?.get_content(), "fn b() {}");
+        assert_eq!(app.session.model.active_cursor_position(), (0, 0));
+    }
+
+    // NewBlockBefore inserts before block 1 (so at index 1, shifting "fn b() {}" to index 2).
+    app.run_command(Command::NewBlockBefore)?;
+    app.session.model.insert("middle")?;
+    assert_eq!(
+        app.session
+            .model
+            .workspace()
+            .current_document()
+            .unwrap()
+            .current_block_index,
+        1
+    );
+
+    // NewBlockAfter inserts after block 1 (index 2).
+    app.run_command(Command::NewBlockAfter)?;
+    app.session.model.insert("after-middle")?;
+    assert_eq!(
+        app.session
+            .model
+            .workspace()
+            .current_document()
+            .unwrap()
+            .current_block_index,
+        2
+    );
+
+    // NewBlockAtStart inserts at index 0; NewBlockAtEnd appends at the end.
+    app.run_command(Command::NewBlockAtStart)?;
+    app.session.model.insert("first")?;
+    app.run_command(Command::NewBlockAtEnd)?;
+    app.session.model.insert("last")?;
+    {
+        let doc = app.session.model.workspace().current_document().unwrap();
+        assert_eq!(doc.blocks.len(), 6);
+        assert_eq!(app.session.model.block_text(0)?.as_deref(), Some("first"));
+        assert_eq!(
+            app.session.model.block_text(1)?.as_deref(),
+            Some("fn a() {}")
+        );
+        assert_eq!(app.session.model.block_text(2)?.as_deref(), Some("middle"));
+        assert_eq!(
+            app.session.model.block_text(3)?.as_deref(),
+            Some("after-middle")
+        );
+        assert_eq!(
+            app.session.model.block_text(4)?.as_deref(),
+            Some("fn b() {}")
+        );
+        assert_eq!(app.session.model.block_text(5)?.as_deref(), Some("last"));
+    }
+
+    // MergeBlockWithPrevious merges "last" into "fn b() {}" and places cursor at join point.
+    app.run_command(Command::MergeBlockWithPrevious)?;
+    {
+        let doc = app.session.model.workspace().current_document().unwrap();
+        assert_eq!(doc.blocks.len(), 5);
+        assert_eq!(doc.current_block_index, 4);
+        assert_eq!(app.session.model.editor()?.get_content(), "fn b() {}\nlast");
+        assert_eq!(app.session.model.active_cursor_position(), (1, 0));
+    }
+
+    // ToggleBlockCollapse and OpenLanguageMenu commands work directly on the active block.
+    let active_id = app
+        .session
+        .model
+        .workspace()
+        .current_document()
+        .unwrap()
+        .current_block()
+        .unwrap()
+        .id
+        .clone();
+    app.run_command(Command::ToggleBlockCollapse)?;
+    assert!(app.shell.is_block_collapsed(&active_id));
+    app.run_command(Command::ToggleBlockCollapse)?;
+    assert!(!app.shell.is_block_collapsed(&active_id));
+
+    app.run_command(Command::OpenLanguageMenu)?;
+    assert!(app.shell.language_menu_is_open());
+    Ok(())
+}
+
+#[test]
+fn two_stage_block_jump_and_select_all_whole_note_flow() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let session = PersistentSession::load(Some(directory.path()))?;
+    let mut app = WispApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+
+    app.session.model.insert("alpha\nbeta")?;
+    app.run_command(Command::NewBlockAfter)?;
+    app.session.model.insert("gamma\ndelta")?;
+
+    // Collapse block 0, then two-stage Cmd/Ctrl+Up from block 1's end:
+    // 1st jump moves to block 1 start; 2nd jump crosses to block 0 and auto-expands it.
+    let block0_id = app
+        .session
+        .model
+        .workspace()
+        .current_document()
+        .unwrap()
+        .blocks[0]
+        .id
+        .clone();
+    app.apply_ui_action(UiAction::ToggleCollapseBlock(0))?;
+    assert!(app.shell.is_block_collapsed(&block0_id));
+
+    let primary = if cfg!(target_os = "macos") {
+        ModifiersState::SUPER
+    } else {
+        ModifiersState::CONTROL
+    };
+    app.modifiers = primary;
+    app.handle_key_input(
+        &Key::Named(NamedKey::ArrowUp),
+        PhysicalKey::Code(KeyCode::ArrowUp),
+        None,
+    )?;
+    assert_eq!(
+        app.session
+            .model
+            .workspace()
+            .current_document()
+            .unwrap()
+            .current_block_index,
+        1
+    );
+    assert_eq!(app.session.model.active_cursor_position(), (0, 0));
+
+    app.handle_key_input(
+        &Key::Named(NamedKey::ArrowUp),
+        PhysicalKey::Code(KeyCode::ArrowUp),
+        None,
+    )?;
+    assert_eq!(
+        app.session
+            .model
+            .workspace()
+            .current_document()
+            .unwrap()
+            .current_block_index,
+        0
+    );
+    assert!(!app.shell.is_block_collapsed(&block0_id));
+
+    // Two-stage Cmd/Ctrl+Down returns to block 0 end, then crosses to block 1 end.
+    app.handle_key_input(
+        &Key::Named(NamedKey::ArrowDown),
+        PhysicalKey::Code(KeyCode::ArrowDown),
+        None,
+    )?;
+    assert_eq!(
+        app.session
+            .model
+            .workspace()
+            .current_document()
+            .unwrap()
+            .current_block_index,
+        0
+    );
+    app.handle_key_input(
+        &Key::Named(NamedKey::ArrowDown),
+        PhysicalKey::Code(KeyCode::ArrowDown),
+        None,
+    )?;
+    assert_eq!(
+        app.session
+            .model
+            .workspace()
+            .current_document()
+            .unwrap()
+            .current_block_index,
+        1
+    );
+    app.modifiers = ModifiersState::empty();
+
+    // Two-stage Cmd/Ctrl+A: 1st selects only active block; 2nd selects whole note.
+    app.run_command(Command::SelectAll)?;
+    assert!(!app.shell.all_blocks_selected);
+    assert_eq!(
+        app.session.model.selected_text()?.as_deref(),
+        Some("gamma\ndelta")
+    );
+
+    app.run_command(Command::SelectAll)?;
+    assert!(app.shell.all_blocks_selected);
+    assert_eq!(
+        app.session.model.all_blocks_text()?,
+        "alpha\nbeta\n\ngamma\ndelta"
+    );
+
+    // Escape cancels whole-note selection without deleting content.
+    app.handle_key_input(
+        &Key::Named(NamedKey::Escape),
+        PhysicalKey::Code(KeyCode::Escape),
+        None,
+    )?;
+    assert!(!app.shell.all_blocks_selected);
+    assert_eq!(app.session.model.active_document_block_count(), 2);
+
+    // Backspace while whole-note selected clears the note down to one empty block.
+    app.run_command(Command::SelectAll)?;
+    app.run_command(Command::SelectAll)?;
+    assert!(app.shell.all_blocks_selected);
+    app.handle_key_input(
+        &Key::Named(NamedKey::Backspace),
+        PhysicalKey::Code(KeyCode::Backspace),
+        None,
+    )?;
+    assert!(!app.shell.all_blocks_selected);
+    assert_eq!(app.session.model.active_document_block_count(), 1);
+    assert_eq!(app.session.model.editor()?.get_content(), "");
+    Ok(())
+}

@@ -231,7 +231,23 @@ impl WispApp {
         Ok(())
     }
 
+    pub(super) fn expand_active_block(&mut self) {
+        if let Some(block_id) = self
+            .session
+            .model
+            .workspace()
+            .current_document()
+            .and_then(|doc| doc.current_block())
+            .map(|b| b.id.clone())
+        {
+            self.shell.expand_block(&block_id);
+        }
+    }
+
     pub(super) fn run_command(&mut self, command: Command) -> Result<()> {
+        if !matches!(command, Command::SelectAll | Command::Copy) {
+            self.shell.all_blocks_selected = false;
+        }
         match command {
             Command::Palette => self.open_palette(),
             Command::Settings => self.apply_ui_action(UiAction::ToggleSettingsMenu)?,
@@ -248,8 +264,56 @@ impl WispApp {
                 let index = self.session.model.workspace().current_document_index;
                 self.apply_ui_action(UiAction::StartRenameDocument(index))?;
             }
-            Command::NewBlock if self.session.model.has_open_documents() => {
+            Command::NewBlockAfter if self.session.model.has_open_documents() => {
+                self.cancel_ime_composition();
+                self.session.model.new_block_after_current()?;
+                self.shell.editor_focused = true;
+                self.shell.request_reveal_caret();
+            }
+            Command::NewBlockBefore if self.session.model.has_open_documents() => {
+                self.cancel_ime_composition();
+                self.session.model.new_block_before_current()?;
+                self.shell.editor_focused = true;
+                self.shell.request_reveal_caret();
+            }
+            Command::NewBlockAtEnd if self.session.model.has_open_documents() => {
                 self.apply_ui_action(UiAction::NewBlock)?;
+            }
+            Command::NewBlockAtStart if self.session.model.has_open_documents() => {
+                self.cancel_ime_composition();
+                self.session.model.new_block_at_start()?;
+                self.shell.scroll_y = 0.0;
+                self.shell.editor_focused = true;
+                self.shell.request_reveal_caret();
+            }
+            Command::SplitBlock if self.session.model.has_open_documents() => {
+                self.cancel_ime_composition();
+                self.session.model.split_current_block_at_cursor()?;
+                self.expand_active_block();
+                self.shell.editor_focused = true;
+                self.shell.request_reveal_caret();
+            }
+            Command::MergeBlockWithPrevious if self.session.model.has_open_documents() => {
+                self.cancel_ime_composition();
+                if self.session.model.merge_current_block_with_previous()? {
+                    self.expand_active_block();
+                    self.shell.editor_focused = true;
+                    self.shell.request_reveal_caret();
+                }
+            }
+            Command::ToggleBlockCollapse if self.session.model.has_open_documents() => {
+                if let Some(index) = self
+                    .session
+                    .model
+                    .workspace()
+                    .current_document()
+                    .map(|document| document.current_block_index)
+                {
+                    self.apply_ui_action(UiAction::ToggleCollapseBlock(index))?;
+                }
+            }
+            Command::OpenLanguageMenu if self.session.model.has_open_documents() => {
+                self.apply_ui_action(UiAction::ToggleLanguageMenu)?;
             }
             Command::DeleteBlock if self.session.model.has_open_documents() => {
                 if let Some(index) = self
@@ -307,7 +371,17 @@ impl WispApp {
                     Command::Redo => {
                         self.session.model.redo()?;
                     }
-                    Command::SelectAll => self.session.model.select_all()?,
+                    Command::SelectAll => {
+                        if self.shell.all_blocks_selected {
+                            // Keep whole-note selection active on repeated Cmd+A / Ctrl+A.
+                        } else if self.session.model.active_document_block_count() > 1
+                            && self.session.model.is_active_block_fully_selected()?
+                        {
+                            self.shell.all_blocks_selected = true;
+                        } else {
+                            self.session.model.select_all()?;
+                        }
+                    }
                     Command::Copy => self.copy_selection()?,
                     Command::Cut => self.cut_selection()?,
                     Command::Paste => self.paste()?,
@@ -596,6 +670,14 @@ impl WispApp {
     }
 
     pub(super) fn copy_selection(&mut self) -> Result<()> {
+        if self.shell.all_blocks_selected {
+            let text = self.session.model.all_blocks_text()?;
+            self.clipboard_mut()?
+                .set_text(text)
+                .context("clipboard rejected copied text")?;
+            self.clipboard_whole_line = None;
+            return Ok(());
+        }
         let Some((text, whole_line)) = self.session.model.copy_selection_or_line()? else {
             return Ok(());
         };
@@ -607,6 +689,18 @@ impl WispApp {
     }
 
     pub(super) fn cut_selection(&mut self) -> Result<()> {
+        if self.shell.all_blocks_selected {
+            let text = self.session.model.all_blocks_text()?;
+            self.clipboard_mut()?
+                .set_text(text)
+                .context("clipboard rejected cut text")?;
+            self.clipboard_whole_line = None;
+            self.session.model.clear_all_blocks()?;
+            self.shell.all_blocks_selected = false;
+            self.shell.scroll_y = 0.0;
+            self.shell.scroll_x = 0.0;
+            return Ok(());
+        }
         let Some((text, whole_line)) = self.session.model.copy_selection_or_line()? else {
             return Ok(());
         };
@@ -628,6 +722,14 @@ impl WispApp {
             .clipboard_mut()?
             .get_text()
             .context("clipboard does not contain readable text")?;
+        if self.shell.all_blocks_selected {
+            self.session.model.clear_all_blocks()?;
+            self.shell.all_blocks_selected = false;
+            self.shell.scroll_y = 0.0;
+            self.shell.scroll_x = 0.0;
+            self.session.model.insert(text)?;
+            return Ok(());
+        }
         let is_cursor = self
             .session
             .model
