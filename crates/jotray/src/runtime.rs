@@ -8,11 +8,12 @@ use crate::hotkey::{self, GlobalHotkeyController, HotkeyDispatchState};
 use crate::model::{LineEnding as ModelLineEnding, PersistentSession};
 use crate::save::SaveWorker;
 use crate::shortcuts::{self, Command};
+use crate::single_instance::{InstanceAcquire, PendingSingleInstance};
 use crate::tray::{TrayAction, TrayController};
 use crate::ui_bridge::{model_indent, model_line_ending, AppView};
 use anyhow::{bail, Context, Result};
 use arboard::Clipboard;
-use jotray_core::LanguageMode;
+use jotray_core::{LanguageMode, Storage};
 use jotray_editor::{CharSelection as EditorCharSelection, EditBatch, TextEdit};
 use jotray_format::{
     map_selection, CancellationToken, CharSelection as FormatSelection, FormatError, FormatOutcome,
@@ -45,11 +46,31 @@ const SIDEBAR_GRAB: f32 = 6.0;
 
 /// Run the desktop application using an optional isolated data directory.
 pub fn run_desktop(data_dir: Option<PathBuf>) -> Result<()> {
+    let instance_dir = match &data_dir {
+        Some(path) => path.clone(),
+        None => Storage::default_path().context("failed to resolve Jotray data directory")?,
+    };
+    let pending_instance = match PendingSingleInstance::acquire(&instance_dir)? {
+        InstanceAcquire::Primary(pending) => pending,
+        InstanceAcquire::AlreadyRunning { notified } => {
+            tracing::info!(
+                notified,
+                data_dir = %instance_dir.display(),
+                "Jotray is already running; activated existing instance and exiting"
+            );
+            return Ok(());
+        }
+    };
+
     let session = PersistentSession::load(data_dir.as_deref())?;
     let event_loop = EventLoop::<AppEvent>::with_user_event()
         .build()
         .context("failed to create the native event loop")?;
     let proxy = event_loop.create_proxy();
+    let activate_proxy = proxy.clone();
+    let _single_instance_guard = pending_instance.start_listener(move || {
+        let _ = activate_proxy.send_event(AppEvent::ActivateInstance);
+    })?;
     let save_proxy = proxy.clone();
     let worker = SaveWorker::new(move || {
         let _ = save_proxy.send_event(AppEvent::SaveComplete);
@@ -107,6 +128,7 @@ enum AppEvent {
     FormatComplete,
     FontsLoaded,
     GlobalHotkeyToggle,
+    ActivateInstance,
     Tray(TrayAction),
 }
 
@@ -2134,6 +2156,9 @@ impl ApplicationHandler<AppEvent> for JotrayApp {
                 if !self.shell.is_recording_hotkey() {
                     self.toggle_window();
                 }
+            }
+            AppEvent::ActivateInstance => {
+                self.show_window();
             }
             AppEvent::Tray(action) => self.handle_tray_action(event_loop, action),
         }

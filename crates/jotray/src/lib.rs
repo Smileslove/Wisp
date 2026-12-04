@@ -8,6 +8,7 @@ pub mod preview;
 mod runtime;
 pub mod save;
 mod shortcuts;
+mod single_instance;
 mod tray;
 pub mod ui_bridge;
 
