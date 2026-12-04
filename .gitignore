@@ -16,6 +16,7 @@ Docker/
 
 # Rust 编译产物
 target/
+dist/
 Cargo.lock
 *.rlib
 *.rmeta

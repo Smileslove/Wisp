@@ -41,7 +41,7 @@ fn entry_path() -> Result<PathBuf> {
     #[cfg(target_os = "linux")]
     {
         let config_dir = dirs::config_dir().context("无法确定 XDG 配置目录")?;
-        Ok(config_dir.join("autostart").join("jotray.desktop"))
+        Ok(config_dir.join("autostart").join("wisp.desktop"))
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
@@ -157,11 +157,20 @@ mod tests {
         write_entry_at(&entry, exe).expect("write autostart entry");
         assert!(entry.is_file());
         let body = fs::read_to_string(&entry).expect("read entry");
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         assert!(body.contains("/Applications/Wisp.app/Contents/MacOS/jotray"));
         #[cfg(target_os = "macos")]
         {
             assert!(body.contains("<key>RunAtLoad</key>"));
             assert!(body.contains("<string>io.github.smileslove.wisp</string>"));
+        }
+        #[cfg(target_os = "linux")]
+        {
+            assert!(body.contains("Name=Wisp"));
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            assert!(body.is_empty());
         }
 
         remove_entry_at(&entry).expect("remove autostart entry");

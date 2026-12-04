@@ -86,7 +86,17 @@
 ### 环境要求
 
 * Rust 工具链 **1.89+**（推荐通过 [rustup](https://rustup.rs/) 安装）
-* macOS 打包脚本需要 Python 3.11+ 以及系统自带的 `sips`、`iconutil`、`codesign`
+* **macOS** 打包脚本需要 Python 3.11+ 以及系统自带的 `sips`、`iconutil`、`codesign`、`hdiutil`
+* **Linux (Ubuntu / Debian)** 从源码构建系统托盘与全局热键需要开发库：
+  `sudo apt-get install -y pkg-config libgtk-3-dev libayatana-appindicator3-dev libxdo-dev libx11-dev libxkbcommon-dev`
+
+### 预编译发包与自动化发布
+
+推送符合 `Cargo.toml` 版本号的语义化标签（如 `git tag v0.1.0 && git push origin v0.1.0`）会自动触发 GitHub Actions [release.yml](.github/workflows/release.yml)，构建并发布以下三端产物与 `SHA256SUMS.txt`：
+
+* **macOS (Apple Silicon / Intel)**：`Wisp-v<ver>-macos-arm64.dmg` / `.zip`、`Wisp-v<ver>-macos-x86_64.dmg` / `.zip`
+* **Windows (x64)**：`Wisp-v<ver>-windows-x86_64.zip`（含 `Wisp.exe`）
+* **Linux (x64)**：`Wisp-v<ver>-linux-x86_64.tar.gz`（含 `wisp`、`wisp.desktop`、`wisp-icon.svg`）
 
 ### 源码运行
 

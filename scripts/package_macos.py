@@ -54,12 +54,21 @@ def run_step(cmd: list[str], cwd: Path) -> None:
     subprocess.run(cmd, cwd=cwd, check=True)
 
 
-def build_binary(repo_root: Path, profile: str) -> Path:
+def resolve_binary_path(repo_root: Path, profile: str, target: str | None = None) -> Path:
+    base = repo_root / "target"
+    if target:
+        base = base / target
+    return base / ("release" if profile == "release" else "debug") / EXECUTABLE_NAME
+
+
+def build_binary(repo_root: Path, profile: str, target: str | None = None) -> Path:
     cmd = ["cargo", "build", "--bin", EXECUTABLE_NAME]
     if profile == "release":
         cmd.append("--release")
+    if target:
+        cmd.extend(["--target", target])
     run_step(cmd, cwd=repo_root)
-    binary = repo_root / "target" / ("release" if profile == "release" else "debug") / EXECUTABLE_NAME
+    binary = resolve_binary_path(repo_root, profile, target)
     if not binary.is_file():
         raise RuntimeError(f"Expected compiled binary at {binary}")
     return binary
@@ -112,6 +121,42 @@ def sign_bundle(bundle_path: Path, identity: str, cwd: Path) -> None:
     run_step([codesign, "--verify", "--deep", "--strict", str(bundle_path)], cwd=cwd)
 
 
+def create_dmg(bundle_path: Path, dmg_path: Path, cwd: Path) -> Path:
+    hdiutil = shutil.which("hdiutil")
+    if not hdiutil:
+        raise RuntimeError("`hdiutil` was not found in PATH")
+    dmg_path.parent.mkdir(parents=True, exist_ok=True)
+    if dmg_path.exists():
+        dmg_path.unlink()
+
+    staging = dmg_path.parent / f".{dmg_path.stem}.dmg-staging"
+    if staging.exists():
+        shutil.rmtree(staging)
+    staging.mkdir(parents=True, exist_ok=True)
+    try:
+        shutil.copytree(bundle_path, staging / bundle_path.name, symlinks=True)
+        (staging / "Applications").symlink_to("/Applications")
+        run_step(
+            [
+                hdiutil,
+                "create",
+                "-volname",
+                APP_NAME,
+                "-srcfolder",
+                str(staging),
+                "-ov",
+                "-format",
+                "UDZO",
+                str(dmg_path),
+            ],
+            cwd=cwd,
+        )
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging)
+    return dmg_path
+
+
 def install_bundle(bundle_path: Path, install_dir: Path) -> Path:
     install_dir.mkdir(parents=True, exist_ok=True)
     target = install_dir / bundle_path.name
@@ -161,6 +206,17 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="Skip codesign step.",
     )
     parser.add_argument(
+        "--target",
+        default=None,
+        help="Optional Rust target triple (e.g. aarch64-apple-darwin or x86_64-apple-darwin).",
+    )
+    parser.add_argument(
+        "--dmg",
+        type=Path,
+        default=None,
+        help="Optional output path to also package a compressed .dmg disk image.",
+    )
+    parser.add_argument(
         "--install",
         action="store_true",
         help="Install the packaged Wisp.app into --install-dir (default: /Applications).",
@@ -184,18 +240,13 @@ def main(argv: list[str]) -> int:
     version = read_workspace_version(repo_root / "Cargo.toml")
 
     if args.skip_build:
-        binary_path = (
-            repo_root
-            / "target"
-            / ("release" if args.profile == "release" else "debug")
-            / EXECUTABLE_NAME
-        )
+        binary_path = resolve_binary_path(repo_root, args.profile, args.target)
         if not binary_path.is_file():
             raise RuntimeError(
                 f"--skip-build requested, but {binary_path} does not exist. Run cargo build first."
             )
     else:
-        binary_path = build_binary(repo_root, args.profile)
+        binary_path = build_binary(repo_root, args.profile, args.target)
 
     icns_path = ensure_icns(repo_root, regenerate=args.regenerate_icon)
     assemble_bundle(binary_path, icns_path, version, args.output)
@@ -203,6 +254,10 @@ def main(argv: list[str]) -> int:
 
     if not args.no_sign:
         sign_bundle(args.output, args.sign_identity, cwd=repo_root)
+
+    if args.dmg is not None:
+        dmg_out = create_dmg(args.output, args.dmg, cwd=repo_root)
+        print(f"Created DMG {dmg_out}")
 
     if args.install:
         installed = install_bundle(args.output, args.install_dir)

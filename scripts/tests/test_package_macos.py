@@ -21,6 +21,17 @@ class PackageMacosTests(unittest.TestCase):
         version = package_macos.read_workspace_version(cargo_toml)
         self.assertRegex(version, r"^\d+\.\d+\.\d+")
 
+    def test_resolves_binary_path_with_and_without_target(self) -> None:
+        root = Path("/repo")
+        self.assertEqual(
+            package_macos.resolve_binary_path(root, "release"),
+            root / "target" / "release" / "jotray",
+        )
+        self.assertEqual(
+            package_macos.resolve_binary_path(root, "release", "x86_64-apple-darwin"),
+            root / "target" / "x86_64-apple-darwin" / "release" / "jotray",
+        )
+
     def test_info_plist_enables_lsuielement_and_high_dpi(self) -> None:
         plist = package_macos.build_info_plist("0.1.0")
         self.assertEqual(plist["CFBundleName"], "Wisp")
