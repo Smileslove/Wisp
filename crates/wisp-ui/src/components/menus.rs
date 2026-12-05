@@ -12,7 +12,9 @@ use crate::state::{
     OpenMenu, AUTO_LANGUAGE_HINT,
 };
 use crate::theme::Palette;
-use crate::{HitRegion, HitTarget, IndentStyle, LineEnding, Rect, ShellState, UiModel};
+use crate::{
+    BlockTransformAction, HitRegion, HitTarget, IndentStyle, LineEnding, Rect, ShellState, UiModel,
+};
 
 use super::common::{
     active_block, center, centered_baseline, draw_elided, draw_inline_preedit, draw_outline,
@@ -132,27 +134,37 @@ pub(super) fn draw_overlays(
             }
         }
         OpenMenu::EditorContext { x, y } => {
-            draw_editor_context_menu(frame, layout, state, palette, output, x as f32, y as f32);
+            draw_editor_context_menu(
+                frame, layout, model, state, palette, output, x as f32, y as f32,
+            );
+        }
+        OpenMenu::BlockActions(block_index) => {
+            draw_block_actions_menu(frame, layout, model, state, palette, output, block_index);
         }
     }
+}
+
+fn is_json_language(lang: &str) -> bool {
+    let trimmed = lang.trim();
+    trimmed.eq_ignore_ascii_case("json") || trimmed.eq_ignore_ascii_case("jsonc")
 }
 
 fn draw_editor_context_menu(
     frame: &mut Painter<'_, '_>,
     layout: &Layout,
+    model: &dyn UiModel,
     state: &ShellState,
     palette: &Palette,
     output: &mut DrawOutput,
     anchor_x: f32,
     anchor_y: f32,
 ) {
-    let metrics = layout.metrics;
-    let pad = metrics.scale(POPUP_PAD);
-    let row_h = metrics.menu_row_height;
-    let sep_h = metrics.scale(9.0);
-    let width = metrics.scale(188.0);
     let mac = cfg!(target_os = "macos");
-    let items: &[Option<(&str, &str, HitTarget)>] = &[
+    let active = active_block(model);
+    let active_idx = active.map(|(_, doc, _)| doc.current_block_index);
+    let is_json = active.is_some_and(|(_, _, block)| is_json_language(block.language));
+
+    let mut items: Vec<Option<(&'static str, &'static str, HitTarget)>> = vec![
         Some((
             "剪切",
             if mac { "⌘X" } else { "Ctrl+X" },
@@ -175,29 +187,200 @@ fn draw_editor_context_menu(
         )),
         None,
         Some((
-            "格式化",
+            if is_json {
+                "格式化 JSON"
+            } else {
+                "格式化"
+            },
             if mac { "⇧⌥F" } else { "Shift+Alt+F" },
             HitTarget::EditorFormat,
         )),
-        Some((
-            "新建块",
-            if mac { "⌘⇧N" } else { "Ctrl+Shift+N" },
-            HitTarget::NewBlock,
-        )),
     ];
+    if let Some(block_index) = active_idx {
+        if is_json {
+            items.push(Some((
+                "压缩为单行",
+                "",
+                HitTarget::RunBlockAction {
+                    block_index,
+                    action: BlockTransformAction::JsonMinify,
+                },
+            )));
+        }
+        items.push(None);
+        items.push(Some((
+            "发送到对比（左侧）",
+            "",
+            HitTarget::RunBlockAction {
+                block_index,
+                action: BlockTransformAction::SendToDiffLeft,
+            },
+        )));
+        items.push(Some((
+            "发送到对比（右侧）",
+            "",
+            HitTarget::RunBlockAction {
+                block_index,
+                action: BlockTransformAction::SendToDiffRight,
+            },
+        )));
+    }
+    items.push(None);
+    items.push(Some((
+        "新建块",
+        if mac { "⌘⇧N" } else { "Ctrl+Shift+N" },
+        HitTarget::NewBlock,
+    )));
+
+    draw_context_menu_card(
+        frame,
+        layout,
+        state,
+        palette,
+        output,
+        &items,
+        anchor_x,
+        anchor_y,
+        layout.metrics.scale(200.0),
+        false,
+    );
+}
+
+fn draw_block_actions_menu(
+    frame: &mut Painter<'_, '_>,
+    layout: &Layout,
+    model: &dyn UiModel,
+    state: &ShellState,
+    palette: &Palette,
+    output: &mut DrawOutput,
+    block_index: usize,
+) {
+    let Some(anchor) = action_rect(&output.hits, HitTarget::ToggleBlockActionMenu(block_index))
+    else {
+        return;
+    };
+    let is_json = model
+        .active_document_index()
+        .and_then(|doc| model.block(doc, block_index))
+        .is_some_and(|block| is_json_language(block.language));
+    let mac = cfg!(target_os = "macos");
+    let run = |action: BlockTransformAction| HitTarget::RunBlockAction {
+        block_index,
+        action,
+    };
+
+    let mut items: Vec<Option<(&'static str, &'static str, HitTarget)>> = Vec::with_capacity(14);
+    if is_json {
+        items.push(Some((
+            "格式化 JSON",
+            if mac { "⇧⌥F" } else { "Shift+Alt+F" },
+            run(BlockTransformAction::Format),
+        )));
+        items.push(Some((
+            "压缩为单行",
+            "",
+            run(BlockTransformAction::JsonMinify),
+        )));
+        items.push(Some((
+            "JSON 字符串转义",
+            "",
+            run(BlockTransformAction::JsonEscape),
+        )));
+        items.push(Some((
+            "JSON 字符串反转义",
+            "",
+            run(BlockTransformAction::JsonUnescape),
+        )));
+    } else {
+        items.push(Some((
+            "格式化代码",
+            if mac { "⇧⌥F" } else { "Shift+Alt+F" },
+            run(BlockTransformAction::Format),
+        )));
+    }
+    items.push(None);
+    items.push(Some((
+        "行排序（升序 A→Z）",
+        "",
+        run(BlockTransformAction::LinesSortAsc),
+    )));
+    items.push(Some((
+        "行排序（降序 Z→A）",
+        "",
+        run(BlockTransformAction::LinesSortDesc),
+    )));
+    items.push(Some(("行去重", "", run(BlockTransformAction::LinesDedupe))));
+    items.push(Some((
+        "移除空行",
+        "",
+        run(BlockTransformAction::LinesRemoveEmpty),
+    )));
+    items.push(Some((
+        "去除首尾空白",
+        "",
+        run(BlockTransformAction::LinesTrim),
+    )));
+    items.push(None);
+    items.push(Some((
+        "发送到对比（左侧）",
+        "",
+        run(BlockTransformAction::SendToDiffLeft),
+    )));
+    items.push(Some((
+        "发送到对比（右侧）",
+        "",
+        run(BlockTransformAction::SendToDiffRight),
+    )));
+
+    let gap = layout.metrics.scale(4.0);
+    draw_context_menu_card(
+        frame,
+        layout,
+        state,
+        palette,
+        output,
+        &items,
+        anchor.right(),
+        anchor.bottom() + gap,
+        layout.metrics.scale(214.0),
+        true,
+    );
+}
+
+fn draw_context_menu_card(
+    frame: &mut Painter<'_, '_>,
+    layout: &Layout,
+    state: &ShellState,
+    palette: &Palette,
+    output: &mut DrawOutput,
+    items: &[Option<(&str, &str, HitTarget)>],
+    anchor_x: f32,
+    anchor_y: f32,
+    width: f32,
+    align_right: bool,
+) {
+    let metrics = layout.metrics;
+    let pad = metrics.scale(POPUP_PAD);
+    let row_h = metrics.menu_row_height;
+    let sep_h = metrics.scale(9.0);
     let body_h: f32 = items
         .iter()
         .map(|item| if item.is_some() { row_h } else { sep_h })
         .sum();
     let total_h = pad * 2.0 + body_h;
     let margin = metrics.scale(8.0);
-    let x = anchor_x
+    let raw_x = if align_right {
+        anchor_x - width
+    } else {
+        anchor_x
+    };
+    let x = raw_x
         .min((layout.window.right() - width - margin).max(margin))
         .max(margin);
     let y = if anchor_y + total_h <= layout.window.bottom() - margin {
         anchor_y.max(margin)
     } else {
-        (anchor_y - total_h).max(margin)
+        (anchor_y - total_h - metrics.scale(28.0)).max(margin)
     };
     let card = Rect::new(x, y, width, total_h);
     draw_popup(frame, card, palette, layout.window);
@@ -240,15 +423,17 @@ fn draw_editor_context_menu(
             palette.text,
             card,
         );
-        frame.text(
-            FontKind::Ui,
-            metrics.ui_font_small,
-            shortcut_right - shortcut_w,
-            baseline,
-            shortcut,
-            palette.text_muted,
-            card,
-        );
+        if !shortcut.is_empty() {
+            frame.text(
+                FontKind::Ui,
+                metrics.ui_font_small,
+                shortcut_right - shortcut_w,
+                baseline,
+                shortcut,
+                palette.text_muted,
+                card,
+            );
+        }
         output.hits.push((row, target));
         cursor_y += row_h;
     }

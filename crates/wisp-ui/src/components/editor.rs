@@ -687,7 +687,9 @@ pub(super) fn draw_blocks(
                     0.0,
                     viewport,
                 );
-                if hovered(state, block_rect.intersect(viewport)) {
+                let menu_open_for_block =
+                    state.open_menu == Some(crate::state::OpenMenu::BlockActions(block_index));
+                if hovered(state, block_rect.intersect(viewport)) || menu_open_for_block {
                     draw_block_quick_actions(
                         frame,
                         layout,
@@ -697,6 +699,7 @@ pub(super) fn draw_blocks(
                         block_index,
                         document.block_count,
                         collapsed,
+                        menu_open_for_block,
                         state,
                         palette,
                         &mut output.hits,
@@ -894,12 +897,14 @@ fn draw_block_quick_actions(
     block_index: usize,
     block_count: usize,
     collapsed: bool,
+    menu_open: bool,
     state: &ShellState,
     palette: &Palette,
     hits: &mut Vec<HitRegion>,
 ) {
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, PartialEq, Eq)]
     enum QuickIcon {
+        More,
         Collapse,
         Expand,
         Copy,
@@ -908,7 +913,11 @@ fn draw_block_quick_actions(
         Delete,
     }
 
-    let mut buttons: Vec<(QuickIcon, HitTarget)> = Vec::with_capacity(5);
+    let mut buttons: Vec<(QuickIcon, HitTarget)> = Vec::with_capacity(6);
+    buttons.push((
+        QuickIcon::More,
+        HitTarget::ToggleBlockActionMenu(block_index),
+    ));
     buttons.push((
         if collapsed {
             QuickIcon::Expand
@@ -977,7 +986,8 @@ fn draw_block_quick_actions(
             btn_size,
             btn_size,
         );
-        let is_hovered = hovered(state, btn.intersect(viewport));
+        let is_hovered =
+            hovered(state, btn.intersect(viewport)) || (menu_open && icon == QuickIcon::More);
         if is_hovered {
             frame.rect_clipped(btn, palette.hover, RADIUS_ROW, viewport);
         }
@@ -988,6 +998,19 @@ fn draw_block_quick_actions(
         };
         let center_pt = super::common::center(btn);
         match icon {
+            QuickIcon::More => {
+                let dot = layout.metrics.scale(2.2).max(2.0);
+                let step = layout.metrics.scale(3.8).max(3.5);
+                let half = dot * 0.5;
+                for offset in [-step, 0.0, step] {
+                    frame.rect_clipped(
+                        Rect::new(center_pt.0 + offset - half, center_pt.1 - half, dot, dot),
+                        color,
+                        half,
+                        viewport,
+                    );
+                }
+            }
             QuickIcon::Collapse => icons::chevron(
                 frame,
                 center_pt,

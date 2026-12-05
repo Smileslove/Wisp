@@ -22,7 +22,8 @@ pub mod view;
 pub mod window;
 
 pub use actions::{
-    DiffPane, DiffViewMode, HitTarget, SettingsChoice, SettingsPage, ToolKind, UiAction,
+    BlockTransformAction, DiffPane, DiffViewMode, HitTarget, SettingsChoice, SettingsPage,
+    ToolKind, UiAction,
 };
 pub use backend::{font_catalog, load_font_catalog, FontFamily, ImageView, UiRenderer};
 pub use geometry::{HitRegion, Rect};
@@ -31,8 +32,7 @@ pub use state::{CursorKind, Preedit, ShellState, SidebarView};
 pub use theme::ThemeMode;
 pub use view::{
     BlockView, DiffPaneSelection, DiffRowKind, DiffRowView, DiffSummaryView, DocumentView,
-    EditorOptions, EditorView, IndentStyle, LineEnding, PaletteItemView, SearchResultView,
-    SelectionView, ShortcutView, SyntaxLine, TextLines, TextPosition, TypographyOptions, UiModel,
-    WindowOptions,
+    EditorOptions, EditorView, IndentStyle, LineEnding, SearchResultView, SelectionView,
+    ShortcutView, SyntaxLine, TextLines, TextPosition, TypographyOptions, UiModel, WindowOptions,
 };
 pub use window::{configure_accessory_app, Window};

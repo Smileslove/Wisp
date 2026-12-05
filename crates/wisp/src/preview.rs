@@ -11,7 +11,6 @@ use std::path::{Path, PathBuf};
 use wisp_core::{Block, Config, Document, Workspace};
 use wisp_tools::diff::{compute_diff, DiffOptions};
 use wisp_tools::math::{evaluate_math_block, MathBlockCache};
-use wisp_tools::transforms::filter_palette_commands;
 use wisp_ui::{
     DiffPaneSelection, SettingsChoice, SettingsPage, ShellState, TextPosition, ThemeMode, ToolKind,
     UiAction, UiRenderer,
@@ -87,9 +86,6 @@ pub fn render_preview(options: &PreviewOptions) -> Result<()> {
         PreviewScene::ToolsDiff => {
             shell.apply_local(UiAction::SelectTool(ToolKind::Diff));
         }
-        PreviewScene::Palette => {
-            shell.open_palette();
-        }
     }
     let config = Config {
         editor_font_family: options.editor_font.clone(),
@@ -108,7 +104,6 @@ pub fn render_preview(options: &PreviewOptions) -> Result<()> {
     }
     let diff_options = DiffOptions::default();
     let diff_result = compute_diff(PREVIEW_DIFF_LEFT, PREVIEW_DIFF_RIGHT, diff_options);
-    let palette_entries = filter_palette_commands("", Some("1764840000"));
 
     let mut view = AppView::from_config(&model, &config)?
         .with_math_annotations(&math_cache)
@@ -123,9 +118,6 @@ pub fn render_preview(options: &PreviewOptions) -> Result<()> {
             caret,
         };
         view = view.with_diff(&diff_result, diff_options, Some(0), sel, sel);
-    }
-    if options.scene == PreviewScene::Palette {
-        view = view.with_palette(&palette_entries, "当前块");
     }
     if !shell.draw(&mut renderer, &view, "") {
         bail!("WinC did not produce an offscreen frame");

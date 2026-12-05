@@ -301,10 +301,8 @@ pub(super) fn draw_diff_tool(
     let sign_w = metrics.scale(SIGN_COL_WIDTH);
     let left_sel = model.diff_pane_selection(DiffPane::Left);
     let right_sel = model.diff_pane_selection(DiffPane::Right);
-    let can_show_caret = !state.settings_is_open()
-        && !state.palette_is_open()
-        && !state.language_menu_is_open()
-        && !state.search_focused;
+    let can_show_caret =
+        !state.settings_is_open() && !state.language_menu_is_open() && !state.search_focused;
     let left_focused = can_show_caret && state.diff_focused_pane == DiffPane::Left;
     let right_focused = can_show_caret && state.diff_focused_pane == DiffPane::Right;
     let syntax_lang = has_syntax_lang.then_some(diff_lang);

@@ -90,9 +90,6 @@ impl WispApp {
             PhysicalKey::Code(code) => shortcuts::resolve(code, self.modifiers),
             _ => None,
         };
-        if self.shell.palette_is_open() {
-            return self.handle_palette_key(logical_key, command, text);
-        }
         if self.shell.settings_is_open() {
             return self.handle_settings_key(logical_key, physical_key, command, text);
         }
@@ -511,93 +508,6 @@ impl WispApp {
         Ok(())
     }
 
-    pub(super) fn handle_palette_key(
-        &mut self,
-        logical_key: &Key,
-        command: Option<Command>,
-        text: Option<&str>,
-    ) -> Result<()> {
-        if matches!(logical_key, Key::Named(NamedKey::Escape))
-            || matches!(command, Some(Command::Palette))
-        {
-            self.close_palette();
-            return Ok(());
-        }
-        if self.shell.preedit.is_some() {
-            return Ok(());
-        }
-        if let Some(command) = command {
-            match command {
-                Command::SelectAll => {
-                    self.shell.palette_select_all();
-                    self.reset_caret();
-                    return Ok(());
-                }
-                Command::Copy => {
-                    if let Some(preview) = self
-                        .palette_entries
-                        .get(self.shell.palette_selected_index())
-                        .and_then(|entry| entry.copy_preview.clone())
-                    {
-                        if let Ok(cb) = self.clipboard_mut() {
-                            let _ = cb.set_text(preview);
-                        }
-                        self.close_palette();
-                    }
-                    return Ok(());
-                }
-                Command::Paste => {
-                    if let Ok(pasted) = self
-                        .clipboard_mut()
-                        .and_then(|cb| cb.get_text().context("clipboard unavailable"))
-                    {
-                        self.shell.palette_insert(&pasted);
-                        self.refresh_palette_entries();
-                    }
-                    self.reset_caret();
-                    return Ok(());
-                }
-                Command::Quit => {
-                    self.quit_requested = true;
-                    return Ok(());
-                }
-                _ => return Ok(()),
-            }
-        }
-        if shortcuts::primary_pressed(self.modifiers) {
-            return Ok(());
-        }
-        match logical_key {
-            Key::Named(NamedKey::ArrowDown) => {
-                self.shell
-                    .palette_move_selection(1, self.palette_entries.len());
-            }
-            Key::Named(NamedKey::ArrowUp) => {
-                self.shell
-                    .palette_move_selection(-1, self.palette_entries.len());
-            }
-            Key::Named(NamedKey::Enter) => {
-                self.execute_palette_index(self.shell.palette_selected_index())?;
-                return Ok(());
-            }
-            Key::Named(NamedKey::Backspace | NamedKey::Delete) => {
-                self.shell.palette_backspace();
-                self.refresh_palette_entries();
-            }
-            _ if !self.modifiers.alt_key() => {
-                if let Some(text) =
-                    text.filter(|text| !text.is_empty() && !text.chars().any(char::is_control))
-                {
-                    self.shell.palette_insert(text);
-                    self.refresh_palette_entries();
-                }
-            }
-            _ => {}
-        }
-        self.reset_caret();
-        Ok(())
-    }
-
     pub(super) fn handle_settings_key(
         &mut self,
         logical_key: &Key,
@@ -831,10 +741,7 @@ impl WispApp {
 
     pub(super) fn handle_ime_commit(&mut self, text: String) -> Result<()> {
         self.shell.clear_preedit();
-        if self.shell.palette_is_open() {
-            self.shell.palette_insert(&text);
-            self.refresh_palette_entries();
-        } else if self.shell.settings_is_open() {
+        if self.shell.settings_is_open() {
             if self.shell.settings_search_focused() {
                 self.shell.settings_insert(&text);
             }
@@ -1024,10 +931,6 @@ impl WispApp {
     ) -> Result<()> {
         if let Some(command) = command {
             match command {
-                Command::Palette => {
-                    self.open_palette();
-                    return Ok(());
-                }
                 Command::Settings => {
                     self.apply_ui_action(UiAction::ToggleSettingsMenu)?;
                     return Ok(());

@@ -35,7 +35,6 @@ use winit::keyboard::ModifiersState;
 use winit::window::WindowId;
 use wisp_core::Storage;
 use wisp_tools::math::MathBlockCache;
-use wisp_tools::transforms::PaletteEntry;
 use wisp_ui::{CursorKind, DiffPane, ShellState, SidebarView, ThemeMode, UiRenderer, Window};
 
 const CARET_BLINK: Duration = Duration::from_millis(530);
@@ -175,8 +174,6 @@ struct WispApp {
     hotkey: Option<GlobalHotkeyController>,
     hotkey_display: String,
     hotkey_status: Option<String>,
-    palette_entries: Vec<PaletteEntry>,
-    palette_scope_label: String,
     math_cache: MathBlockCache,
     tools: ToolsController,
     tray: Option<TrayController>,
@@ -232,8 +229,6 @@ impl WispApp {
             hotkey: None,
             hotkey_display,
             hotkey_status: None,
-            palette_entries: Vec::new(),
-            palette_scope_label: String::new(),
             math_cache: HashMap::new(),
             tools: ToolsController::new(),
             tray: None,
@@ -290,7 +285,6 @@ impl WispApp {
         };
         let view = AppView::from_config(&self.session.model, &self.session.config)?
             .with_global_hotkey(&self.hotkey_display, self.hotkey_status.as_deref())
-            .with_palette(&self.palette_entries, &self.palette_scope_label)
             .with_math_annotations(&self.math_cache)
             .with_diff(
                 &self.tools.diff.result,
@@ -307,7 +301,6 @@ impl WispApp {
             || self.shell.search_focused
             || self.shell.language_menu_is_open()
             || self.shell.settings_search_focused()
-            || self.shell.palette_is_open()
             || (self.shell.sidebar_view == SidebarView::Tools && !self.shell.settings_is_open())
         {
             if let (Some(window), Some(caret)) = (&self.window, self.shell.caret_rect()) {
@@ -515,8 +508,7 @@ impl ApplicationHandler<AppEvent> for WispApp {
                 result
             }
             WindowEvent::Ime(Ime::Preedit(text, cursor)) => {
-                if self.shell.palette_is_open()
-                    || self.shell.settings_search_focused()
+                if self.shell.settings_search_focused()
                     || self.shell.language_menu_is_open()
                     || (!self.shell.settings_is_open()
                         && (self.shell.editor_focused
@@ -733,9 +725,7 @@ impl ApplicationHandler<AppEvent> for WispApp {
             || self.shell.find_is_focused()
             || self.shell.language_menu_is_open()
             || self.shell.settings_search_focused()
-            || (self.shell.sidebar_view == SidebarView::Tools
-                && !self.shell.settings_is_open()
-                && !self.shell.palette_is_open());
+            || (self.shell.sidebar_view == SidebarView::Tools && !self.shell.settings_is_open());
         if self.window_focused && !self.occluded && caret_active && now >= self.next_caret_blink {
             self.shell.caret_visible = !self.shell.caret_visible;
             self.next_caret_blink = now + CARET_BLINK;

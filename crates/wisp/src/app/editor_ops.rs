@@ -1,5 +1,5 @@
 //! Note/block editing commands, clipboard operations, async formatting,
-//! in-block find/replace, Math Block evaluation cache, and Command Palette execution.
+//! in-block find/replace, Math Block evaluation cache, and block action execution.
 
 use super::{concise_error, WispApp, LANGUAGE_DETECT_DELAY};
 use crate::format_worker::{FormatJob, FormatToken};
@@ -17,7 +17,8 @@ use wisp_format::{
 };
 use wisp_syntax::Language;
 use wisp_tools::math;
-use wisp_tools::transforms::{self, PaletteCommandId};
+use wisp_tools::transforms;
+use wisp_ui::BlockTransformAction;
 use wisp_ui::{DiffPane, ToolKind, UiAction};
 
 impl WispApp {
@@ -249,7 +250,6 @@ impl WispApp {
             self.shell.all_blocks_selected = false;
         }
         match command {
-            Command::Palette => self.open_palette(),
             Command::Settings => self.apply_ui_action(UiAction::ToggleSettingsMenu)?,
             Command::Sidebar => self.toggle_sidebar(),
             Command::Search => self.apply_ui_action(UiAction::FocusSearch)?,
@@ -471,196 +471,67 @@ impl WispApp {
         Ok(())
     }
 
-    pub(super) fn open_palette(&mut self) {
-        self.cancel_ime_composition();
-        self.sidebar_dragging = false;
-        self.editor_drag = None;
-        self.shell.open_palette();
-        self.refresh_palette_entries();
-        self.reset_caret();
-    }
-
-    pub(super) fn close_palette(&mut self) {
-        self.cancel_ime_composition();
-        self.shell.close_palette();
-        self.shell.editor_focused = self.session.model.has_open_documents();
-        self.normalize_restored_focus();
-        self.reset_caret();
-    }
-
-    pub(super) fn refresh_palette_entries(&mut self) {
-        let (scope, sample) = if !self.session.model.has_open_documents() {
-            ("全局命令", None)
-        } else if let Ok(Some(selected)) = self.session.model.selected_text() {
-            let trimmed = selected.trim();
-            let sample =
-                (!trimmed.is_empty() && trimmed.chars().count() <= 128).then(|| trimmed.to_owned());
-            ("作用于选区", sample)
-        } else {
-            let sample = self.session.model.editor().ok().and_then(|editor| {
-                if editor.content.len_chars() <= 128 {
-                    let text = editor.get_content();
-                    let trimmed = text.trim();
-                    (!trimmed.is_empty()).then(|| trimmed.to_owned())
-                } else {
-                    None
-                }
-            });
-            ("作用于当前块", sample)
-        };
-        self.palette_scope_label = scope.to_owned();
-        self.palette_entries =
-            transforms::filter_palette_commands(self.shell.palette_query(), sample.as_deref());
-        self.shell.palette_sync_count(self.palette_entries.len());
-    }
-
-    pub(super) fn execute_palette_index(&mut self, index: usize) -> Result<()> {
-        let Some(entry) = self.palette_entries.get(index).cloned() else {
+    pub(super) fn execute_block_action(
+        &mut self,
+        block_index: usize,
+        action: BlockTransformAction,
+    ) -> Result<()> {
+        if !self.session.model.has_open_documents() {
             return Ok(());
-        };
-        self.close_palette();
-        match entry.id {
-            PaletteCommandId::NewMathBlock => {
-                if self.session.model.has_open_documents() {
-                    self.apply_ui_action(UiAction::NewBlock)?;
-                    self.apply_ui_action(UiAction::SetLanguage("math"))?;
+        }
+        match action {
+            BlockTransformAction::SendToDiffLeft => {
+                if let Some(text) = self.session.model.block_text(block_index)? {
+                    self.tools.diff.set_pane_text(DiffPane::Left, text);
+                    self.tools.diff.recompute();
+                    self.shell.diff_focused_pane = DiffPane::Right;
+                    self.apply_ui_action(UiAction::SelectTool(ToolKind::Diff))?;
+                    self.format_status = Some("已发送该块到左侧原文本".to_owned());
                 }
             }
-            PaletteCommandId::SwitchToMathBlock => {
-                if self.session.model.has_open_documents() {
-                    self.apply_ui_action(UiAction::SetLanguage("math"))?;
+            BlockTransformAction::SendToDiffRight => {
+                if let Some(text) = self.session.model.block_text(block_index)? {
+                    self.tools.diff.set_pane_text(DiffPane::Right, text);
+                    self.tools.diff.recompute();
+                    self.shell.diff_focused_pane = DiffPane::Left;
+                    self.apply_ui_action(UiAction::SelectTool(ToolKind::Diff))?;
+                    self.format_status = Some("已发送该块到右侧新文本".to_owned());
                 }
             }
-            PaletteCommandId::BlockCopy => {
-                if let Some(index) = self
-                    .session
-                    .model
-                    .workspace()
-                    .current_document()
-                    .map(|doc| doc.current_block_index)
-                {
-                    self.apply_ui_action(UiAction::CopyBlock(index))?;
-                }
+            BlockTransformAction::Format => {
+                self.session.model.select_block(block_index)?;
+                self.shell.editor_focused = true;
+                self.start_format()?;
             }
-            PaletteCommandId::BlockToggleCollapse => {
-                if let Some(index) = self
-                    .session
-                    .model
-                    .workspace()
-                    .current_document()
-                    .map(|doc| doc.current_block_index)
-                {
-                    self.apply_ui_action(UiAction::ToggleCollapseBlock(index))?;
-                }
-            }
-            PaletteCommandId::BlockMoveUp => {
-                if let Some(index) = self
-                    .session
-                    .model
-                    .workspace()
-                    .current_document()
-                    .map(|doc| doc.current_block_index)
-                {
-                    self.apply_ui_action(UiAction::MoveBlockUp(index))?;
-                }
-            }
-            PaletteCommandId::BlockMoveDown => {
-                if let Some(index) = self
-                    .session
-                    .model
-                    .workspace()
-                    .current_document()
-                    .map(|doc| doc.current_block_index)
-                {
-                    self.apply_ui_action(UiAction::MoveBlockDown(index))?;
-                }
-            }
-            PaletteCommandId::ToolOpenDiff => {
-                self.apply_ui_action(UiAction::SelectTool(ToolKind::Diff))?;
-            }
-            PaletteCommandId::ToolDiffSendLeft => {
-                if let Some(index) = self
-                    .session
-                    .model
-                    .workspace()
-                    .current_document()
-                    .map(|doc| doc.current_block_index)
-                {
-                    if let Some(text) = self.session.model.block_text(index)? {
-                        self.tools.diff.set_pane_text(DiffPane::Left, text);
-                        self.tools.diff.recompute();
-                        self.shell.diff_focused_pane = DiffPane::Right;
-                        self.apply_ui_action(UiAction::SelectTool(ToolKind::Diff))?;
-                        self.format_status = Some("已发送当前块到左侧原文本".to_owned());
-                    }
-                }
-            }
-            PaletteCommandId::ToolDiffSendRight => {
-                if let Some(index) = self
-                    .session
-                    .model
-                    .workspace()
-                    .current_document()
-                    .map(|doc| doc.current_block_index)
-                {
-                    if let Some(text) = self.session.model.block_text(index)? {
-                        self.tools.diff.set_pane_text(DiffPane::Right, text);
-                        self.tools.diff.recompute();
-                        self.shell.diff_focused_pane = DiffPane::Left;
-                        self.apply_ui_action(UiAction::SelectTool(ToolKind::Diff))?;
-                        self.format_status = Some("已发送当前块到右侧新文本".to_owned());
-                    }
-                }
-            }
-            PaletteCommandId::AppFormat => {
-                if self.session.model.has_open_documents() {
-                    self.start_format()?;
-                }
-            }
-            PaletteCommandId::AppNewNote => {
-                self.apply_ui_action(UiAction::NewDocument)?;
-            }
-            PaletteCommandId::AppNewBlock => {
-                if self.session.model.has_open_documents() {
-                    self.apply_ui_action(UiAction::NewBlock)?;
-                }
-            }
-            PaletteCommandId::AppToggleTheme => {
-                self.toggle_theme();
-            }
-            PaletteCommandId::AppToggleSidebar => {
-                self.toggle_sidebar();
-            }
-            PaletteCommandId::AppToggleAlwaysOnTop => {
-                let next = !self.session.config.always_on_top;
-                self.apply_ui_action(UiAction::SetAlwaysOnTop(next))?;
-                self.format_status = Some(if next {
-                    "已钉住窗口（始终置顶）".to_owned()
-                } else {
-                    "已取消置顶（点击其他软件自动隐藏）".to_owned()
-                });
-            }
-            PaletteCommandId::AppToggleWordWrap => {
-                let next = !self.session.config.word_wrap;
-                self.apply_ui_action(UiAction::SetWordWrap(next))?;
-            }
-            PaletteCommandId::AppOpenSettings => {
-                self.apply_ui_action(UiAction::ToggleSettingsMenu)?;
-            }
-            id => {
-                if !self.session.model.has_open_documents() {
-                    self.action_error = Some("请先打开或新建一篇笔记".to_owned());
-                } else if let Some(generated) = transforms::generate_value(id) {
-                    self.session.model.insert(generated)?;
-                } else {
-                    match self.session.model.transform_selection_or_block(|input| {
-                        transforms::apply_text_transform(id, input)
-                    }) {
-                        Ok(_) => {}
-                        Err(error) => {
-                            self.action_error = Some(concise_error(&error));
-                        }
-                    }
+            transform => {
+                self.session.model.select_block(block_index)?;
+                self.shell.editor_focused = true;
+                let result =
+                    self.session
+                        .model
+                        .transform_selection_or_block(|input| match transform {
+                            BlockTransformAction::JsonMinify => transforms::json_minify(input),
+                            BlockTransformAction::JsonEscape => Ok(transforms::json_escape(input)),
+                            BlockTransformAction::JsonUnescape => transforms::json_unescape(input),
+                            BlockTransformAction::LinesSortAsc => {
+                                Ok(transforms::sort_lines(input, false))
+                            }
+                            BlockTransformAction::LinesSortDesc => {
+                                Ok(transforms::sort_lines(input, true))
+                            }
+                            BlockTransformAction::LinesDedupe => {
+                                Ok(transforms::dedupe_lines(input))
+                            }
+                            BlockTransformAction::LinesRemoveEmpty => {
+                                Ok(transforms::remove_empty_lines(input))
+                            }
+                            BlockTransformAction::LinesTrim => Ok(transforms::trim_lines(input)),
+                            BlockTransformAction::Format
+                            | BlockTransformAction::SendToDiffLeft
+                            | BlockTransformAction::SendToDiffRight => Ok(input.to_owned()),
+                        });
+                if let Err(error) = result {
+                    self.action_error = Some(concise_error(&error));
                 }
             }
         }

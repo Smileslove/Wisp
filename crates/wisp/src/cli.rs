@@ -33,8 +33,6 @@ pub enum PreviewScene {
     ClosedTabs,
     /// Unified developer tools workspace showing side-by-side Text Diff.
     ToolsDiff,
-    /// Command Palette (⌘K) overlay over the active editor.
-    Palette,
 }
 
 /// Offscreen preview settings.
@@ -160,7 +158,6 @@ impl CliOptions {
                         Some("settings-fonts") => PreviewScene::SettingsFonts,
                         Some("closed-tabs") => PreviewScene::ClosedTabs,
                         Some("tools-diff") => PreviewScene::ToolsDiff,
-                        Some("palette") => PreviewScene::Palette,
                         _ => bail!("unknown preview scene"),
                     };
                 }
@@ -210,7 +207,7 @@ Options:\n\
   --data-dir PATH  Use an isolated note store (desktop mode only)\n\
   --preview PNG    Render the real shell offscreen without opening note storage\n\
   --light          Use the day theme for the preview\n\
-  --scene NAME     notes, search, tools-diff, palette, language-menu, line-ending-menu,\n\
+  --scene NAME     notes, search, tools-diff, language-menu, line-ending-menu,\n\
                    indent-menu, settings-appearance, settings-editor, settings-shortcuts,\n\
                    settings-search, settings-fonts, closed-tabs\n\
   --editor-font NAME  Preview editor font family\n\

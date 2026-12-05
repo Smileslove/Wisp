@@ -4,9 +4,8 @@ use super::*;
 use crate::shortcuts::Command;
 use winit::keyboard::{Key, NamedKey, PhysicalKey};
 use wisp_editor::CharSelection as EditorCharSelection;
-use wisp_tools::transforms::PaletteCommandId;
 use wisp_ui::layout::MIN_SIDEBAR_WIDTH;
-use wisp_ui::{Layout, SidebarView, TextPosition, ToolKind, UiAction};
+use wisp_ui::{BlockTransformAction, Layout, SidebarView, TextPosition, ToolKind, UiAction};
 
 use std::time::{Duration, Instant};
 use winit::keyboard::KeyCode;
@@ -1102,32 +1101,17 @@ fn custom_global_hotkey_recording_window_geometry_and_visibility_toggle_work() -
 }
 
 #[test]
-fn command_palette_transforms_selection_and_supports_undo() -> Result<()> {
+fn block_action_menu_transforms_target_block_and_supports_undo() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let session = PersistentSession::load(Some(directory.path()))?;
     let mut app = WispApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
 
-    // 1. Transform an entire JSON block via Command Palette (minify) and undo cleanly.
+    // 1. Minify a JSON block via its per-block context action and undo cleanly.
     app.session.model.insert("{\n  \"b\": 2,\n  \"a\": 1\n}")?;
-    app.run_command(Command::Palette)?;
-    assert!(app.shell.palette_is_open());
-    assert_eq!(app.palette_scope_label, "作用于当前块");
-
-    app.handle_key_input(
-        &Key::Character("minify".into()),
-        PhysicalKey::Code(KeyCode::KeyM),
-        Some("minify"),
-    )?;
-    assert_eq!(
-        app.palette_entries.first().map(|e| e.id),
-        Some(PaletteCommandId::JsonMinify)
-    );
-    app.handle_key_input(
-        &Key::Named(NamedKey::Enter),
-        PhysicalKey::Code(KeyCode::Enter),
-        None,
-    )?;
-    assert!(!app.shell.palette_is_open());
+    app.apply_ui_action(UiAction::RunBlockAction {
+        block_index: 0,
+        action: BlockTransformAction::JsonMinify,
+    })?;
     assert_eq!(
         app.session.model.editor()?.get_content(),
         r#"{"a":1,"b":2}"#
@@ -1139,89 +1123,47 @@ fn command_palette_transforms_selection_and_supports_undo() -> Result<()> {
         "{\n  \"b\": 2,\n  \"a\": 1\n}"
     );
 
-    // 2. Selection-only Base64 encode keeps surrounding text untouched and preserves selection.
-    app.session.model.select_all()?;
-    app.session.model.insert("token=hello world!")?;
-    app.session.model.move_cursor_to(0, 6)?;
-    app.session.model.extend_selection_to(0, 17)?;
-    app.run_command(Command::Palette)?;
-    assert_eq!(app.palette_scope_label, "作用于选区");
-    app.handle_key_input(
-        &Key::Character("b64 enc".into()),
-        PhysicalKey::Code(KeyCode::KeyB),
-        Some("b64 enc"),
-    )?;
-    app.handle_key_input(
-        &Key::Named(NamedKey::Enter),
-        PhysicalKey::Code(KeyCode::Enter),
-        None,
-    )?;
+    // 2. Line deduplication & sorting operate directly on the targeted block.
+    app.apply_ui_action(UiAction::NewBlock)?;
+    app.session.model.insert("cherry\napple\nbanana\napple")?;
+    app.apply_ui_action(UiAction::RunBlockAction {
+        block_index: 1,
+        action: BlockTransformAction::LinesDedupe,
+    })?;
     assert_eq!(
         app.session.model.editor()?.get_content(),
-        "token=aGVsbG8gd29ybGQ=!"
+        "cherry\napple\nbanana"
     );
+    app.apply_ui_action(UiAction::RunBlockAction {
+        block_index: 1,
+        action: BlockTransformAction::LinesSortAsc,
+    })?;
     assert_eq!(
-        app.session.model.selected_text()?.as_deref(),
-        Some("aGVsbG8gd29ybGQ=")
+        app.session.model.editor()?.get_content(),
+        "apple\nbanana\ncherry"
     );
 
     // 3. Invalid JSON transform never mutates the block and surfaces an action error.
     app.session.model.select_all()?;
     app.session.model.insert("{broken json")?;
-    app.run_command(Command::Palette)?;
-    app.handle_key_input(
-        &Key::Character("json format".into()),
-        PhysicalKey::Code(KeyCode::KeyJ),
-        Some("json format"),
-    )?;
-    app.handle_key_input(
-        &Key::Named(NamedKey::Enter),
-        PhysicalKey::Code(KeyCode::Enter),
-        None,
-    )?;
+    app.apply_ui_action(UiAction::RunBlockAction {
+        block_index: 1,
+        action: BlockTransformAction::JsonMinify,
+    })?;
     assert_eq!(app.session.model.editor()?.get_content(), "{broken json");
     assert!(app.action_error.is_some());
-
-    // 4. Timestamp live preview floats to the top when a timestamp is selected.
-    app.session.model.select_all()?;
-    app.session.model.insert("1733282849")?;
-    app.run_command(Command::Palette)?;
-    assert_eq!(
-        app.palette_entries.first().map(|e| e.id),
-        Some(PaletteCommandId::TimestampToDate)
-    );
-    assert!(app.palette_entries[0].hint.starts_with("→ "));
-    app.handle_key_input(
-        &Key::Named(NamedKey::Escape),
-        PhysicalKey::Code(KeyCode::Escape),
-        None,
-    )?;
-    assert!(!app.shell.palette_is_open());
     Ok(())
 }
 
 #[test]
-fn math_block_mode_evaluates_live_annotations_and_supports_palette_creation() -> Result<()> {
+fn math_block_mode_evaluates_live_annotations() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let session = PersistentSession::load(Some(directory.path()))?;
     let mut app = WispApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
 
-    // Create a Math block via Command Palette
-    app.run_command(Command::Palette)?;
-    app.handle_key_input(
-        &Key::Character("新建计算".into()),
-        PhysicalKey::Code(KeyCode::KeyM),
-        Some("新建计算"),
-    )?;
-    assert_eq!(
-        app.palette_entries.first().map(|e| e.id),
-        Some(PaletteCommandId::NewMathBlock)
-    );
-    app.handle_key_input(
-        &Key::Named(NamedKey::Enter),
-        PhysicalKey::Code(KeyCode::Enter),
-        None,
-    )?;
+    // Create a Math block via NewBlock + language selection
+    app.apply_ui_action(UiAction::NewBlock)?;
+    app.apply_ui_action(UiAction::SetLanguage("math"))?;
 
     app.session
         .model
@@ -1314,23 +1256,12 @@ fn tools_workspace_diff_compares_blocks_and_saves_to_note() -> Result<()> {
     let session = PersistentSession::load(Some(directory.path()))?;
     let mut app = WispApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
 
-    // Send block 0 to Diff left, block 1 to Diff right via Command Palette
+    // Send block 0 to Diff left, block 1 to Diff right via per-block context actions
     app.session.model.insert("line a\nport = 3000\nline c")?;
-    app.run_command(Command::Palette)?;
-    app.handle_key_input(
-        &Key::Character("对比 左侧".into()),
-        PhysicalKey::Code(KeyCode::KeyD),
-        Some("对比 左侧"),
-    )?;
-    assert_eq!(
-        app.palette_entries.first().map(|e| e.id),
-        Some(PaletteCommandId::ToolDiffSendLeft)
-    );
-    app.handle_key_input(
-        &Key::Named(NamedKey::Enter),
-        PhysicalKey::Code(KeyCode::Enter),
-        None,
-    )?;
+    app.apply_ui_action(UiAction::RunBlockAction {
+        block_index: 0,
+        action: BlockTransformAction::SendToDiffLeft,
+    })?;
     assert_eq!(app.shell.sidebar_view, SidebarView::Tools);
     assert_eq!(
         app.tools.diff.left_editor.get_content(),
@@ -1343,17 +1274,10 @@ fn tools_workspace_diff_compares_blocks_and_saves_to_note() -> Result<()> {
     app.session
         .model
         .insert("line a\nport = 8080\nline c\nextra")?;
-    app.run_command(Command::Palette)?;
-    app.handle_key_input(
-        &Key::Character("对比 右侧".into()),
-        PhysicalKey::Code(KeyCode::KeyD),
-        Some("对比 右侧"),
-    )?;
-    app.handle_key_input(
-        &Key::Named(NamedKey::Enter),
-        PhysicalKey::Code(KeyCode::Enter),
-        None,
-    )?;
+    app.apply_ui_action(UiAction::RunBlockAction {
+        block_index: 1,
+        action: BlockTransformAction::SendToDiffRight,
+    })?;
     assert_eq!(app.tools.diff.result.modified_count, 1);
     assert_eq!(app.tools.diff.result.added_count, 1);
     assert_eq!(app.tools.diff.result.removed_count, 0);

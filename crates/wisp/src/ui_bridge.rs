@@ -11,12 +11,11 @@ use wisp_core::{Config, LanguageMode};
 use wisp_editor::Editor;
 use wisp_tools::diff::{DiffOptions, DiffResult, DiffRowKind as ModelDiffRowKind};
 use wisp_tools::math::MathBlockCache;
-use wisp_tools::transforms::PaletteEntry;
 use wisp_ui::{
     BlockView, DiffPane, DiffPaneSelection, DiffRowKind, DiffRowView, DiffSummaryView,
-    DocumentView, EditorOptions, EditorView, IndentStyle, LineEnding, PaletteItemView,
-    SearchResultView, SelectionView, ShortcutView, SyntaxLine, TextLines, TextPosition,
-    TypographyOptions, UiModel, WindowOptions,
+    DocumentView, EditorOptions, EditorView, IndentStyle, LineEnding, SearchResultView,
+    SelectionView, ShortcutView, SyntaxLine, TextLines, TextPosition, TypographyOptions, UiModel,
+    WindowOptions,
 };
 
 /// Visible-line adapter over the active editor's Rope.
@@ -83,8 +82,6 @@ pub struct AppView<'a> {
     typography: TypographyOptions<'a>,
     global_hotkey_display: &'a str,
     global_hotkey_status: Option<&'a str>,
-    palette_entries: &'a [PaletteEntry],
-    palette_scope_label: &'a str,
     math_annotations: Option<&'a MathBlockCache>,
     diff_result: Option<&'a DiffResult>,
     diff_options: DiffOptions,
@@ -114,8 +111,6 @@ impl<'a> AppView<'a> {
             typography: TypographyOptions::default(),
             global_hotkey_display: "",
             global_hotkey_status: None,
-            palette_entries: &[],
-            palette_scope_label: "",
             math_annotations: None,
             diff_result: None,
             diff_options: DiffOptions::default(),
@@ -153,17 +148,6 @@ impl<'a> AppView<'a> {
     pub fn with_global_hotkey(mut self, display: &'a str, status: Option<&'a str>) -> Self {
         self.global_hotkey_display = display;
         self.global_hotkey_status = status;
-        self
-    }
-
-    /// Attach the filtered Command Palette rows and scope badge for the current frame.
-    pub(crate) fn with_palette(
-        mut self,
-        entries: &'a [PaletteEntry],
-        scope_label: &'a str,
-    ) -> Self {
-        self.palette_entries = entries;
-        self.palette_scope_label = scope_label;
         self
     }
 
@@ -299,24 +283,6 @@ impl UiModel for AppView<'_> {
             column: result.column,
             preview: &result.preview,
         })
-    }
-
-    fn palette_item_count(&self) -> usize {
-        self.palette_entries.len()
-    }
-
-    fn palette_item(&self, index: usize) -> Option<PaletteItemView<'_>> {
-        let entry = self.palette_entries.get(index)?;
-        Some(PaletteItemView {
-            id: entry.id.as_str(),
-            category: entry.category,
-            label: entry.label,
-            hint: &entry.hint,
-        })
-    }
-
-    fn palette_scope_label(&self) -> &str {
-        self.palette_scope_label
     }
 
     fn block_line_annotation(&self, block_index: usize, line_index: usize) -> Option<&str> {

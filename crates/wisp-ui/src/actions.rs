@@ -87,6 +87,33 @@ pub enum DiffViewMode {
     Unified,
 }
 
+/// Context-aware transformation or workflow action executed on a specific block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BlockTransformAction {
+    /// Format the block using Wisp's built-in language formatter.
+    Format,
+    /// Compact JSON onto a single minified line.
+    JsonMinify,
+    /// Escape text as a JSON string literal's inner content.
+    JsonEscape,
+    /// Unescape a JSON-escaped string.
+    JsonUnescape,
+    /// Sort lines ascending (A -> Z).
+    LinesSortAsc,
+    /// Sort lines descending (Z -> A).
+    LinesSortDesc,
+    /// Remove duplicate lines preserving first-seen order.
+    LinesDedupe,
+    /// Remove empty and whitespace-only lines.
+    LinesRemoveEmpty,
+    /// Trim leading and trailing whitespace on every line.
+    LinesTrim,
+    /// Send the block's full text into the left Diff pane and open Diff.
+    SendToDiffLeft,
+    /// Send the block's full text into the right Diff pane and open Diff.
+    SendToDiffRight,
+}
+
 /// Application or shell action associated with a hit region.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UiAction {
@@ -287,16 +314,15 @@ pub enum UiAction {
     FindReplaceAll,
     /// Close the in-block find/replace bar.
     FindClose,
-    /// Open the Command Palette modal overlay.
-    OpenPalette,
-    /// Close the Command Palette modal overlay.
-    ClosePalette,
-    /// Keep keyboard and IME focus on the Command Palette search field.
-    FocusPaletteSearch,
-    /// Clear the Command Palette search query.
-    ClearPaletteSearch,
-    /// Execute one filtered Command Palette entry by its visible list index.
-    RunPaletteCommand(usize),
+    /// Open or close the per-block context action menu (`···`) for a block.
+    ToggleBlockActionMenu(usize),
+    /// Execute one context-aware action on a specific block.
+    RunBlockAction {
+        /// Target block index within the active document.
+        block_index: usize,
+        /// Action to execute on the target block.
+        action: BlockTransformAction,
+    },
     /// Copy the virtual inline result annotation (e.g. Math Block answer) on a line.
     CopyLineAnnotation {
         /// Block index within the active document.

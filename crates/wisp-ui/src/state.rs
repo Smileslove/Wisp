@@ -972,6 +972,7 @@ pub(crate) enum OpenMenu {
     LineEnding,
     Indent,
     EditorContext { x: i32, y: i32 },
+    BlockActions(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1098,62 +1099,6 @@ pub struct Preedit {
     pub cursor: Option<(usize, usize)>,
 }
 
-#[derive(Debug, Clone, Default)]
-pub(crate) struct PaletteState {
-    pub(crate) open: bool,
-    pub(crate) query: String,
-    pub(crate) query_all_selected: bool,
-    pub(crate) selected_index: usize,
-    pub(crate) scroll_row: usize,
-    pub(crate) last_card: Rect,
-    pub(crate) visible_rows: usize,
-    pub(crate) total_items: usize,
-}
-
-impl PaletteState {
-    fn clamp_indices(&mut self) {
-        if self.total_items == 0 {
-            self.selected_index = 0;
-            self.scroll_row = 0;
-            return;
-        }
-        let max_index = self.total_items - 1;
-        self.selected_index = self.selected_index.min(max_index);
-        let visible = self.visible_rows.max(1);
-        let max_scroll = self.total_items.saturating_sub(visible);
-        if self.selected_index < self.scroll_row {
-            self.scroll_row = self.selected_index;
-        } else if self.selected_index >= self.scroll_row + visible {
-            self.scroll_row = self.selected_index + 1 - visible;
-        }
-        self.scroll_row = self.scroll_row.min(max_scroll);
-    }
-
-    fn scroll_by(&mut self, delta_y: f32) -> bool {
-        let visible = self.visible_rows.max(1);
-        let max_scroll = self.total_items.saturating_sub(visible);
-        if max_scroll == 0 {
-            return false;
-        }
-        let steps = if delta_y.abs() < 1.0 {
-            0
-        } else if delta_y > 0.0 {
-            -1_isize
-        } else {
-            1_isize
-        };
-        if steps == 0 {
-            return false;
-        }
-        let next = (self.scroll_row as isize + steps).clamp(0, max_scroll as isize) as usize;
-        if next == self.scroll_row {
-            return false;
-        }
-        self.scroll_row = next;
-        true
-    }
-}
-
 /// Retained UI state independent of the native event loop.
 #[derive(Debug, Clone)]
 pub struct ShellState {
@@ -1216,7 +1161,6 @@ pub struct ShellState {
     reveal_caret: bool,
     pub(crate) settings: SettingsState,
     pub(crate) find: FindState,
-    pub(crate) palette: PaletteState,
     collapsed_blocks: HashSet<String>,
 }
 
@@ -1265,7 +1209,6 @@ impl ShellState {
             reveal_caret: false,
             settings: SettingsState::default(),
             find: FindState::default(),
-            palette: PaletteState::default(),
             collapsed_blocks: HashSet::new(),
         }
     }
@@ -1287,7 +1230,7 @@ impl ShellState {
         let pointer_changed = self.pointer != next;
         self.pointer = next;
 
-        if self.palette.open || self.settings.open {
+        if self.settings.open {
             let drag_changed = self.tab_drag.take().is_some();
             return pointer_changed || drag_changed;
         }
@@ -1328,12 +1271,6 @@ impl ShellState {
     /// beginning, so this method subtracts the delta. Returns whether the
     /// retained scroll position changed.
     pub fn wheel(&mut self, delta_y: f32) -> bool {
-        if self.palette.open {
-            let over_card = self
-                .pointer
-                .is_some_and(|(x, y)| self.palette.last_card.contains(x, y));
-            return over_card && self.palette.scroll_by(delta_y);
-        }
         if self.settings.open {
             if self.settings.active_font_choice().is_some() {
                 let over_card = self
@@ -1383,11 +1320,7 @@ impl ShellState {
 
     /// Scroll the main block viewport horizontally when word wrap is off.
     pub fn scroll_horizontal(&mut self, delta_x: f32) -> bool {
-        if self.palette.open
-            || self.settings.open
-            || self.language_menu_is_open()
-            || self.max_scroll_x <= 0.0
-        {
+        if self.settings.open || self.language_menu_is_open() || self.max_scroll_x <= 0.0 {
             return false;
         }
         let sidebar = self
@@ -1414,17 +1347,6 @@ impl ShellState {
             .rev()
             .find(|(_, (rect, _))| rect.contains(x, y));
         let action = hit.map(|(_, (_, target))| *target);
-
-        if self.palette.open {
-            self.tab_drag = None;
-            if self.palette.last_card.w <= 0.0 || self.palette.last_card.h <= 0.0 {
-                return None;
-            }
-            if !self.palette.last_card.contains(x, y) {
-                return Some(HitTarget::ClosePalette);
-            }
-            return action;
-        }
 
         if self.settings.open {
             self.tab_drag = None;
@@ -1531,7 +1453,7 @@ impl ShellState {
     /// Finish a possible tab drag and return a stable workspace-index action.
     pub fn pointer_up(&mut self, x: f32, y: f32) -> Option<HitTarget> {
         let _ = self.pointer_moved(x, y);
-        if self.palette.open || self.settings.open {
+        if self.settings.open {
             self.tab_drag = None;
             return None;
         }
@@ -1566,25 +1488,6 @@ impl ShellState {
             }
             HitTarget::CloseSettings => {
                 self.close_settings();
-                true
-            }
-            HitTarget::OpenPalette => {
-                self.open_palette();
-                true
-            }
-            HitTarget::ClosePalette => {
-                self.close_palette();
-                true
-            }
-            HitTarget::FocusPaletteSearch => {
-                if self.palette.open {
-                    self.palette.query_all_selected = false;
-                    self.clear_preedit();
-                }
-                true
-            }
-            HitTarget::ClearPaletteSearch => {
-                self.palette_clear_query();
                 true
             }
             HitTarget::SelectSettingsPage(page) => {
@@ -1722,6 +1625,10 @@ impl ShellState {
             }
             HitTarget::ToggleIndentMenu => {
                 self.toggle_menu(OpenMenu::Indent);
+                true
+            }
+            HitTarget::ToggleBlockActionMenu(block_index) => {
+                self.toggle_menu(OpenMenu::BlockActions(block_index));
                 true
             }
             _ => false,
@@ -2497,119 +2404,6 @@ impl ShellState {
         self.close_open_menu();
     }
 
-    /// Whether the Command Palette modal overlay is open.
-    pub fn palette_is_open(&self) -> bool {
-        self.palette.open
-    }
-
-    /// Current Command Palette search query.
-    pub fn palette_query(&self) -> &str {
-        &self.palette.query
-    }
-
-    /// Currently highlighted item index in the filtered Command Palette list.
-    pub fn palette_selected_index(&self) -> usize {
-        self.palette.selected_index
-    }
-
-    /// Open the Command Palette and focus its search input.
-    pub fn open_palette(&mut self) {
-        self.close_open_menu();
-        self.close_settings();
-        self.cancel_rename_document();
-        self.pending_delete_document = None;
-        self.search_focused = false;
-        self.editor_focused = false;
-        self.find.focused = false;
-        self.palette.open = true;
-        self.palette.query.clear();
-        self.palette.query_all_selected = false;
-        self.palette.selected_index = 0;
-        self.palette.scroll_row = 0;
-        self.clear_preedit();
-    }
-
-    /// Close the Command Palette and clear its transient composition state.
-    pub fn close_palette(&mut self) {
-        if !self.palette.open {
-            return;
-        }
-        self.palette.open = false;
-        self.palette.query.clear();
-        self.palette.query_all_selected = false;
-        self.palette.selected_index = 0;
-        self.palette.scroll_row = 0;
-        self.clear_preedit();
-    }
-
-    /// Insert text into the Command Palette search field.
-    pub fn palette_insert(&mut self, text: &str) {
-        if !self.palette.open {
-            return;
-        }
-        if self.palette.query_all_selected {
-            self.palette.query.clear();
-            self.palette.query_all_selected = false;
-        }
-        self.palette.query.push_str(text);
-        self.palette.selected_index = 0;
-        self.palette.scroll_row = 0;
-    }
-
-    /// Delete one character (or the whole query if selected) from the Command Palette field.
-    pub fn palette_backspace(&mut self) {
-        if !self.palette.open {
-            return;
-        }
-        if self.palette.query_all_selected {
-            self.palette.query.clear();
-            self.palette.query_all_selected = false;
-        } else {
-            self.palette.query.pop();
-        }
-        self.palette.selected_index = 0;
-        self.palette.scroll_row = 0;
-    }
-
-    /// Clear the Command Palette search query.
-    pub fn palette_clear_query(&mut self) {
-        if !self.palette.open {
-            return;
-        }
-        self.palette.query.clear();
-        self.palette.query_all_selected = false;
-        self.palette.selected_index = 0;
-        self.palette.scroll_row = 0;
-        self.clear_preedit();
-    }
-
-    /// Select the entire Command Palette search query.
-    pub fn palette_select_all(&mut self) {
-        if self.palette.open && !self.palette.query.is_empty() {
-            self.palette.query_all_selected = true;
-        }
-    }
-
-    /// Move the highlighted Command Palette selection by `delta`, wrapping cleanly.
-    pub fn palette_move_selection(&mut self, delta: isize, item_count: usize) {
-        self.palette.total_items = item_count;
-        if item_count == 0 {
-            self.palette.selected_index = 0;
-            self.palette.scroll_row = 0;
-            return;
-        }
-        let next =
-            (self.palette.selected_index as isize + delta).rem_euclid(item_count as isize) as usize;
-        self.palette.selected_index = next;
-        self.palette.clamp_indices();
-    }
-
-    /// Synchronize Command Palette selection bounds after the filtered item count changes.
-    pub fn palette_sync_count(&mut self, item_count: usize) {
-        self.palette.total_items = item_count;
-        self.palette.clamp_indices();
-    }
-
     /// Whether a block with the given stable ID is currently collapsed to a summary row.
     pub fn is_block_collapsed(&self, block_id: &str) -> bool {
         self.collapsed_blocks.contains(block_id)
@@ -3071,10 +2865,6 @@ impl ShellState {
                     .len()
                     .saturating_sub(self.language_menu.visible_rows),
             );
-            self.palette.last_card = result.palette_card;
-            self.palette.visible_rows = result.palette_visible_rows.max(1);
-            self.palette.total_items = model.palette_item_count();
-            self.palette.clamp_indices();
             self.caret_rect = result.caret_rect;
             self.overlay_hit_start = result.overlay_hit_start;
             self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y);
@@ -3217,8 +3007,7 @@ impl ShellState {
 
     /// Suggested mouse pointer cursor shape at logical window coordinate `(x, y)`.
     pub fn cursor_kind_at(&self, x: f32, y: f32) -> CursorKind {
-        if !self.palette.open
-            && !self.settings.open
+        if !self.settings.open
             && self.open_menu.is_none()
             && self.sidebar_visible
             && self.last_sidebar_splitter.contains(x, y)
@@ -3240,7 +3029,6 @@ impl ShellState {
                 | HitTarget::FocusRenameInput
                 | HitTarget::FocusSettingsSearch
                 | HitTarget::FocusLanguageSearch
-                | HitTarget::FocusPaletteSearch
                 | HitTarget::FindFocusQuery
                 | HitTarget::FindFocusReplace,
             ) => CursorKind::Text,
@@ -3275,6 +3063,7 @@ fn is_overlay_action(action: HitTarget) -> bool {
             | HitTarget::ClearLanguageSearch
             | HitTarget::ToggleLineEndingMenu
             | HitTarget::ToggleIndentMenu
+            | HitTarget::ToggleBlockActionMenu(_)
             | HitTarget::NewDocument
             | HitTarget::ReopenClosedDocument
             | HitTarget::ShowAllDocuments
@@ -3286,6 +3075,7 @@ fn is_overlay_action(action: HitTarget) -> bool {
             | HitTarget::EditorPaste
             | HitTarget::EditorSelectAll
             | HitTarget::EditorFormat
+            | HitTarget::RunBlockAction { .. }
             | HitTarget::NewBlock
     )
 }
@@ -3304,6 +3094,7 @@ fn is_menu_selection(action: HitTarget) -> bool {
             | HitTarget::EditorPaste
             | HitTarget::EditorSelectAll
             | HitTarget::EditorFormat
+            | HitTarget::RunBlockAction { .. }
             | HitTarget::NewBlock
     )
 }

@@ -444,31 +444,16 @@ impl WispApp {
                 self.request_redraw();
                 return Ok(());
             }
-            UiAction::OpenPalette => {
-                self.open_palette();
-                self.request_redraw();
-                return Ok(());
-            }
-            UiAction::ClosePalette => {
-                self.close_palette();
-                self.request_redraw();
-                return Ok(());
-            }
-            UiAction::FocusPaletteSearch => {
+            UiAction::ToggleBlockActionMenu(_) => {
                 self.shell.apply_local(action);
-                self.reset_caret();
                 self.request_redraw();
                 return Ok(());
             }
-            UiAction::ClearPaletteSearch => {
-                self.shell.apply_local(action);
-                self.refresh_palette_entries();
-                self.reset_caret();
-                self.request_redraw();
-                return Ok(());
-            }
-            UiAction::RunPaletteCommand(index) => {
-                self.execute_palette_index(index)?;
+            UiAction::RunBlockAction {
+                block_index,
+                action: block_action,
+            } => {
+                self.execute_block_action(block_index, block_action)?;
                 return Ok(());
             }
             UiAction::CopyLineAnnotation { block_index, line } => {
