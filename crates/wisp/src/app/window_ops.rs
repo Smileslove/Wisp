@@ -301,11 +301,7 @@ impl WispApp {
 
     pub(super) fn set_theme(&mut self, theme: ThemeMode) {
         self.shell.theme = theme;
-        let name = match theme {
-            ThemeMode::Dark => "dark",
-            ThemeMode::Light => "light",
-        };
-        self.session.set_theme(name);
+        self.session.set_theme(theme.id());
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.set_theme(self.shell.theme);
         }

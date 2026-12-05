@@ -125,7 +125,10 @@ pub(crate) fn setting_matches_query(setting: SettingKind, query: &str) -> bool {
         return true;
     }
     let fields: &[&str] = match setting {
-        SettingKind::Theme => &["外观", "主题", "浅色", "深色", "light", "dark", "theme"],
+        SettingKind::Theme => &[
+            "外观", "主题", "浅色", "深色", "暖纸", "薄雾", "暖炭", "深蓝", "light", "dark",
+            "paper", "mist", "charcoal", "slate", "theme",
+        ],
         SettingKind::Sidebar => &["外观", "侧栏", "显示侧栏", "sidebar"],
         SettingKind::AlwaysOnTop => &[
             "外观",
@@ -627,10 +630,12 @@ impl SettingsState {
             }
         };
         if visible(SettingKind::Theme) {
-            values.extend([
-                SettingsFocus::Theme(PublicThemeMode::Light),
-                SettingsFocus::Theme(PublicThemeMode::Dark),
-            ]);
+            values.extend(
+                PublicThemeMode::ALL
+                    .iter()
+                    .copied()
+                    .map(SettingsFocus::Theme),
+            );
         }
         if visible(SettingKind::Sidebar) {
             values.push(SettingsFocus::Sidebar);
@@ -857,10 +862,10 @@ impl SettingsState {
         }
     }
 
-    /// Content-space top of a static setting row. These values mirror the
-    /// Winc settings constants used by the painter: 7 top pixels, 26 title,
-    /// 54 described row, and 16 between searched page groups.
-    fn focused_row_content_top(&self) -> Option<f32> {
+    /// Content-space top and height of a static setting row. Mirrors the
+    /// settings painter constants: 7 top pixels, 26 title, dynamic row height
+    /// via [`setting_row_height`], and 16 between searched page groups.
+    fn focused_row_content_bounds(&self) -> Option<(f32, f32)> {
         let target = self.focused_setting()?;
         let searching = !self.query.trim().is_empty();
         let pages = [
@@ -903,10 +908,13 @@ impl SettingsState {
                 continue;
             }
             y += settings_grow(self.ui_font_size, 26.0);
-            if let Some(index) = visible.iter().position(|setting| *setting == target) {
-                return Some(y + index as f32 * settings_grow(self.ui_font_size, 54.0));
+            for setting in visible {
+                let height = setting_row_height(setting, self.ui_font_size);
+                if setting == target {
+                    return Some((y, height));
+                }
+                y += height;
             }
-            y += visible.len() as f32 * settings_grow(self.ui_font_size, 54.0);
             if searching {
                 y += metrics.scale(16.0);
             }
@@ -915,7 +923,7 @@ impl SettingsState {
     }
 
     fn reveal_keyboard_focus(&mut self) -> bool {
-        let Some(content_top) = self.focused_row_content_top() else {
+        let Some((content_top, row_height)) = self.focused_row_content_bounds() else {
             return false;
         };
         if self.last_body.h <= 0.0 {
@@ -923,7 +931,7 @@ impl SettingsState {
         }
         let row_top = self.last_body.y + content_top - self.scroll_y;
         let metrics = self.metrics();
-        let row_bottom = row_top + settings_grow(self.ui_font_size, 54.0);
+        let row_bottom = row_top + row_height;
         let top = self.last_body.y + metrics.scale(4.0);
         let bottom = self.last_body.bottom() - metrics.scale(4.0);
         let mut next = self.scroll_y;
@@ -938,6 +946,23 @@ impl SettingsState {
         }
         self.scroll_y = next;
         true
+    }
+}
+
+pub(crate) const THEME_GRID_COLS: usize = 3;
+
+/// Shared logical row height for both the settings painter and keyboard scroll reveal.
+pub(crate) fn setting_row_height(setting: SettingKind, ui_font_size: u32) -> f32 {
+    match setting {
+        SettingKind::Theme => {
+            let metrics = ShellMetrics::new(ui_font_size);
+            let rows = PublicThemeMode::ALL.len().div_ceil(THEME_GRID_COLS).max(1) as f32;
+            let header = settings_grow(ui_font_size, 44.0);
+            let cell_h = settings_grow(ui_font_size, 30.0);
+            let gap = metrics.scale(6.0);
+            header + rows * cell_h + (rows - 1.0) * gap + metrics.scale(10.0)
+        }
+        _ => settings_grow(ui_font_size, 54.0),
     }
 }
 

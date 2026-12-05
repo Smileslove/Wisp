@@ -743,20 +743,22 @@ fn draw_settings_section(
         palette.text_dim,
         clip,
     );
+    let total_height: f32 = settings
+        .iter()
+        .map(|&setting| setting_row_height(setting, state.settings.ui_font_size))
+        .sum();
     let group = Rect::new(
         clip.x + metrics.scale(BODY_PAD),
         title_row.bottom(),
         (clip.w - metrics.scale(BODY_PAD * 2.0)).max(0.0),
-        settings.len() as f32 * metrics.grow(SETTING_ROW),
+        total_height,
     );
     frame.rect_clipped(group, palette.group_bg, metrics.radius(), clip);
+    let mut row_y = group.y;
     for (index, &setting) in settings.iter().enumerate() {
-        let row = Rect::new(
-            group.x,
-            group.y + index as f32 * metrics.grow(SETTING_ROW),
-            group.w,
-            metrics.grow(SETTING_ROW),
-        );
+        let row_h = setting_row_height(setting, state.settings.ui_font_size);
+        let row = Rect::new(group.x, row_y, group.w, row_h);
+        row_y += row_h;
         if index > 0 {
             frame.rect_clipped(
                 Rect::new(
@@ -785,6 +787,8 @@ fn draw_settings_section(
     group.bottom()
 }
 
+use crate::state::{setting_row_height, THEME_GRID_COLS};
+
 #[allow(clippy::too_many_arguments)]
 fn draw_setting_row(
     frame: &mut Painter<'_, '_>,
@@ -797,8 +801,12 @@ fn draw_setting_row(
     hits: &mut Vec<crate::HitRegion>,
     choice_anchor: &mut Option<(SettingsChoice, Rect)>,
 ) {
+    if setting == SettingKind::Theme {
+        draw_theme_row(frame, row, metrics, state, palette, clip, hits);
+        return;
+    }
     let (title, description): (&str, std::borrow::Cow<'static, str>) = match setting {
-        SettingKind::Theme => ("主题", std::borrow::Cow::Borrowed("选择浅色或深色外观")),
+        SettingKind::Theme => unreachable!("handled above"),
         SettingKind::Sidebar => ("显示侧栏", std::borrow::Cow::Borrowed("显示笔记与搜索区域")),
         SettingKind::AlwaysOnTop => (
             "始终置顶",
@@ -891,9 +899,7 @@ fn draw_setting_row(
     );
 
     match setting {
-        SettingKind::Theme => {
-            draw_theme_control(frame, control, metrics, state, palette, clip, hits)
-        }
+        SettingKind::Theme => unreachable!("handled above"),
         SettingKind::Sidebar => draw_toggle(
             frame,
             control,
@@ -1008,35 +1014,82 @@ fn draw_setting_row(
     }
 }
 
-fn draw_theme_control(
+fn draw_theme_row(
     frame: &mut Painter<'_, '_>,
-    control: Rect,
+    row: Rect,
     metrics: SettingsMetrics,
     state: &ShellState,
     palette: &Palette,
     clip: Rect,
     hits: &mut Vec<crate::HitRegion>,
 ) {
-    frame.rect_clipped(control, palette.editor_bg, metrics.radius(), clip);
-    draw_outline(frame, control, palette.border, metrics.radius(), clip);
-    let half = control.w / 2.0;
-    for (index, mode) in [ThemeMode::Light, ThemeMode::Dark].into_iter().enumerate() {
-        let item = Rect::new(control.x + index as f32 * half, control.y, half, control.h);
-        if state.theme == mode {
-            frame.rect_clipped(
-                item.inset(metrics.scale(2.0), metrics.scale(2.0)),
-                palette.selected_inactive,
-                metrics.scale(4.0),
-                clip,
-            );
+    let inset = metrics.scale(SETTING_INSET);
+    let label_x = row.x + inset;
+    let label_w = (row.w - inset * 2.0).max(0.0);
+    let header_h = metrics.grow(44.0);
+    let label_pad = metrics.scale(5.0);
+    let line_h = ((header_h - label_pad * 2.0) / 2.0).max(0.0);
+    let top = Rect::new(label_x, row.y + label_pad, label_w, line_h);
+    let bottom = Rect::new(label_x, top.bottom(), label_w, line_h);
+    draw_elided(
+        frame,
+        FontKind::Ui,
+        metrics.font(),
+        top.x,
+        centered_baseline(frame, FontKind::Ui, metrics.font(), top),
+        "主题",
+        top.w,
+        palette.text,
+        clip,
+    );
+    draw_elided(
+        frame,
+        FontKind::Ui,
+        metrics.small_font(),
+        bottom.x,
+        centered_baseline(frame, FontKind::Ui, metrics.small_font(), bottom),
+        "选择外观与代码配色",
+        bottom.w,
+        palette.text_muted,
+        clip,
+    );
+
+    let cols = THEME_GRID_COLS;
+    let gap = metrics.scale(6.0);
+    let cell_h = metrics.grow(30.0);
+    let grid_y = row.y + header_h;
+    let cell_w = ((label_w - gap * (cols.saturating_sub(1) as f32)) / cols as f32).max(0.0);
+
+    for (index, &mode) in ThemeMode::ALL.iter().enumerate() {
+        let col = index % cols;
+        let grid_row = index / cols;
+        let item = Rect::new(
+            label_x + col as f32 * (cell_w + gap),
+            grid_y + grid_row as f32 * (cell_h + gap),
+            cell_w,
+            cell_h,
+        );
+        let selected = state.theme == mode;
+        let fill = if selected {
+            palette.selected_inactive
         } else if hovered(state, item) {
-            frame.rect_clipped(
-                item.inset(metrics.scale(2.0), metrics.scale(2.0)),
-                palette.hover,
-                metrics.scale(4.0),
-                clip,
-            );
-        }
+            palette.hover
+        } else {
+            palette.editor_bg
+        };
+        let radius = metrics.scale(5.0);
+        frame.rect_clipped(item, fill, radius, clip);
+        draw_outline(
+            frame,
+            item,
+            if selected {
+                palette.accent
+            } else {
+                palette.border
+            },
+            radius,
+            clip,
+        );
         if state.settings.keyboard && state.settings.focused == SettingsFocus::Theme(mode) {
             focus_outline(
                 frame,
@@ -1046,7 +1099,42 @@ fn draw_theme_control(
                 clip,
             );
         }
-        draw_centered(frame, item, mode.label(), metrics, palette.text, clip);
+
+        // Mini dual-tone swatch: surface background + accent strip.
+        let swatch_size = metrics
+            .scale(12.0)
+            .min((item.h - metrics.scale(10.0)).max(6.0));
+        let swatch = Rect::new(
+            item.x + metrics.scale(8.0),
+            item.y + (item.h - swatch_size) / 2.0,
+            swatch_size,
+            swatch_size,
+        );
+        let preview = mode.palette();
+        let swatch_radius = metrics.scale(3.0);
+        frame.rect_clipped(swatch, preview.editor_bg, swatch_radius, clip);
+        let accent_dot = Rect::new(
+            swatch.x + swatch.w * 0.52,
+            swatch.y + swatch.h * 0.18,
+            (swatch.w * 0.34).max(2.0),
+            (swatch.h * 0.64).max(2.0),
+        );
+        frame.rect_clipped(accent_dot, preview.accent_fill, metrics.scale(1.5), clip);
+        draw_outline(frame, swatch, palette.border, swatch_radius, clip);
+
+        let text_x = swatch.right() + metrics.scale(6.0);
+        let text_w = (item.right() - metrics.scale(6.0) - text_x).max(0.0);
+        draw_elided(
+            frame,
+            FontKind::Ui,
+            metrics.small_font(),
+            text_x,
+            centered_baseline(frame, FontKind::Ui, metrics.small_font(), item),
+            mode.label(),
+            text_w,
+            palette.text,
+            clip,
+        );
         push_clipped_hit(hits, item, clip, HitTarget::SetTheme(mode));
     }
 }

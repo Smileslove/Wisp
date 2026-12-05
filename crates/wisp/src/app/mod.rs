@@ -798,11 +798,7 @@ impl ApplicationHandler<AppEvent> for WispApp {
 }
 
 fn theme_from_config(theme: &str) -> ThemeMode {
-    if theme.eq_ignore_ascii_case("light") || theme.eq_ignore_ascii_case("day") {
-        ThemeMode::Light
-    } else {
-        ThemeMode::Dark
-    }
+    ThemeMode::from_id(theme)
 }
 
 fn concise_error(error: &anyhow::Error) -> String {
