@@ -39,6 +39,7 @@ impl ScreenRect {
         }
     }
 
+    #[cfg(target_os = "macos")]
     fn contains_point(self, px: f64, py: f64) -> bool {
         px >= self.x && px < self.x + self.width && py >= self.y && py < self.y + self.height
     }

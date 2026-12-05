@@ -13,6 +13,12 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+
 jobs:
   desktop:
     name: Rust / ${{ matrix.os }}
@@ -49,10 +55,6 @@ jobs:
       - name: Install Rust stable
         run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
 
-      - name: Install minimum Rust (MSRV 1.92.0)
-        if: runner.os == 'Linux'
-        run: rustup toolchain install 1.92.0 --profile minimal
-
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
         with:
@@ -74,10 +76,6 @@ jobs:
       - name: Test application
         run: cargo +stable test --workspace --all-targets
 
-      - name: Check minimum Rust (MSRV 1.92.0)
-        if: runner.os == 'Linux'
-        run: cargo +1.92.0 check --workspace --all-targets
-
       - name: Test imported renderer
         run: cargo +stable test --manifest-path vendor/winc/Cargo.toml
 
@@ -89,3 +87,35 @@ jobs:
 
       - name: Render light preview
         run: cargo +stable run -p wisp -- --preview target/wisp-light.png --light
+
+  msrv:
+    name: Rust / MSRV 1.92.0 (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Keep source line endings
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v7
+
+      - name: Install Linux native dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            libxdo-dev \
+            libx11-dev \
+            libxkbcommon-dev
+
+      - name: Install minimum Rust (MSRV 1.92.0)
+        run: rustup toolchain install 1.92.0 --profile minimal
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci-msrv-1.92.0
+
+      - name: Check minimum Rust (MSRV 1.92.0)
+        run: cargo +1.92.0 check --workspace --all-targets
