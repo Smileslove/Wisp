@@ -1344,7 +1344,7 @@ fn draw_diff_cell(
     if let Some(num) = line_no {
         let num_str = num.to_string();
         let nw = frame.measure(FontKind::Mono, gutter_font, &num_str);
-        let g_base = centered_baseline(frame, FontKind::Mono, gutter_font, num_rect);
+        let g_base = centered_baseline(frame, FontKind::Mono, mono_font, num_rect);
         frame.text(
             FontKind::Mono,
             gutter_font,
@@ -1506,7 +1506,7 @@ fn draw_unified_row(
     if let Some(num) = left_line {
         let s = num.to_string();
         let nw = frame.measure(FontKind::Mono, gutter_font, &s);
-        let base = centered_baseline(frame, FontKind::Mono, gutter_font, old_rect);
+        let base = centered_baseline(frame, FontKind::Mono, mono_font, old_rect);
         frame.text(
             FontKind::Mono,
             gutter_font,
@@ -1520,7 +1520,7 @@ fn draw_unified_row(
     if let Some(num) = right_line {
         let s = num.to_string();
         let nw = frame.measure(FontKind::Mono, gutter_font, &s);
-        let base = centered_baseline(frame, FontKind::Mono, gutter_font, new_rect);
+        let base = centered_baseline(frame, FontKind::Mono, mono_font, new_rect);
         frame.text(
             FontKind::Mono,
             gutter_font,

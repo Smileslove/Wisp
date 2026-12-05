@@ -154,7 +154,7 @@ fn editor_columns(
     let digit_columns = decimal_digits(max_line_count).max(2);
     let max_digit_width = DIGITS
         .iter()
-        .map(|digit| frame.measure(FontKind::Ui, metrics.number_font_size, digit))
+        .map(|digit| frame.measure(FontKind::Mono, metrics.number_font_size, digit))
         .fold(0.0f32, f32::max);
     let number_right = (editor.x + GUTTER_LEFT_PAD + max_digit_width * digit_columns as f32).ceil();
     EditorColumns {
@@ -1226,16 +1226,16 @@ fn draw_block_lines(
                 }
             }
 
+            let baseline = centered_baseline(frame, FontKind::Mono, metrics.font_size, row);
+
             if options.show_line_numbers && seg_index == 0 {
                 let number = (line_index + 1).to_string();
-                let number_width = frame.measure(FontKind::Ui, metrics.number_font_size, &number);
-                let number_baseline =
-                    centered_baseline(frame, FontKind::Ui, metrics.number_font_size, row);
+                let number_width = frame.measure(FontKind::Mono, metrics.number_font_size, &number);
                 frame.text(
-                    FontKind::Ui,
+                    FontKind::Mono,
                     metrics.number_font_size,
                     columns.number_right - number_width,
-                    number_baseline,
+                    baseline,
                     &number,
                     if current {
                         palette.gutter_text_current
@@ -1246,7 +1246,6 @@ fn draw_block_lines(
                 );
             }
 
-            let baseline = centered_baseline(frame, FontKind::Mono, metrics.font_size, row);
             draw_syntax_line(
                 frame,
                 line.as_ref(),
