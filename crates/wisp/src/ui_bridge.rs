@@ -12,10 +12,10 @@ use wisp_editor::Editor;
 use wisp_tools::diff::{DiffOptions, DiffResult, DiffRowKind as ModelDiffRowKind};
 use wisp_tools::math::MathBlockCache;
 use wisp_ui::{
-    BlockView, DiffPane, DiffPaneSelection, DiffRowKind, DiffRowView, DiffSummaryView,
-    DocumentView, EditorOptions, EditorView, IndentStyle, LineEnding, SearchResultView,
-    SelectionView, ShortcutView, SyntaxLine, TextLines, TextPosition, TypographyOptions, UiModel,
-    WindowOptions,
+    BlockView, CodecToolView, DiffPane, DiffPaneSelection, DiffRowKind, DiffRowView,
+    DiffSummaryView, DocumentView, EditorOptions, EditorView, IndentStyle, LineEnding,
+    SearchResultView, SelectionView, ShortcutView, SyntaxLine, TextLines, TextPosition,
+    TextToolView, TypographyOptions, UiModel, WindowOptions,
 };
 
 /// Visible-line adapter over the active editor's Rope.
@@ -88,6 +88,12 @@ pub struct AppView<'a> {
     diff_active_hunk: Option<usize>,
     diff_left_selection: DiffPaneSelection,
     diff_right_selection: DiffPaneSelection,
+    text_tool_view: TextToolView,
+    text_tool_input: Option<EditorText<'a>>,
+    text_tool_output_lines: &'a [String],
+    codec_tool_view: CodecToolView<'a>,
+    codec_tool_input: Option<EditorText<'a>>,
+    codec_tool_output_lines: &'a [String],
     editor_text: Option<EditorText<'a>>,
 }
 
@@ -117,6 +123,12 @@ impl<'a> AppView<'a> {
             diff_active_hunk: None,
             diff_left_selection: DiffPaneSelection::default(),
             diff_right_selection: DiffPaneSelection::default(),
+            text_tool_view: TextToolView::default(),
+            text_tool_input: None,
+            text_tool_output_lines: &[],
+            codec_tool_view: CodecToolView::default(),
+            codec_tool_input: None,
+            codec_tool_output_lines: &[],
             editor_text,
         })
     }
@@ -141,6 +153,32 @@ impl<'a> AppView<'a> {
         self.diff_active_hunk = active_hunk;
         self.diff_left_selection = left_selection;
         self.diff_right_selection = right_selection;
+        self
+    }
+
+    /// Attach the Text Workbench state, input editor, and output lines.
+    pub(crate) fn with_text_tool(
+        mut self,
+        view: TextToolView,
+        input_editor: &'a Editor,
+        output_lines: &'a [String],
+    ) -> Self {
+        self.text_tool_view = view;
+        self.text_tool_input = Some(EditorText::new(input_editor));
+        self.text_tool_output_lines = output_lines;
+        self
+    }
+
+    /// Attach the Codec & Hash state, input editor, and output lines.
+    pub(crate) fn with_codec_tool(
+        mut self,
+        view: CodecToolView<'a>,
+        input_editor: &'a Editor,
+        output_lines: &'a [String],
+    ) -> Self {
+        self.codec_tool_view = view;
+        self.codec_tool_input = Some(EditorText::new(input_editor));
+        self.codec_tool_output_lines = output_lines;
         self
     }
 
@@ -357,6 +395,42 @@ impl UiModel for AppView<'_> {
     fn diff_active_hunk_rows(&self) -> Option<(usize, usize)> {
         let idx = self.diff_active_hunk?;
         self.diff_result?.hunk_rows.get(idx).copied()
+    }
+
+    fn text_tool_view(&self) -> TextToolView {
+        self.text_tool_view
+    }
+
+    fn text_tool_input_lines(&self) -> Option<&dyn TextLines> {
+        self.text_tool_input
+            .as_ref()
+            .map(|text| text as &dyn TextLines)
+    }
+
+    fn text_tool_output_line_count(&self) -> usize {
+        self.text_tool_output_lines.len()
+    }
+
+    fn text_tool_output_line(&self, index: usize) -> Option<&str> {
+        self.text_tool_output_lines.get(index).map(String::as_str)
+    }
+
+    fn codec_tool_view(&self) -> CodecToolView<'_> {
+        self.codec_tool_view
+    }
+
+    fn codec_tool_input_lines(&self) -> Option<&dyn TextLines> {
+        self.codec_tool_input
+            .as_ref()
+            .map(|text| text as &dyn TextLines)
+    }
+
+    fn codec_tool_output_line_count(&self) -> usize {
+        self.codec_tool_output_lines.len()
+    }
+
+    fn codec_tool_output_line(&self, index: usize) -> Option<&str> {
+        self.codec_tool_output_lines.get(index).map(String::as_str)
     }
 }
 

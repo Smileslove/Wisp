@@ -564,6 +564,59 @@ impl WispApp {
                 self.request_redraw();
                 return Ok(());
             }
+            UiAction::ToolInputPosition { line, column } => {
+                self.cancel_ime_composition();
+                self.tools
+                    .position_input_caret(self.shell.active_tool, line, column);
+                self.reset_caret();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::TextTool(text_action) => {
+                self.cancel_ime_composition();
+                let clipboard_text = if matches!(text_action, wisp_ui::TextToolAction::PasteInput) {
+                    self.clipboard_mut().ok().and_then(|cb| cb.get_text().ok())
+                } else {
+                    None
+                };
+                let outcome = self.tools.text.apply_action(text_action, clipboard_text);
+                if let Some(copy_text) = outcome.copy_to_clipboard {
+                    if let Ok(cb) = self.clipboard_mut() {
+                        let _ = cb.set_text(copy_text);
+                    }
+                }
+                if let Some(status) = outcome.status_message {
+                    self.format_status = Some(status);
+                }
+                if outcome.reset_caret {
+                    self.reset_caret();
+                }
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::CodecTool(codec_action) => {
+                self.cancel_ime_composition();
+                let clipboard_text = if matches!(codec_action, wisp_ui::CodecToolAction::PasteInput)
+                {
+                    self.clipboard_mut().ok().and_then(|cb| cb.get_text().ok())
+                } else {
+                    None
+                };
+                let outcome = self.tools.codec.apply_action(codec_action, clipboard_text);
+                if let Some(copy_text) = outcome.copy_to_clipboard {
+                    if let Ok(cb) = self.clipboard_mut() {
+                        let _ = cb.set_text(copy_text);
+                    }
+                }
+                if let Some(status) = outcome.status_message {
+                    self.format_status = Some(status);
+                }
+                if outcome.reset_caret {
+                    self.reset_caret();
+                }
+                self.request_redraw();
+                return Ok(());
+            }
             UiAction::ShowNotes
             | UiAction::ShowSearch
             | UiAction::FocusSearch

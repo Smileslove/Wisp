@@ -2,7 +2,10 @@
 
 //! Unified developer Tools workspace rendered inside the right main island.
 
+mod codec;
 mod diff;
+mod text;
+mod workbench;
 
 use crate::backend::Painter;
 use crate::layout::Layout;
@@ -21,5 +24,7 @@ pub(super) fn draw_tools_workspace(
 ) {
     match state.active_tool {
         ToolKind::Diff => diff::draw_diff_tool(frame, layout, model, state, palette, output),
+        ToolKind::Text => text::draw_text_tool(frame, layout, model, state, palette, output),
+        ToolKind::Codec => codec::draw_codec_tool(frame, layout, model, state, palette, output),
     }
 }

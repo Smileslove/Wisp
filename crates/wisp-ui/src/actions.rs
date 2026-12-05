@@ -44,18 +44,24 @@ pub enum ToolKind {
     /// Side-by-side line and inline character text comparison.
     #[default]
     Diff,
+    /// Dual-pane multi-step text cleaning, deduplication, sorting, and joining.
+    Text,
+    /// Dual-pane Base64 / URL / Unicode / JSON escape / Hex codec and Hash digests.
+    Codec,
 }
 
 impl ToolKind {
     /// All built-in tools in sidebar display order.
     pub const fn all() -> &'static [Self] {
-        &[Self::Diff]
+        &[Self::Diff, Self::Text, Self::Codec]
     }
 
     /// Primary localized display title.
     pub const fn title(self) -> &'static str {
         match self {
             Self::Diff => "文本对比",
+            Self::Text => "文本处理",
+            Self::Codec => "编解码 & 哈希",
         }
     }
 
@@ -63,8 +69,140 @@ impl ToolKind {
     pub const fn subtitle(self) -> &'static str {
         match self {
             Self::Diff => "左右双栏行级与字符级 Diff",
+            Self::Text => "去重、排序、清洗与 SQL / JSON 拼接",
+            Self::Codec => "Base64、URL、Unicode、Hex 与 SHA 摘要",
         }
     }
+}
+
+/// Line sorting mode in the Text Workbench tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum TextSortKind {
+    /// Keep original line order.
+    #[default]
+    None,
+    /// Sort lines ascending (A -> Z).
+    Asc,
+    /// Sort lines descending (Z -> A).
+    Desc,
+    /// Reverse line order.
+    Reverse,
+}
+
+/// Character case conversion mode in the Text Workbench tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum TextCaseKind {
+    /// Leave original casing untouched.
+    #[default]
+    Original,
+    /// Convert characters to uppercase.
+    Upper,
+    /// Convert characters to lowercase.
+    Lower,
+}
+
+/// Output joining / formatting mode in the Text Workbench tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum TextJoinKind {
+    /// Emit one item per line.
+    #[default]
+    Lines,
+    /// Join items with `, `.
+    Comma,
+    /// Format items as SQL single-quoted list (`'a', 'b'`).
+    SqlSingleQuote,
+    /// Format items as a compact JSON string array.
+    JsonArray,
+}
+
+/// Semantic actions inside the Text Workbench tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TextToolAction {
+    /// Toggle trimming leading/trailing whitespace on each line.
+    ToggleTrim,
+    /// Toggle removing empty or whitespace-only lines.
+    ToggleRemoveEmpty,
+    /// Toggle deduplicating lines while preserving first-seen order.
+    ToggleDedupe,
+    /// Select line sorting mode.
+    SetSort(TextSortKind),
+    /// Select character case conversion mode.
+    SetCase(TextCaseKind),
+    /// Select output joining / formatting mode.
+    SetJoin(TextJoinKind),
+    /// Paste clipboard text into the input pane.
+    PasteInput,
+    /// Clear the input pane.
+    ClearInput,
+    /// Copy the processed output text to the clipboard.
+    CopyOutput,
+    /// Replace input with the processed output and reset options.
+    ApplyOutputToInput,
+    /// Reset all Text Workbench options to defaults.
+    ResetOptions,
+}
+
+/// Algorithm selector for the Codec & Hash tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum CodecToolKind {
+    /// Standard and URL-safe Base64 encoding/decoding.
+    #[default]
+    Base64,
+    /// RFC 3986 percent-encoding / decoding.
+    Url,
+    /// Unicode `\uXXXX` escape / unescape.
+    Unicode,
+    /// JSON string literal escape / unescape.
+    JsonEscape,
+    /// Hexadecimal UTF-8 encoding / decoding.
+    Hex,
+    /// One-way MD5, SHA-1, SHA-256, and SHA-512 hash digests.
+    Hash,
+}
+
+impl CodecToolKind {
+    /// All supported algorithms in toolbar display order.
+    pub const fn all() -> &'static [Self] {
+        &[
+            Self::Base64,
+            Self::Url,
+            Self::Unicode,
+            Self::JsonEscape,
+            Self::Hex,
+            Self::Hash,
+        ]
+    }
+
+    /// Short localized tab label.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Base64 => "Base64",
+            Self::Url => "URL",
+            Self::Unicode => "Unicode",
+            Self::JsonEscape => "JSON转义",
+            Self::Hex => "Hex",
+            Self::Hash => "哈希摘要",
+        }
+    }
+}
+
+/// Semantic actions inside the Codec & Hash tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CodecToolAction {
+    /// Switch active codec or hash algorithm.
+    SelectKind(CodecToolKind),
+    /// Switch between encode (`false`) and decode (`true`).
+    SetDecode(bool),
+    /// Move current output into input and flip encode/decode direction.
+    Swap,
+    /// Paste clipboard text into the input pane.
+    PasteInput,
+    /// Clear the input pane.
+    ClearInput,
+    /// Copy the output text (or all hashes) to the clipboard.
+    CopyOutput,
+    /// Copy one specific hash digest row (`0`=MD5, `1`=SHA-1, `2`=SHA-256, `3`=SHA-512).
+    CopyHash(u8),
 }
 
 /// Active input side in the dual-pane Diff tool.
@@ -208,6 +346,17 @@ pub enum UiAction {
     DiffToggleViewMode,
     /// Scroll the Diff viewport to a fractional vertical position (0..=1000 per-mille) from the overview ruler.
     DiffScrollToRatio(u16),
+    /// Focus the editable left input pane of the active workbench tool (Text / Codec) at `(line, column)`.
+    ToolInputPosition {
+        /// Zero-based logical line in the tool's input editor.
+        line: usize,
+        /// Zero-based Unicode scalar column in that line.
+        column: usize,
+    },
+    /// Execute an action inside the Text Workbench tool.
+    TextTool(TextToolAction),
+    /// Execute an action inside the Codec & Hash tool.
+    CodecTool(CodecToolAction),
     /// Open the sidebar search segment and focus its query locally.
     FocusSearch,
     /// Clear the local search query.

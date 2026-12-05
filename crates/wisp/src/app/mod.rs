@@ -292,6 +292,16 @@ impl WispApp {
                 self.tools.diff.active_hunk,
                 diff_left_sel,
                 diff_right_sel,
+            )
+            .with_text_tool(
+                self.tools.text.view(),
+                &self.tools.text.input_editor,
+                &self.tools.text.result.output_lines,
+            )
+            .with_codec_tool(
+                self.tools.codec.view(),
+                &self.tools.codec.input_editor,
+                &self.tools.codec.result.output_lines,
             );
         let drawn = self.shell.draw(renderer, &view, &status);
         if !drawn {

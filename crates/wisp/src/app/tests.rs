@@ -1685,3 +1685,73 @@ fn two_stage_block_jump_and_select_all_whole_note_flow() -> Result<()> {
     assert_eq!(app.session.model.editor()?.get_content(), "");
     Ok(())
 }
+
+#[test]
+fn text_workbench_tool_chains_cleaning_sorting_joining_and_apply_back() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let session = PersistentSession::load(Some(directory.path()))?;
+    let mut app = WispApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+
+    app.apply_ui_action(UiAction::SelectTool(ToolKind::Text))?;
+    assert_eq!(app.shell.sidebar_view, SidebarView::Tools);
+    assert_eq!(app.shell.active_tool, ToolKind::Text);
+
+    app.tools
+        .text
+        .set_input_text("  id_b \n\nid_a\nid_b\n  id_c  ".to_owned());
+    app.apply_ui_action(UiAction::TextTool(wisp_ui::TextToolAction::ToggleTrim))?;
+    app.apply_ui_action(UiAction::TextTool(
+        wisp_ui::TextToolAction::ToggleRemoveEmpty,
+    ))?;
+    app.apply_ui_action(UiAction::TextTool(wisp_ui::TextToolAction::ToggleDedupe))?;
+    app.apply_ui_action(UiAction::TextTool(wisp_ui::TextToolAction::SetSort(
+        wisp_ui::TextSortKind::Asc,
+    )))?;
+    app.apply_ui_action(UiAction::TextTool(wisp_ui::TextToolAction::SetJoin(
+        wisp_ui::TextJoinKind::SqlSingleQuote,
+    )))?;
+
+    assert_eq!(app.tools.text.result.output, "'id_a', 'id_b', 'id_c'");
+    assert_eq!(app.tools.text.result.removed_duplicates, 1);
+
+    // Apply output back to input resets options and populates input for the next round.
+    app.apply_ui_action(UiAction::TextTool(
+        wisp_ui::TextToolAction::ApplyOutputToInput,
+    ))?;
+    assert_eq!(
+        app.tools.text.input_editor.get_content(),
+        "'id_a', 'id_b', 'id_c'"
+    );
+    assert!(!app.tools.text.options.dedupe);
+    Ok(())
+}
+
+#[test]
+fn codec_and_hash_tool_encodes_decodes_swaps_and_computes_digests() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let session = PersistentSession::load(Some(directory.path()))?;
+    let mut app = WispApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+
+    app.apply_ui_action(UiAction::SelectTool(ToolKind::Codec))?;
+    assert_eq!(app.shell.active_tool, ToolKind::Codec);
+
+    // Base64 encode then swap -> decode back to original
+    app.tools.codec.set_input_text("你好 Wisp!".to_owned());
+    assert_eq!(app.tools.codec.result.output, "5L2g5aW9IFdpc3Ah");
+
+    app.apply_ui_action(UiAction::CodecTool(wisp_ui::CodecToolAction::Swap))?;
+    assert_eq!(app.tools.codec.result.output, "你好 Wisp!");
+
+    // Switch to Hash mode and verify MD5 / SHA-256 on "abc"
+    app.tools.codec.set_input_text("abc".to_owned());
+    app.apply_ui_action(UiAction::CodecTool(wisp_ui::CodecToolAction::SelectKind(
+        wisp_ui::CodecToolKind::Hash,
+    )))?;
+    let hashes = app.tools.codec.result.hashes.as_ref().expect("hashes");
+    assert_eq!(hashes.md5, "900150983cd24fb0d6963f7d28e17f72");
+    assert_eq!(
+        hashes.sha256,
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    Ok(())
+}

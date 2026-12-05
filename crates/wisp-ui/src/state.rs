@@ -3025,6 +3025,7 @@ impl ShellState {
                 HitTarget::EditorPosition { .. }
                 | HitTarget::DiffFocusPane(_)
                 | HitTarget::DiffPosition { .. }
+                | HitTarget::ToolInputPosition { .. }
                 | HitTarget::FocusSearch
                 | HitTarget::FocusRenameInput
                 | HitTarget::FocusSettingsSearch

@@ -756,9 +756,7 @@ impl WispApp {
                 self.run_find_step(true, true)?;
             }
         } else if self.shell.sidebar_view == SidebarView::Tools {
-            let pane = self.shell.diff_focused_pane;
-            self.tools.diff.editor_mut(pane).insert(text);
-            self.tools.diff.recompute();
+            self.tools.handle_ime_commit(&self.shell, text);
         } else if self.shell.search_focused {
             self.shell.search_insert(&text);
         } else if self.shell.editor_focused && self.session.model.has_open_documents() {

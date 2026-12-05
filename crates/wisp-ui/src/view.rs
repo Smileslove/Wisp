@@ -401,6 +401,54 @@ pub struct DiffPaneSelection {
     pub caret: TextPosition,
 }
 
+/// Read-only state projection for the Text Workbench tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TextToolView {
+    /// Whether leading/trailing whitespace trimming is enabled.
+    pub trim_lines: bool,
+    /// Whether empty line removal is enabled.
+    pub remove_empty: bool,
+    /// Whether duplicate line removal is enabled.
+    pub dedupe: bool,
+    /// Active line sorting order.
+    pub sort: crate::TextSortKind,
+    /// Active character case conversion mode.
+    pub case: crate::TextCaseKind,
+    /// Active output joining / formatting mode.
+    pub join: crate::TextJoinKind,
+    /// Logical line count of the raw input.
+    pub input_line_count: usize,
+    /// Character count of the raw input.
+    pub input_char_count: usize,
+    /// Logical line count of the processed output.
+    pub output_line_count: usize,
+    /// Character count of the processed output.
+    pub output_char_count: usize,
+    /// Number of duplicate lines removed by deduplication.
+    pub removed_duplicates: usize,
+    /// Caret and selection state for the editable left input pane.
+    pub input_selection: DiffPaneSelection,
+}
+
+/// Read-only state projection for the Codec & Hash tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CodecToolView<'a> {
+    /// Active codec or hash algorithm.
+    pub kind: crate::CodecToolKind,
+    /// `true` when decoding, `false` when encoding.
+    pub decode: bool,
+    /// Optional decoding error message displayed in the output pane.
+    pub error: Option<&'a str>,
+    /// Four computed `(label, hex_digest)` pairs when in Hash mode.
+    pub hashes: Option<[(&'static str, &'a str); 4]>,
+    /// Character count of the raw input.
+    pub input_char_count: usize,
+    /// Character count of the converted output.
+    pub output_char_count: usize,
+    /// Caret and selection state for the editable left input pane.
+    pub input_selection: DiffPaneSelection,
+}
+
 /// Object-safe read-only UI projection implemented by the executable.
 ///
 /// Document and block IDs remain stable for their lifetime. Corresponding
@@ -478,6 +526,38 @@ pub trait UiModel {
     }
     /// Row range `(start_row, end_row_exclusive)` of the active navigated diff hunk.
     fn diff_active_hunk_rows(&self) -> Option<(usize, usize)> {
+        None
+    }
+    /// Read-only state projection for the Text Workbench tool.
+    fn text_tool_view(&self) -> TextToolView {
+        TextToolView::default()
+    }
+    /// Visible-line reader for the Text Workbench editable input pane.
+    fn text_tool_input_lines(&self) -> Option<&dyn TextLines> {
+        None
+    }
+    /// Number of processed output lines in the Text Workbench tool.
+    fn text_tool_output_line_count(&self) -> usize {
+        0
+    }
+    /// Borrow one processed output line by zero-based index.
+    fn text_tool_output_line(&self, _index: usize) -> Option<&str> {
+        None
+    }
+    /// Read-only state projection for the Codec & Hash tool.
+    fn codec_tool_view(&self) -> CodecToolView<'_> {
+        CodecToolView::default()
+    }
+    /// Visible-line reader for the Codec & Hash editable input pane.
+    fn codec_tool_input_lines(&self) -> Option<&dyn TextLines> {
+        None
+    }
+    /// Number of processed output lines in the Codec & Hash tool.
+    fn codec_tool_output_line_count(&self) -> usize {
+        0
+    }
+    /// Borrow one processed output line by zero-based index.
+    fn codec_tool_output_line(&self, _index: usize) -> Option<&str> {
         None
     }
 }

@@ -4,6 +4,8 @@
 //! tools (Diff, Math Block, text transforms, and future workbench tools) can
 //! be developed, tested, and reused independently of the desktop shell.
 
+pub mod codec;
 pub mod diff;
 pub mod math;
+pub mod text;
 pub mod transforms;
