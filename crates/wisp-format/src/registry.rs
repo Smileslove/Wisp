@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::providers::{
-    MarkdownFormatter, SqlFormatter, TomlFormatter, TypeScriptFormatter, WincJsonFormatter,
-};
+use crate::providers::{SqlFormatter, WincJsonFormatter};
 use crate::{
     CancellationToken, CharSelection, FormatEdit, FormatError, FormatOutcome, FormatRequest,
     FormatScope, FormatterId, FormatterProvider, MAX_FORMAT_INPUT_BYTES, MAX_FORMAT_OUTPUT_BYTES,
@@ -50,13 +48,7 @@ impl FormatterRegistry {
     /// Registry containing Wisp's built-in P0 providers.
     pub fn built_in() -> Self {
         Self {
-            providers: vec![
-                Box::new(WincJsonFormatter),
-                Box::new(SqlFormatter),
-                Box::new(TypeScriptFormatter),
-                Box::new(MarkdownFormatter),
-                Box::new(TomlFormatter),
-            ],
+            providers: vec![Box::new(WincJsonFormatter), Box::new(SqlFormatter)],
         }
     }
 
@@ -397,29 +389,8 @@ mod tests {
             vec![
                 (FormatterId("winc-json"), true),
                 (FormatterId("wisp-sql"), true),
-                (FormatterId("dprint-typescript"), true),
-                (FormatterId("dprint-markdown"), true),
-                (FormatterId("dprint-toml"), true),
             ]
         );
-    }
-
-    #[test]
-    fn automatic_javascript_routes_to_the_bundled_provider() {
-        let mut input = request("const note={local:true};");
-        input.language = Language::JavaScript;
-        input.language_origin = LanguageOrigin::Automatic;
-        input.raw_language_hint = None;
-        let outcome = FormatterRegistry::built_in()
-            .format(&input, &CancellationToken::default())
-            .expect("automatic JavaScript should use the bundled provider");
-        assert!(matches!(
-            outcome,
-            FormatOutcome::Changed {
-                formatter: FormatterId("dprint-typescript"),
-                ..
-            }
-        ));
     }
 
     #[test]
@@ -453,7 +424,7 @@ mod tests {
                 )
             })
             .collect::<Vec<_>>();
-        assert_eq!(descriptors.len(), 5);
+        assert_eq!(descriptors.len(), 2);
         assert!(descriptors.iter().all(|descriptor| descriptor.3));
         assert!(!descriptors.iter().any(|descriptor| descriptor
             .1

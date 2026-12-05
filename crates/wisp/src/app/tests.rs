@@ -81,42 +81,22 @@ fn format_shortcut_applies_json_as_one_undoable_transaction() -> Result<()> {
 }
 
 #[test]
-fn bundled_javascript_formatter_uses_the_same_undoable_runtime_path() -> Result<()> {
+fn bundled_sql_formatter_uses_the_same_undoable_runtime_path() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let mut app = offscreen_app(directory.path())?;
-    let compact = "const note={title:'Wisp',local:true};";
-    app.session.model.set_language("javascript")?;
+    let compact = "select id, title from notes where archived = false;";
+    app.session.model.set_language("sql")?;
     app.session.model.insert(compact)?;
 
     app.run_command(Command::Format)?;
     wait_for_format(&mut app)?;
 
-    let formatted = "const note = { title: \"Wisp\", local: true };";
+    let formatted = "SELECT\n    id,\n    title\nFROM notes\nWHERE archived = FALSE;";
     assert_eq!(app.session.model.editor()?.get_content(), formatted);
     assert!(app.session.model.undo()?);
     assert_eq!(app.session.model.editor()?.get_content(), compact);
     assert!(app.session.model.redo()?);
     assert_eq!(app.session.model.editor()?.get_content(), formatted);
-    Ok(())
-}
-
-#[test]
-fn canonical_typescript_from_the_ui_formats_tsx_without_a_filename() -> Result<()> {
-    let directory = tempfile::tempdir()?;
-    let mut app = offscreen_app(directory.path())?;
-    let compact = "const view=<main><span>note</span></main>;";
-    app.session.model.set_language("typescript")?;
-    app.session.model.insert(compact)?;
-
-    app.run_command(Command::Format)?;
-    wait_for_format(&mut app)?;
-
-    let formatted = app.session.model.editor()?.get_content();
-    assert_ne!(formatted, compact);
-    assert!(formatted.starts_with("const view ="));
-    assert!(formatted.contains("<span>note</span>"));
-    assert!(app.session.model.undo()?);
-    assert_eq!(app.session.model.editor()?.get_content(), compact);
     Ok(())
 }
 
