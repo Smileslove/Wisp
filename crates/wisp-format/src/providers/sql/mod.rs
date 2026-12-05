@@ -5,12 +5,11 @@
 mod formatter;
 mod lexer;
 
-use super::output::outcome_from_output;
+use crate::support::run_text_formatter;
 use crate::{
-    CancellationToken, FormatError, FormatOutcome, FormatRequest, FormatScope, FormatterDescriptor,
-    FormatterId, FormatterProvider,
+    CancellationToken, FormatError, FormatOutcome, FormatRequest, FormatterDescriptor, FormatterId,
+    FormatterProvider,
 };
-use ropey::Rope;
 use wisp_syntax::Language;
 
 const ID: FormatterId = FormatterId("wisp-sql");
@@ -35,30 +34,16 @@ impl FormatterProvider for SqlFormatter {
         request: &FormatRequest,
         cancel: &CancellationToken,
     ) -> Result<FormatOutcome, FormatError> {
-        cancel.check()?;
-        let rope = Rope::from(request.text.as_ref());
-        let range = match &request.scope {
-            FormatScope::WholeBlock => 0..rope.len_chars(),
-            FormatScope::Selection(selection) => selection.clone(),
-        };
-        if range.start > range.end || range.end > rope.len_chars() {
-            return Err(FormatError::InvalidRange);
-        }
-        let original = rope.slice(range.clone()).to_string();
-        if original.trim().is_empty() {
-            return Ok(FormatOutcome::Unchanged { formatter: ID });
-        }
-
-        let formatted = formatter::format_sql(&original, request.style.indent, cancel)?;
-        cancel.check()?;
-        outcome_from_output(ID, request, range, original, formatted)
+        run_text_formatter(ID, request, cancel, true, |input, style, cancel| {
+            formatter::format_sql(input, style.indent, cancel)
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CharSelection, FormatStyle, IndentStyle, LanguageOrigin, LineEnding};
+    use crate::{CharSelection, FormatScope, FormatStyle, IndentStyle, LanguageOrigin, LineEnding};
     use std::sync::Arc;
 
     fn run_sql(text: &str, indent: IndentStyle) -> String {

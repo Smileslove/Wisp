@@ -1,33 +1,35 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Narrow adapter over WinC's strict RFC 8259 JSON formatter.
+//! Built-in JSON and JSONC formatter provider.
 //!
-//! Upstream implementation: `winc-core/src/editing/transform/json.rs` at the
-//! revision pinned by `vendor/winc/UPSTREAM.json`. No upstream type crosses the
-//! public `wisp-format` boundary.
+//! Strict RFC 8259 JSON uses the fast vendored WinC formatter. When strict JSON
+//! fails on comments (`//`, `/* */`) or trailing commas, formatting falls back
+//! to the pure-Rust JSONC formatter.
 
+mod jsonc;
+mod winc;
+
+use crate::support::run_text_formatter;
 use crate::{
-    CancellationToken, CharSelection, FormatEdit, FormatError, FormatOutcome, FormatRequest,
-    FormatScope, FormatterDescriptor, FormatterId, FormatterProvider,
+    CancellationToken, FormatError, FormatOutcome, FormatRequest, FormatScope, FormatterDescriptor,
+    FormatterId, FormatterProvider,
 };
 use ropey::Rope;
-use winc_core::transform::{reformat_json, JsonError, JsonLayout};
-use winc_core::{diff, Selection};
 use wisp_syntax::Language;
 
-const ID: FormatterId = FormatterId("winc-json");
+const ID: FormatterId = FormatterId("wisp-json");
 const DESCRIPTOR: FormatterDescriptor = FormatterDescriptor {
     id: ID,
-    name: "JSON（内置）",
+    name: "JSON / JSONC（内置）",
     languages: &[Language::Json],
     selection: true,
     auto_safe: true,
     built_in: true,
 };
 
-pub(crate) struct WincJsonFormatter;
+pub(crate) struct JsonFormatter;
 
-impl FormatterProvider for WincJsonFormatter {
+impl FormatterProvider for JsonFormatter {
     fn descriptor(&self) -> &'static FormatterDescriptor {
         &DESCRIPTOR
     }
@@ -37,80 +39,41 @@ impl FormatterProvider for WincJsonFormatter {
         request: &FormatRequest,
         cancel: &CancellationToken,
     ) -> Result<FormatOutcome, FormatError> {
-        cancel.check()?;
-        let text_len = request.text.chars().count();
-        if request.selection.anchor > text_len || request.selection.head > text_len {
-            return Err(FormatError::InvalidRange);
-        }
-
-        let selection = match &request.scope {
-            FormatScope::WholeBlock => Selection::new(0, text_len),
-            FormatScope::Selection(range) => {
-                if range.start > range.end || range.end > text_len {
-                    return Err(FormatError::InvalidRange);
+        match winc::format_strict_json(ID, request, cancel) {
+            Ok(outcome) => Ok(outcome),
+            Err(strict_err @ FormatError::InvalidJson { .. }) => {
+                if should_try_jsonc(request) {
+                    run_text_formatter(ID, request, cancel, true, |input, style, cancel| {
+                        jsonc::format_jsonc(input, style.indent, cancel)
+                    })
+                } else {
+                    Err(strict_err)
                 }
-                Selection::new(range.start, range.end)
             }
-        };
-        let indent = request.style.indent.unit();
-        let formatted = Rope::from(request.text.as_ref());
-        let transaction = reformat_json(
-            &formatted,
-            selection,
-            JsonLayout::Pretty,
-            &indent,
-            request.style.line_ending.as_str(),
-            matches!(request.scope, FormatScope::WholeBlock),
-        )
-        .map_err(map_json_error)?;
-
-        let Some(transaction) = transaction else {
-            return Ok(FormatOutcome::Unchanged { formatter: ID });
-        };
-        cancel.check()?;
-        if transaction.changes.is_empty() {
-            return Ok(FormatOutcome::Unchanged { formatter: ID });
+            Err(other) => Err(other),
         }
-        let mapped = diff::map_positions(
-            &transaction.changes,
-            &[request.selection.anchor, request.selection.head],
-        );
-        if mapped.len() != 2 {
-            return Err(FormatError::Invariant("selection mapping length changed"));
-        }
-        let edits = transaction
-            .changes
-            .into_iter()
-            .map(|change| {
-                let removed_chars = change.removed.chars().count();
-                FormatEdit {
-                    range: change.start..change.start + removed_chars,
-                    removed: change.removed,
-                    replacement: change.inserted,
-                }
-            })
-            .collect();
-        Ok(FormatOutcome::Changed {
-            formatter: ID,
-            edits,
-            selection: CharSelection::new(mapped[0], mapped[1]),
-        })
     }
 }
 
-fn map_json_error(error: JsonError) -> FormatError {
-    match error {
-        JsonError::NotFound => FormatError::JsonNotFound,
-        JsonError::Invalid(offset) => FormatError::InvalidJson { offset },
-        JsonError::Incomplete => FormatError::IncompleteJson,
-        JsonError::TooDeep => FormatError::JsonTooDeep,
-    }
+fn should_try_jsonc(request: &FormatRequest) -> bool {
+    let rope = Rope::from(request.text.as_ref());
+    let range = match &request.scope {
+        FormatScope::WholeBlock => 0..rope.len_chars(),
+        FormatScope::Selection(selection) => {
+            if selection.start > selection.end || selection.end > rope.len_chars() {
+                return false;
+            }
+            selection.clone()
+        }
+    };
+    let slice = rope.slice(range).to_string();
+    jsonc::looks_like_jsonc(&slice)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{FormatStyle, IndentStyle, LanguageOrigin, LineEnding};
+    use crate::{CharSelection, FormatEdit, FormatStyle, IndentStyle, LanguageOrigin, LineEnding};
     use std::sync::Arc;
 
     fn request(text: &str) -> FormatRequest {
@@ -139,7 +102,7 @@ mod tests {
     fn whole_json_uses_requested_indent_and_preserves_tokens() {
         let mut input = request(r#" {"escaped":"\u00e9","n":1.00,"a":[true,false]} "#);
         input.style.indent = IndentStyle::Spaces(2);
-        let outcome = WincJsonFormatter
+        let outcome = JsonFormatter
             .format(&input, &CancellationToken::default())
             .expect("valid JSON should format");
         let FormatOutcome::Changed { edits, .. } = outcome else {
@@ -148,8 +111,6 @@ mod tests {
         let output = apply(&input.text, &edits);
         assert!(output.contains("\"escaped\": \"\\u00e9\""));
         assert!(output.contains("\"n\": 1.00"));
-        // The original one-space base indentation is preserved, then the
-        // requested two-space JSON level is added.
         assert!(output.contains("\n   \"a\""));
     }
 
@@ -160,7 +121,7 @@ mod tests {
             indent: IndentStyle::Tabs,
             line_ending: LineEnding::CrLf,
         };
-        let FormatOutcome::Changed { edits, .. } = WincJsonFormatter
+        let FormatOutcome::Changed { edits, .. } = JsonFormatter
             .format(&input, &CancellationToken::default())
             .expect("valid JSON should format")
         else {
@@ -182,7 +143,7 @@ mod tests {
         input.style.indent = IndentStyle::Spaces(2);
         let FormatOutcome::Changed {
             edits, selection, ..
-        } = WincJsonFormatter
+        } = JsonFormatter
             .format(&input, &CancellationToken::default())
             .expect("selected JSON should format")
         else {
@@ -201,8 +162,67 @@ mod tests {
     fn formatted_json_is_a_noop() {
         let input = request("{\n    \"a\": 1\n}");
         assert_eq!(
-            WincJsonFormatter.format(&input, &CancellationToken::default()),
+            JsonFormatter.format(&input, &CancellationToken::default()),
             Ok(FormatOutcome::Unchanged { formatter: ID })
+        );
+    }
+
+    #[test]
+    fn formats_jsonc_with_line_and_block_comments_and_trailing_commas() {
+        let src = "{\n// 顶层说明\n\"compilerOptions\":{/* 内联 */\"strict\":true,\"lib\":[\"ES2022\",],}, // 尾注释\n}";
+        let mut input = request(src);
+        input.style.indent = IndentStyle::Spaces(2);
+        let FormatOutcome::Changed { edits, .. } = JsonFormatter
+            .format(&input, &CancellationToken::default())
+            .expect("JSONC should format")
+        else {
+            panic!("compact JSONC should change");
+        };
+        let output = apply(src, &edits);
+        assert_eq!(
+            output,
+            "{\n  // 顶层说明\n  \"compilerOptions\": { /* 内联 */\n    \"strict\": true,\n    \"lib\": [\n      \"ES2022\"\n    ]\n  } // 尾注释\n}"
+        );
+
+        // Idempotency check.
+        let mut second = request(&output);
+        second.style.indent = IndentStyle::Spaces(2);
+        assert_eq!(
+            JsonFormatter.format(&second, &CancellationToken::default()),
+            Ok(FormatOutcome::Unchanged { formatter: ID })
+        );
+    }
+
+    #[test]
+    fn jsonc_handles_comment_before_comma_char_offsets_and_unclosed_eof() {
+        let src = "{\"a\": 1 /* note */, \"b\": [2 /* item */, 3]}";
+        let mut input = request(src);
+        input.style.indent = IndentStyle::Spaces(2);
+        let FormatOutcome::Changed { edits, .. } = JsonFormatter
+            .format(&input, &CancellationToken::default())
+            .expect("comment before comma should format")
+        else {
+            panic!("should format");
+        };
+        let out = apply(src, &edits);
+        assert!(out.contains("\"a\": 1, /* note */"));
+        assert!(out.contains("2, /* item */"));
+
+        // Parser errors must report Unicode char offsets, not raw UTF-8 byte offsets.
+        let bad = "{\"中文\": 1 2} // c";
+        assert_eq!(
+            JsonFormatter.format(&request(bad), &CancellationToken::default()),
+            Err(FormatError::InvalidJson { offset: 9 })
+        );
+
+        // Unclosed object/array at EOF must report IncompleteJson.
+        assert_eq!(
+            JsonFormatter.format(&request("{ // c\n \"a\": 1"), &CancellationToken::default()),
+            Err(FormatError::IncompleteJson)
+        );
+        assert_eq!(
+            JsonFormatter.format(&request("[ // c\n 1"), &CancellationToken::default()),
+            Err(FormatError::IncompleteJson)
         );
     }
 
@@ -213,7 +233,7 @@ mod tests {
             ("{\"a\":", FormatError::IncompleteJson),
             ("   ", FormatError::JsonNotFound),
         ] {
-            let error = WincJsonFormatter
+            let error = JsonFormatter
                 .format(&request(text), &CancellationToken::default())
                 .expect_err("bad JSON must fail");
             assert_eq!(error, expected);
@@ -225,33 +245,10 @@ mod tests {
         let depth = winc_core::transform::JSON_MAX_DEPTH + 1;
         let text = format!("{}0{}", "[".repeat(depth), "]".repeat(depth));
         assert_eq!(
-            WincJsonFormatter
+            JsonFormatter
                 .format(&request(&text), &CancellationToken::default())
                 .expect_err("deep JSON must fail"),
             FormatError::JsonTooDeep
-        );
-    }
-
-    #[test]
-    fn registry_rejects_non_json_and_cancelled_requests() {
-        let registry = crate::FormatterRegistry::built_in();
-        let mut input = request("fn main() {}");
-        input.language = Language::Rust;
-        assert_eq!(
-            registry
-                .format(&input, &CancellationToken::default())
-                .expect_err("Rust has no P0 provider"),
-            FormatError::UnsupportedLanguage(Language::Rust)
-        );
-
-        let cancel = CancellationToken::default();
-        cancel.cancel();
-        input.language = Language::Json;
-        assert_eq!(
-            registry
-                .format(&input, &cancel)
-                .expect_err("cancelled request must stop"),
-            FormatError::Cancelled
         );
     }
 
@@ -260,7 +257,7 @@ mod tests {
         let mut input = request("{\"a\":1}");
         input.scope = FormatScope::Selection(0..100);
         assert_eq!(
-            WincJsonFormatter
+            JsonFormatter
                 .format(&input, &CancellationToken::default())
                 .expect_err("range outside the block must fail"),
             FormatError::InvalidRange

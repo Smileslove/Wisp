@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::providers::{SqlFormatter, WincJsonFormatter};
+use crate::providers::{BraceFormatter, JsonFormatter, SqlFormatter};
 use crate::{
     CancellationToken, CharSelection, FormatEdit, FormatError, FormatOutcome, FormatRequest,
     FormatScope, FormatterId, FormatterProvider, MAX_FORMAT_INPUT_BYTES, MAX_FORMAT_OUTPUT_BYTES,
@@ -48,7 +48,11 @@ impl FormatterRegistry {
     /// Registry containing Wisp's built-in P0 providers.
     pub fn built_in() -> Self {
         Self {
-            providers: vec![Box::new(WincJsonFormatter), Box::new(SqlFormatter)],
+            providers: vec![
+                Box::new(JsonFormatter),
+                Box::new(SqlFormatter),
+                Box::new(BraceFormatter),
+            ],
         }
     }
 
@@ -387,8 +391,9 @@ mod tests {
         assert_eq!(
             descriptors,
             vec![
-                (FormatterId("winc-json"), true),
+                (FormatterId("wisp-json"), true),
                 (FormatterId("wisp-sql"), true),
+                (FormatterId("wisp-brace"), true),
             ]
         );
     }
@@ -424,25 +429,32 @@ mod tests {
                 )
             })
             .collect::<Vec<_>>();
-        assert_eq!(descriptors.len(), 2);
+        assert_eq!(descriptors.len(), 3);
         assert!(descriptors.iter().all(|descriptor| descriptor.3));
-        assert!(!descriptors.iter().any(|descriptor| descriptor
-            .1
-            .iter()
-            .any(|language| matches!(language, Language::Rust | Language::Go))));
 
         for (language, source) in [
-            (Language::Rust, "fn main() {}"),
-            (Language::Go, "package main\nfunc main() {}"),
+            (Language::Rust, "fn main(){let x=1;}"),
+            (Language::Go, "package main\nfunc main(){x:=1}"),
         ] {
             let mut input = request(source);
             input.language = language;
             input.raw_language_hint = Some(Arc::from(language.canonical_id()));
-            assert_eq!(
+            assert!(matches!(
                 FormatterRegistry::standard().format(&input, &CancellationToken::default()),
-                Err(FormatError::UnsupportedLanguage(language))
-            );
+                Ok(FormatOutcome::Changed {
+                    formatter: FormatterId("wisp-brace"),
+                    ..
+                })
+            ));
         }
+
+        let mut unsupported = request("main = putStrLn \"hi\"");
+        unsupported.language = Language::Haskell;
+        unsupported.raw_language_hint = Some(Arc::from("haskell"));
+        assert_eq!(
+            FormatterRegistry::standard().format(&unsupported, &CancellationToken::default()),
+            Err(FormatError::UnsupportedLanguage(Language::Haskell))
+        );
     }
 
     #[test]

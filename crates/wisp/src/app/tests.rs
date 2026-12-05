@@ -298,8 +298,8 @@ fn format_result_is_stale_after_indentation_setting_changes() -> Result<()> {
 fn unsupported_manual_language_reports_a_recoverable_action_error() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let mut app = offscreen_app(directory.path())?;
-    app.session.model.set_language("java")?;
-    app.session.model.insert("class Main {}")?;
+    app.session.model.set_language("haskell")?;
+    app.session.model.insert("main = putStrLn \"hi\"")?;
 
     app.start_format()?;
     wait_for_format(&mut app)?;
@@ -307,36 +307,40 @@ fn unsupported_manual_language_reports_a_recoverable_action_error() -> Result<()
     assert!(app
         .action_error
         .as_deref()
-        .is_some_and(|error| error.contains("暂不支持格式化 java")));
-    assert_eq!(app.session.model.editor()?.get_content(), "class Main {}");
+        .is_some_and(|error| error.contains("暂不支持格式化 haskell")));
+    assert_eq!(
+        app.session.model.editor()?.get_content(),
+        "main = putStrLn \"hi\""
+    );
     Ok(())
 }
 
 #[test]
-fn rust_and_go_never_fall_back_to_host_formatters() -> Result<()> {
-    for (language, source) in [
-        ("rust", "fn main(){println!(\"local\");}"),
-        ("go", "package main\nfunc main(){}"),
+fn bundled_brace_formatter_handles_rust_and_go_without_host_tools() -> Result<()> {
+    for (language, source, expected) in [
+        (
+            "rust",
+            "fn main(){println!(\"local\");}",
+            "fn main() {\n    println!(\"local\");\n}",
+        ),
+        (
+            "go",
+            "package main\nfunc main(){x:=1}",
+            "package main\nfunc main() {\n    x := 1\n}",
+        ),
     ] {
         let directory = tempfile::tempdir()?;
         let mut app = offscreen_app(directory.path())?;
         app.session.model.set_language(language)?;
         app.session.model.insert(source)?;
-        let undo_count = app.session.model.editor()?.undo_stack.undo_count();
 
         app.start_format()?;
         wait_for_format(&mut app)?;
 
+        assert_eq!(app.session.model.editor()?.get_content(), expected);
+        assert!(app.action_error.is_none());
+        assert!(app.session.model.undo()?);
         assert_eq!(app.session.model.editor()?.get_content(), source);
-        assert_eq!(
-            app.session.model.editor()?.undo_stack.undo_count(),
-            undo_count
-        );
-        let expected = format!("暂不支持格式化 {language}");
-        assert!(app
-            .action_error
-            .as_deref()
-            .is_some_and(|error| error.contains(&expected)));
     }
     Ok(())
 }

@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-mod output;
+mod brace;
+mod json;
 mod sql;
-mod winc_json;
 
+#[cfg(test)]
+mod contract_tests;
+
+pub(crate) use brace::BraceFormatter;
+pub(crate) use json::JsonFormatter;
 pub(crate) use sql::SqlFormatter;
-pub(crate) use winc_json::WincJsonFormatter;

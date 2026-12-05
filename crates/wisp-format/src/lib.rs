@@ -6,10 +6,10 @@
 //! Unicode-scalar offsets so the application can translate them into its own
 //! editor transactions without coupling the editor or UI to the vendored API.
 
-mod registry;
-mod types;
-
 mod providers;
+mod registry;
+mod support;
+mod types;
 
 pub use registry::map_selection;
 pub use registry::FormatterRegistry;

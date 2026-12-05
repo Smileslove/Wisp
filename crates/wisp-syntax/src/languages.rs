@@ -129,7 +129,7 @@ const HINT_ALIASES: &[(Language, &[&str])] = &[
     (Language::Rust, &["rs"]),
     (Language::C, &["h"]),
     (Language::Cpp, &["cc", "cxx"]),
-    (Language::Json, &["jsonl"]),
+    (Language::Json, &["jsonl", "jsonc"]),
     (Language::Yaml, &["yml"]),
     (Language::Html, &["htm"]),
     (Language::Bash, &["bash", "sh"]),
