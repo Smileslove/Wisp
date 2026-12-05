@@ -145,6 +145,8 @@ pub(super) fn draw_codec_tool(
             left_placeholder: placeholder,
             left_lines: model.codec_tool_input_lines(),
             left_selection: view.input_selection,
+            left_focused: true,
+            left_highlights: &[],
             left_paste_target: HitTarget::CodecTool(CodecToolAction::PasteInput),
             left_clear_target: HitTarget::CodecTool(CodecToolAction::ClearInput),
             right_title,

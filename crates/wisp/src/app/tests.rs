@@ -1910,3 +1910,107 @@ fn keyboard_zooms_entire_interface_while_wheel_and_pinch_zoom_editor_only() -> R
     assert!(!app.handle_pinch_zoom(0.0, TouchPhase::Ended));
     Ok(())
 }
+
+#[test]
+fn new_developer_tools_time_jwt_url_and_regex_work_end_to_end() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let session = PersistentSession::load(Some(directory.path()))?;
+    let mut app = WispApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+
+    // 1. Time & Cron tool
+    app.apply_ui_action(UiAction::SelectTool(ToolKind::Time))?;
+    assert_eq!(app.shell.active_tool, ToolKind::Time);
+    app.tools.time.set_input_text("1700000000".to_owned());
+    assert!(app.tools.time.result.error.is_none());
+    assert!(app.tools.time.result.output.contains("Unix 秒"));
+
+    app.apply_ui_action(UiAction::TimeTool(wisp_ui::TimeToolAction::FillCronPreset(
+        1,
+    )))?;
+    assert_eq!(app.tools.time.mode, wisp_tools::time::TimeMode::Cron);
+    assert!(app.tools.time.result.output.contains("0 9 * * 1-5"));
+    assert!(app.tools.time.result.summary.contains("未来 10 次触发"));
+
+    // 2. JWT Inspector tool
+    app.apply_ui_action(UiAction::SelectTool(ToolKind::Jwt))?;
+    app.apply_ui_action(UiAction::JwtTool(wisp_ui::JwtToolAction::FillSample))?;
+    assert!(app.tools.jwt.result.error.is_none());
+    assert!(app
+        .tools
+        .jwt
+        .result
+        .payload_json
+        .as_deref()
+        .unwrap_or("")
+        .contains("user_1024"));
+
+    // 3. URL Inspector & Builder tool
+    app.apply_ui_action(UiAction::SelectTool(ToolKind::Url))?;
+    app.apply_ui_action(UiAction::UrlTool(wisp_ui::UrlToolAction::FillSample))?;
+    assert!(app.tools.url.result.output.contains("Wisp 工具箱"));
+    app.apply_ui_action(UiAction::UrlTool(wisp_ui::UrlToolAction::ToggleJsonOutput))?;
+    assert!(app.tools.url.result.output.contains("\"tag\": ["));
+
+    app.apply_ui_action(UiAction::UrlTool(wisp_ui::UrlToolAction::SetMode(
+        wisp_ui::UrlToolMode::Build,
+    )))?;
+    app.apply_ui_action(UiAction::UrlTool(wisp_ui::UrlToolAction::FillSample))?;
+    assert!(app
+        .tools
+        .url
+        .result
+        .output
+        .starts_with("https://api.example.com/v2/search?"));
+
+    // 4. Regex Tester tool (Match + Replace + Tab focus cycling)
+    app.apply_ui_action(UiAction::SelectTool(ToolKind::Regex))?;
+    app.apply_ui_action(UiAction::RegexTool(wisp_ui::RegexToolAction::FillSample))?;
+    assert_eq!(app.tools.regex.result.match_count, 3);
+    assert_eq!(app.tools.regex.highlight_views.len(), 3);
+
+    app.apply_ui_action(UiAction::RegexTool(wisp_ui::RegexToolAction::SetMode(
+        wisp_ui::RegexToolMode::Replace,
+    )))?;
+    app.tools.regex.replacement.set("[$level] $mod".to_owned());
+    app.tools.regex.recompute();
+    assert!(app.tools.regex.result.output.contains("[ERROR] db"));
+
+    // Verify Tab cycles focus Pattern -> Replacement -> Input -> Pattern
+    app.apply_ui_action(UiAction::RegexTool(wisp_ui::RegexToolAction::Focus(
+        wisp_ui::RegexToolFocus::Pattern,
+    )))?;
+    // Verify cursor editing inside inline pattern input (ArrowLeft + insert)
+    app.tools.regex.pattern.set("ab".to_owned());
+    app.handle_key_input(
+        &Key::Named(NamedKey::ArrowLeft),
+        PhysicalKey::Code(KeyCode::ArrowLeft),
+        None,
+    )?;
+    app.handle_key_input(
+        &Key::Character("X".into()),
+        PhysicalKey::Code(KeyCode::KeyX),
+        Some("X"),
+    )?;
+    assert_eq!(app.tools.regex.pattern.text, "aXb");
+    assert_eq!(app.tools.regex.pattern.cursor, 2);
+
+    app.handle_key_input(
+        &Key::Named(NamedKey::Tab),
+        PhysicalKey::Code(KeyCode::Tab),
+        None,
+    )?;
+    assert_eq!(app.tools.regex.focus, wisp_ui::RegexToolFocus::Replacement);
+    app.handle_key_input(
+        &Key::Named(NamedKey::Tab),
+        PhysicalKey::Code(KeyCode::Tab),
+        None,
+    )?;
+    assert_eq!(app.tools.regex.focus, wisp_ui::RegexToolFocus::Input);
+    app.handle_key_input(
+        &Key::Named(NamedKey::Tab),
+        PhysicalKey::Code(KeyCode::Tab),
+        None,
+    )?;
+    assert_eq!(app.tools.regex.focus, wisp_ui::RegexToolFocus::Pattern);
+    Ok(())
+}

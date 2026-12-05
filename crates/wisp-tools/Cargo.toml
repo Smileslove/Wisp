@@ -14,6 +14,7 @@ wisp-syntax.path = "../wisp-syntax"
 
 anyhow.workspace = true
 chrono.workspace = true
+regex.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
 

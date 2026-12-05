@@ -3026,6 +3026,7 @@ impl ShellState {
                 | HitTarget::DiffFocusPane(_)
                 | HitTarget::DiffPosition { .. }
                 | HitTarget::ToolInputPosition { .. }
+                | HitTarget::RegexTool(crate::RegexToolAction::Focus(_))
                 | HitTarget::FocusSearch
                 | HitTarget::FocusRenameInput
                 | HitTarget::FocusSettingsSearch

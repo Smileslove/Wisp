@@ -1,0 +1,298 @@
+//! Pure-domain Regex tester, capture-group inspector, and replacement previewer.
+//!
+//! Backed by Rust's linear-time `regex` crate (immune to catastrophic ReDoS
+//! backtracking), with match-span line/column mapping for inline UI highlighting.
+
+use regex::RegexBuilder;
+use std::fmt::Write as _;
+
+/// Sample pattern and test text for one-click exploration.
+pub const SAMPLE_PATTERN: &str = r"(?P<level>ERROR|WARN)\s+\[(?P<mod>[^\]]+)\]\s+(?P<msg>.+)";
+pub const SAMPLE_INPUT: &str = "INFO  [server] listening on 127.0.0.1:8080\nWARN  [cache] hit rate dropped to 62%\nERROR [db] connection timeout after 3000ms\nERROR [auth] invalid JWT signature";
+
+/// Regex compilation & execution flags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RegexFlags {
+    /// Case-insensitive (`(?i)`).
+    pub case_insensitive: bool,
+    /// Multi-line `^` and `$` (`(?m)`).
+    pub multi_line: bool,
+    /// Dot matches newline (`(?s)`).
+    pub dot_matches_new_line: bool,
+}
+
+/// Mode of the Regex workbench.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RegexMode {
+    /// Inspect all matches and capture groups.
+    #[default]
+    Match,
+    /// Preview `replace_all` output using a replacement template (`$1`, `$name`).
+    Replace,
+}
+
+/// One highlighted match span on a single logical line (0-based char columns).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RegexHighlightSpan {
+    pub line: usize,
+    pub start_col: usize,
+    pub end_col: usize,
+}
+
+/// Output produced by one run of the Regex workbench.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RegexResult {
+    pub output: String,
+    pub output_lines: Vec<String>,
+    pub match_count: usize,
+    pub highlights: Vec<RegexHighlightSpan>,
+    pub summary: String,
+    pub error: Option<String>,
+}
+
+/// Execute regex matching or replacement against `input`.
+pub fn run_regex_tool(
+    pattern: &str,
+    replacement: &str,
+    input: &str,
+    flags: RegexFlags,
+    mode: RegexMode,
+) -> RegexResult {
+    if pattern.is_empty() {
+        return RegexResult {
+            output: String::new(),
+            output_lines: vec![String::new()],
+            match_count: 0,
+            highlights: Vec::new(),
+            summary: "等待输入正则".to_owned(),
+            error: None,
+        };
+    }
+
+    let regex = match RegexBuilder::new(pattern)
+        .case_insensitive(flags.case_insensitive)
+        .multi_line(flags.multi_line)
+        .dot_matches_new_line(flags.dot_matches_new_line)
+        .build()
+    {
+        Ok(re) => re,
+        Err(err) => {
+            return RegexResult {
+                output: String::new(),
+                output_lines: vec![String::new()],
+                match_count: 0,
+                highlights: Vec::new(),
+                summary: "正则语法错误".to_owned(),
+                error: Some(format!("正则表达式无效: {err}")),
+            };
+        }
+    };
+
+    let line_starts = compute_line_starts(input);
+    let mut highlights = Vec::new();
+    let mut match_count = 0usize;
+
+    let capture_names: Vec<Option<&str>> = regex.capture_names().collect();
+
+    if mode == RegexMode::Replace {
+        for m in regex.find_iter(input) {
+            match_count += 1;
+            push_match_highlights(input, &line_starts, m.start(), m.end(), &mut highlights);
+        }
+        let replaced = regex.replace_all(input, replacement).into_owned();
+        let output_lines = if replaced.is_empty() {
+            vec![String::new()]
+        } else {
+            replaced.split('\n').map(str::to_owned).collect()
+        };
+        return RegexResult {
+            output: replaced,
+            output_lines,
+            match_count,
+            highlights,
+            summary: format!("替换 {match_count} 处匹配"),
+            error: None,
+        };
+    }
+
+    let mut out = String::new();
+    for caps in regex.captures_iter(input) {
+        let Some(full) = caps.get(0) else {
+            continue;
+        };
+        match_count += 1;
+        push_match_highlights(
+            input,
+            &line_starts,
+            full.start(),
+            full.end(),
+            &mut highlights,
+        );
+
+        let (start_line, start_col) = byte_to_line_col(input, &line_starts, full.start());
+        let (end_line, end_col) = byte_to_line_col(input, &line_starts, full.end());
+        if match_count > 1 {
+            out.push('\n');
+        }
+        if start_line == end_line {
+            let _ = writeln!(
+                out,
+                "#{match_count}  第 {} 行 ({}:{})  =>  {:?}",
+                start_line + 1,
+                start_col + 1,
+                end_col + 1,
+                full.as_str()
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "#{match_count}  第 {}-{} 行  =>  {:?}",
+                start_line + 1,
+                end_line + 1,
+                full.as_str()
+            );
+        }
+
+        for group_idx in 1..caps.len() {
+            let name = capture_names.get(group_idx).copied().flatten();
+            let label = match name {
+                Some(n) => format!("${group_idx} ({n})"),
+                None => format!("${group_idx}"),
+            };
+            match caps.get(group_idx) {
+                Some(m) => {
+                    let _ = writeln!(out, "    {label}: {:?}", m.as_str());
+                }
+                None => {
+                    let _ = writeln!(out, "    {label}: <未匹配>");
+                }
+            }
+        }
+    }
+
+    if match_count == 0 {
+        out.push_str("（未找到匹配项）");
+    } else if out.ends_with('\n') {
+        out.pop();
+    }
+
+    let output_lines = out.split('\n').map(str::to_owned).collect();
+    let summary = if match_count == 0 {
+        "0 处匹配".to_owned()
+    } else {
+        format!("{match_count} 处匹配")
+    };
+    RegexResult {
+        output: out,
+        output_lines,
+        match_count,
+        highlights,
+        summary,
+        error: None,
+    }
+}
+
+fn compute_line_starts(text: &str) -> Vec<usize> {
+    let mut starts = vec![0usize];
+    for (idx, byte) in text.bytes().enumerate() {
+        if byte == b'\n' {
+            starts.push(idx + 1);
+        }
+    }
+    starts
+}
+
+fn byte_to_line_col(text: &str, line_starts: &[usize], byte_offset: usize) -> (usize, usize) {
+    let line = match line_starts.binary_search(&byte_offset) {
+        Ok(idx) => idx,
+        Err(idx) => idx.saturating_sub(1),
+    };
+    let line_start = line_starts[line];
+    let col = text[line_start..byte_offset].chars().count();
+    (line, col)
+}
+
+fn push_match_highlights(
+    text: &str,
+    line_starts: &[usize],
+    start_byte: usize,
+    end_byte: usize,
+    out: &mut Vec<RegexHighlightSpan>,
+) {
+    if start_byte >= end_byte {
+        return;
+    }
+    let (start_line, start_col) = byte_to_line_col(text, line_starts, start_byte);
+    let (end_line, end_col) = byte_to_line_col(text, line_starts, end_byte);
+    for line in start_line..=end_line {
+        let line_start = line_starts[line];
+        let line_end = line_starts
+            .get(line + 1)
+            .map_or(text.len(), |&next| next.saturating_sub(1));
+        let line_text = text[line_start..line_end].trim_end_matches('\r');
+        let line_chars = line_text.chars().count();
+        let sc = if line == start_line { start_col } else { 0 };
+        let ec = if line == end_line {
+            end_col
+        } else {
+            line_chars
+        };
+        if ec > sc {
+            out.push(RegexHighlightSpan {
+                line,
+                start_col: sc,
+                end_col: ec,
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matches_named_captures_and_records_highlights() {
+        let res = run_regex_tool(
+            SAMPLE_PATTERN,
+            "",
+            SAMPLE_INPUT,
+            RegexFlags::default(),
+            RegexMode::Match,
+        );
+        assert!(res.error.is_none());
+        assert_eq!(res.match_count, 3);
+        assert_eq!(res.highlights.len(), 3);
+        assert!(res.output.contains("$1 (level): \"WARN\""));
+        assert!(res.output.contains("$2 (mod): \"db\""));
+    }
+
+    #[test]
+    fn replaces_with_capture_groups_and_flags() {
+        let res = run_regex_tool(
+            r"hello (\w+)",
+            "hi $1!",
+            "HELLO world\nhello rust",
+            RegexFlags {
+                case_insensitive: true,
+                ..RegexFlags::default()
+            },
+            RegexMode::Replace,
+        );
+        assert!(res.error.is_none());
+        assert_eq!(res.match_count, 2);
+        assert_eq!(res.output, "hi world!\nhi rust!");
+    }
+
+    #[test]
+    fn reports_invalid_pattern() {
+        let res = run_regex_tool(
+            "[unclosed",
+            "",
+            "abc",
+            RegexFlags::default(),
+            RegexMode::Match,
+        );
+        assert!(res.error.is_some());
+    }
+}

@@ -6,6 +6,10 @@
 
 pub mod codec;
 pub mod diff;
+pub mod jwt;
 pub mod math;
+pub mod regex_tool;
 pub mod text;
+pub mod time;
 pub mod transforms;
+pub mod url_tool;

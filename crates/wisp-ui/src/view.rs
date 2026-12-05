@@ -449,6 +449,103 @@ pub struct CodecToolView<'a> {
     pub input_selection: DiffPaneSelection,
 }
 
+/// Read-only state projection for the Timestamp & Cron tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TimeToolView<'a> {
+    /// Active Timestamp or Cron mode.
+    pub mode: crate::TimeToolMode,
+    /// Short status summary shown in the right pane header.
+    pub summary: &'a str,
+    /// Optional parsing error message displayed in the output pane.
+    pub error: Option<&'a str>,
+    /// Character count of the raw input.
+    pub input_char_count: usize,
+    /// Caret and selection state for the editable left input pane.
+    pub input_selection: DiffPaneSelection,
+}
+
+/// Read-only state projection for the offline JWT Inspector tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct JwtToolView<'a> {
+    /// Short algorithm & expiration summary shown in the right pane header.
+    pub summary: &'a str,
+    /// Optional decoding error message displayed in the output pane.
+    pub error: Option<&'a str>,
+    /// Whether a valid Header JSON is available to copy.
+    pub has_header: bool,
+    /// Whether a valid Payload JSON is available to copy.
+    pub has_payload: bool,
+    /// Character count of the raw input.
+    pub input_char_count: usize,
+    /// Caret and selection state for the editable left input pane.
+    pub input_selection: DiffPaneSelection,
+}
+
+/// Read-only state projection for the URL Inspector tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct UrlToolView<'a> {
+    /// Active Parse or Build mode.
+    pub mode: crate::UrlToolMode,
+    /// Whether Parse mode renders Query parameters as formatted JSON.
+    pub as_json: bool,
+    /// Short summary shown in the right pane header.
+    pub summary: &'a str,
+    /// Optional parsing/building error message displayed in the output pane.
+    pub error: Option<&'a str>,
+    /// Character count of the raw input.
+    pub input_char_count: usize,
+    /// Caret and selection state for the editable left input pane.
+    pub input_selection: DiffPaneSelection,
+}
+
+/// One highlighted match span on a single logical line in the Regex test input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RegexHighlightView {
+    /// Zero-based logical line index.
+    pub line: usize,
+    /// Zero-based inclusive Unicode-scalar start column.
+    pub start_col: usize,
+    /// Zero-based exclusive Unicode-scalar end column.
+    pub end_col: usize,
+}
+
+/// Read-only state projection for the Regex Tester tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RegexToolView<'a> {
+    /// Active Match or Replace mode.
+    pub mode: crate::RegexToolMode,
+    /// Which input inside the Regex tool currently holds keyboard focus.
+    pub focus: crate::RegexToolFocus,
+    /// Raw regular expression pattern text.
+    pub pattern: &'a str,
+    /// Zero-based Unicode-scalar caret column inside `pattern`.
+    pub pattern_cursor: usize,
+    /// Whether all characters in `pattern` are currently selected.
+    pub pattern_selected_all: bool,
+    /// Replacement template text (used in Replace mode).
+    pub replacement: &'a str,
+    /// Zero-based Unicode-scalar caret column inside `replacement`.
+    pub replacement_cursor: usize,
+    /// Whether all characters in `replacement` are currently selected.
+    pub replacement_selected_all: bool,
+    /// Case-insensitive flag (`i`).
+    pub case_insensitive: bool,
+    /// Multi-line flag (`m`).
+    pub multi_line: bool,
+    /// Dot-matches-newline flag (`s`).
+    pub dot_all: bool,
+    /// Short summary shown in the right pane header.
+    pub summary: &'a str,
+    /// Optional regex syntax error message displayed in the output pane.
+    pub error: Option<&'a str>,
+    /// Character count of the test text input.
+    pub input_char_count: usize,
+    /// Inline match highlight spans inside the editable test text pane.
+    pub highlights: &'a [RegexHighlightView],
+    /// Caret and selection state for the editable test text pane.
+    pub input_selection: DiffPaneSelection,
+}
+
 /// Object-safe read-only UI projection implemented by the executable.
 ///
 /// Document and block IDs remain stable for their lifetime. Corresponding
@@ -558,6 +655,70 @@ pub trait UiModel {
     }
     /// Borrow one processed output line by zero-based index.
     fn codec_tool_output_line(&self, _index: usize) -> Option<&str> {
+        None
+    }
+    /// Read-only state projection for the Timestamp & Cron tool.
+    fn time_tool_view(&self) -> TimeToolView<'_> {
+        TimeToolView::default()
+    }
+    /// Visible-line reader for the Timestamp & Cron editable input pane.
+    fn time_tool_input_lines(&self) -> Option<&dyn TextLines> {
+        None
+    }
+    /// Number of output lines in the Timestamp & Cron tool.
+    fn time_tool_output_line_count(&self) -> usize {
+        0
+    }
+    /// Borrow one output line of the Timestamp & Cron tool by zero-based index.
+    fn time_tool_output_line(&self, _index: usize) -> Option<&str> {
+        None
+    }
+    /// Read-only state projection for the JWT Inspector tool.
+    fn jwt_tool_view(&self) -> JwtToolView<'_> {
+        JwtToolView::default()
+    }
+    /// Visible-line reader for the JWT Inspector editable input pane.
+    fn jwt_tool_input_lines(&self) -> Option<&dyn TextLines> {
+        None
+    }
+    /// Number of output lines in the JWT Inspector tool.
+    fn jwt_tool_output_line_count(&self) -> usize {
+        0
+    }
+    /// Borrow one output line of the JWT Inspector tool by zero-based index.
+    fn jwt_tool_output_line(&self, _index: usize) -> Option<&str> {
+        None
+    }
+    /// Read-only state projection for the URL Inspector tool.
+    fn url_tool_view(&self) -> UrlToolView<'_> {
+        UrlToolView::default()
+    }
+    /// Visible-line reader for the URL Inspector editable input pane.
+    fn url_tool_input_lines(&self) -> Option<&dyn TextLines> {
+        None
+    }
+    /// Number of output lines in the URL Inspector tool.
+    fn url_tool_output_line_count(&self) -> usize {
+        0
+    }
+    /// Borrow one output line of the URL Inspector tool by zero-based index.
+    fn url_tool_output_line(&self, _index: usize) -> Option<&str> {
+        None
+    }
+    /// Read-only state projection for the Regex Tester tool.
+    fn regex_tool_view(&self) -> RegexToolView<'_> {
+        RegexToolView::default()
+    }
+    /// Visible-line reader for the Regex Tester editable test-text input pane.
+    fn regex_tool_input_lines(&self) -> Option<&dyn TextLines> {
+        None
+    }
+    /// Number of output lines in the Regex Tester tool.
+    fn regex_tool_output_line_count(&self) -> usize {
+        0
+    }
+    /// Borrow one output line of the Regex Tester tool by zero-based index.
+    fn regex_tool_output_line(&self, _index: usize) -> Option<&str> {
         None
     }
 }

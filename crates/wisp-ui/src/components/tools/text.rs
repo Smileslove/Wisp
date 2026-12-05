@@ -211,6 +211,8 @@ pub(super) fn draw_text_tool(
             left_placeholder: "在此粘贴或输入多行文本，上方可自由叠加清洗、去重、排序与拼接…",
             left_lines: model.text_tool_input_lines(),
             left_selection: view.input_selection,
+            left_focused: true,
+            left_highlights: &[],
             left_paste_target: HitTarget::TextTool(TextToolAction::PasteInput),
             left_clear_target: HitTarget::TextTool(TextToolAction::ClearInput),
             right_title: "处理结果",

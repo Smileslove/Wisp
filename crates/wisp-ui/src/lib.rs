@@ -23,8 +23,9 @@ pub mod window;
 
 pub use actions::{
     BlockTransformAction, CodecToolAction, CodecToolKind, DiffPane, DiffViewMode, HitTarget,
-    SettingsChoice, SettingsPage, TextCaseKind, TextJoinKind, TextSortKind, TextToolAction,
-    ToolKind, UiAction,
+    JwtToolAction, RegexToolAction, RegexToolFocus, RegexToolMode, SettingsChoice, SettingsPage,
+    TextCaseKind, TextJoinKind, TextSortKind, TextToolAction, TimeToolAction, TimeToolMode,
+    ToolKind, UiAction, UrlToolAction, UrlToolMode,
 };
 pub use backend::{font_catalog, load_font_catalog, FontFamily, ImageView, UiRenderer};
 pub use geometry::{HitRegion, Rect};
@@ -33,8 +34,9 @@ pub use state::{CursorKind, Preedit, ShellState, SidebarView};
 pub use theme::ThemeMode;
 pub use view::{
     BlockView, CodecToolView, DiffPaneSelection, DiffRowKind, DiffRowView, DiffSummaryView,
-    DocumentView, EditorOptions, EditorView, IndentStyle, LineEnding, SearchResultView,
-    SelectionView, ShortcutView, SyntaxLine, TextLines, TextPosition, TextToolView,
-    TypographyOptions, UiModel, WindowOptions,
+    DocumentView, EditorOptions, EditorView, IndentStyle, JwtToolView, LineEnding,
+    RegexHighlightView, RegexToolView, SearchResultView, SelectionView, ShortcutView, SyntaxLine,
+    TextLines, TextPosition, TextToolView, TimeToolView, TypographyOptions, UiModel, UrlToolView,
+    WindowOptions,
 };
 pub use window::{configure_accessory_app, Window};

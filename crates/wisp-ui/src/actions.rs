@@ -48,12 +48,28 @@ pub enum ToolKind {
     Text,
     /// Dual-pane Base64 / URL / Unicode / JSON escape / Hex codec and Hash digests.
     Codec,
+    /// Unix timestamp bidirectional conversion and Cron expression schedule preview.
+    Time,
+    /// Offline JWT Header/Payload inspector and expiration analyzer.
+    Jwt,
+    /// URL & Query string parser, JSON exporter, and encoder/builder.
+    Url,
+    /// Interactive regex tester with inline match highlights, captures, and replacement.
+    Regex,
 }
 
 impl ToolKind {
     /// All built-in tools in sidebar display order.
     pub const fn all() -> &'static [Self] {
-        &[Self::Diff, Self::Text, Self::Codec]
+        &[
+            Self::Diff,
+            Self::Text,
+            Self::Codec,
+            Self::Time,
+            Self::Jwt,
+            Self::Url,
+            Self::Regex,
+        ]
     }
 
     /// Primary localized display title.
@@ -62,6 +78,10 @@ impl ToolKind {
             Self::Diff => "文本对比",
             Self::Text => "文本处理",
             Self::Codec => "编解码 & 哈希",
+            Self::Time => "时间 & Cron",
+            Self::Jwt => "JWT 解析",
+            Self::Url => "URL 解析",
+            Self::Regex => "正则测试",
         }
     }
 
@@ -71,6 +91,10 @@ impl ToolKind {
             Self::Diff => "左右双栏行级与字符级 Diff",
             Self::Text => "去重、排序、清洗与 SQL / JSON 拼接",
             Self::Codec => "Base64、URL、Unicode、Hex 与 SHA 摘要",
+            Self::Time => "时间戳互转与 Cron 触发时间预览",
+            Self::Jwt => "离线拆解 Header / Payload 与过期状态",
+            Self::Url => "拆解路径与 Query 参数（支持 JSON / 拼装）",
+            Self::Regex => "实时匹配高亮、捕获组拆解与替换预览",
         }
     }
 }
@@ -203,6 +227,124 @@ pub enum CodecToolAction {
     CopyOutput,
     /// Copy one specific hash digest row (`0`=MD5, `1`=SHA-1, `2`=SHA-256, `3`=SHA-512).
     CopyHash(u8),
+}
+
+/// Active mode in the Timestamp & Cron workbench.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum TimeToolMode {
+    /// Unix timestamp <-> human date-time conversion.
+    #[default]
+    Timestamp,
+    /// Cron expression parser and upcoming trigger schedule preview.
+    Cron,
+}
+
+/// Semantic actions inside the Timestamp & Cron workbench.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TimeToolAction {
+    /// Switch between Timestamp and Cron modes.
+    SetMode(TimeToolMode),
+    /// Fill the current Unix timestamp in seconds.
+    FillNowSecs,
+    /// Fill the current Unix timestamp in milliseconds.
+    FillNowMillis,
+    /// Fill a preset Cron expression (`0`=`*/5 * * * *`, `1`=`0 9 * * 1-5`, `2`=`0 0 1 * *`).
+    FillCronPreset(u8),
+    /// Paste clipboard text into the input pane.
+    PasteInput,
+    /// Clear the input pane.
+    ClearInput,
+    /// Copy the formatted result to the clipboard.
+    CopyOutput,
+}
+
+/// Semantic actions inside the offline JWT Inspector tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum JwtToolAction {
+    /// Fill a sample JWT token for quick inspection.
+    FillSample,
+    /// Copy the decoded Header JSON to the clipboard.
+    CopyHeader,
+    /// Copy the decoded Payload JSON to the clipboard.
+    CopyPayload,
+    /// Paste clipboard text into the input pane.
+    PasteInput,
+    /// Clear the input pane.
+    ClearInput,
+    /// Copy the full inspection report to the clipboard.
+    CopyOutput,
+}
+
+/// Active mode in the URL Inspector workbench.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum UrlToolMode {
+    /// Parse a URL or query string into structured parts and decoded parameters.
+    #[default]
+    Parse,
+    /// Build a URL-encoded query string / full URL from key-value lines or JSON.
+    Build,
+}
+
+/// Semantic actions inside the URL Inspector workbench.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum UrlToolAction {
+    /// Switch between Parse and Build modes.
+    SetMode(UrlToolMode),
+    /// Toggle exporting Query parameters as formatted JSON in Parse mode.
+    ToggleJsonOutput,
+    /// Fill a sample URL (in Parse mode) or key-value list (in Build mode).
+    FillSample,
+    /// Paste clipboard text into the input pane.
+    PasteInput,
+    /// Clear the input pane.
+    ClearInput,
+    /// Copy the output text to the clipboard.
+    CopyOutput,
+}
+
+/// Active mode in the Regex Tester workbench.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum RegexToolMode {
+    /// Inspect matches and capture groups.
+    #[default]
+    Match,
+    /// Preview `replace_all` output using the replacement template.
+    Replace,
+}
+
+/// Active keyboard focus target inside the Regex Tester workbench.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum RegexToolFocus {
+    /// Single-line regular expression pattern input.
+    #[default]
+    Pattern,
+    /// Single-line replacement template input (visible in Replace mode).
+    Replacement,
+    /// Multi-line test text input pane.
+    Input,
+}
+
+/// Semantic actions inside the Regex Tester workbench.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RegexToolAction {
+    /// Switch between Match and Replace modes.
+    SetMode(RegexToolMode),
+    /// Toggle case-insensitive flag (`i`).
+    ToggleCaseInsensitive,
+    /// Toggle multi-line flag (`m`).
+    ToggleMultiLine,
+    /// Toggle dot-matches-newline flag (`s`).
+    ToggleDotAll,
+    /// Focus one of the editable inputs inside the Regex workbench.
+    Focus(RegexToolFocus),
+    /// Fill a sample pattern and log text for quick testing.
+    FillSample,
+    /// Paste clipboard text into the test text pane.
+    PasteInput,
+    /// Clear the test text pane.
+    ClearInput,
+    /// Copy the match report or replacement result to the clipboard.
+    CopyOutput,
 }
 
 /// Active input side in the dual-pane Diff tool.
@@ -353,6 +495,14 @@ pub enum UiAction {
     TextTool(TextToolAction),
     /// Execute an action inside the Codec & Hash tool.
     CodecTool(CodecToolAction),
+    /// Execute an action inside the Timestamp & Cron tool.
+    TimeTool(TimeToolAction),
+    /// Execute an action inside the JWT Inspector tool.
+    JwtTool(JwtToolAction),
+    /// Execute an action inside the URL Inspector tool.
+    UrlTool(UrlToolAction),
+    /// Execute an action inside the Regex Tester tool.
+    RegexTool(RegexToolAction),
     /// Open the sidebar search segment and focus its query locally.
     FocusSearch,
     /// Clear the local search query.

@@ -7,16 +7,24 @@
 
 pub(super) mod codec;
 pub(super) mod diff;
+pub(super) mod jwt;
+pub(super) mod regex_tool;
 pub(super) mod text;
+pub(super) mod time;
+pub(super) mod url_tool;
 
 pub(super) use codec::CodecController;
 pub(super) use diff::DiffController;
+pub(super) use jwt::JwtController;
+pub(super) use regex_tool::RegexController;
 pub(super) use text::TextController;
+pub(super) use time::TimeController;
+pub(super) use url_tool::UrlController;
 
 use crate::shortcuts::{self, Command};
 use winit::keyboard::{Key, NamedKey};
 use wisp_editor::{CharSelection as EditorCharSelection, EditBatch, Editor, TextEdit};
-use wisp_ui::{DiffPaneSelection, ShellState, TextPosition, ToolKind};
+use wisp_ui::{DiffPaneSelection, RegexToolFocus, ShellState, TextPosition, ToolKind};
 
 /// Minimal host context passed into a tool controller when handling a key event.
 pub(super) struct ToolKeyContext<'a> {
@@ -42,6 +50,10 @@ pub(super) struct ToolsController {
     pub(super) diff: DiffController,
     pub(super) text: TextController,
     pub(super) codec: CodecController,
+    pub(super) time: TimeController,
+    pub(super) jwt: JwtController,
+    pub(super) url: UrlController,
+    pub(super) regex: RegexController,
 }
 
 impl ToolsController {
@@ -50,6 +62,10 @@ impl ToolsController {
             diff: DiffController::new(),
             text: TextController::new(),
             codec: CodecController::new(),
+            time: TimeController::new(),
+            jwt: JwtController::new(),
+            url: UrlController::new(),
+            regex: RegexController::new(),
         }
     }
 
@@ -65,6 +81,10 @@ impl ToolsController {
             ToolKind::Diff => self.diff.handle_key(ctx, logical_key, command, text),
             ToolKind::Text => self.text.handle_key(ctx, logical_key, command, text),
             ToolKind::Codec => self.codec.handle_key(ctx, logical_key, command, text),
+            ToolKind::Time => self.time.handle_key(ctx, logical_key, command, text),
+            ToolKind::Jwt => self.jwt.handle_key(ctx, logical_key, command, text),
+            ToolKind::Url => self.url.handle_key(ctx, logical_key, command, text),
+            ToolKind::Regex => self.regex.handle_key(ctx, logical_key, command, text),
         }
     }
 
@@ -84,10 +104,25 @@ impl ToolsController {
                 self.codec.input_editor.insert(text);
                 self.codec.recompute();
             }
+            ToolKind::Time => {
+                self.time.input_editor.insert(text);
+                self.time.recompute();
+            }
+            ToolKind::Jwt => {
+                self.jwt.input_editor.insert(text);
+                self.jwt.recompute();
+            }
+            ToolKind::Url => {
+                self.url.input_editor.insert(text);
+                self.url.recompute();
+            }
+            ToolKind::Regex => {
+                self.regex.insert_ime(text);
+            }
         }
     }
 
-    /// Position the caret in the active single-input workbench tool (Text / Codec).
+    /// Position the caret in the active single-input workbench tool.
     pub(super) fn position_input_caret(
         &mut self,
         active_tool: ToolKind,
@@ -97,6 +132,13 @@ impl ToolsController {
         match active_tool {
             ToolKind::Text => self.text.input_editor.move_cursor_to((line, column)),
             ToolKind::Codec => self.codec.input_editor.move_cursor_to((line, column)),
+            ToolKind::Time => self.time.input_editor.move_cursor_to((line, column)),
+            ToolKind::Jwt => self.jwt.input_editor.move_cursor_to((line, column)),
+            ToolKind::Url => self.url.input_editor.move_cursor_to((line, column)),
+            ToolKind::Regex => {
+                self.regex.focus = RegexToolFocus::Input;
+                self.regex.input_editor.move_cursor_to((line, column));
+            }
             ToolKind::Diff => {}
         }
     }

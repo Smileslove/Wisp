@@ -464,11 +464,20 @@ impl WispApp {
             UiAction::ShowTools => {
                 self.cancel_ime_composition();
                 self.shell.apply_local(action);
+                self.refresh_clock_sensitive_tool(self.shell.active_tool);
                 self.reset_caret();
                 self.request_redraw();
                 return Ok(());
             }
-            UiAction::SelectTool(_) | UiAction::DiffFocusPane(_) => {
+            UiAction::SelectTool(tool) => {
+                self.cancel_ime_composition();
+                self.shell.apply_local(action);
+                self.refresh_clock_sensitive_tool(tool);
+                self.reset_caret();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::DiffFocusPane(_) => {
                 self.cancel_ime_composition();
                 self.shell.apply_local(action);
                 self.reset_caret();
@@ -580,18 +589,7 @@ impl WispApp {
                     None
                 };
                 let outcome = self.tools.text.apply_action(text_action, clipboard_text);
-                if let Some(copy_text) = outcome.copy_to_clipboard {
-                    if let Ok(cb) = self.clipboard_mut() {
-                        let _ = cb.set_text(copy_text);
-                    }
-                }
-                if let Some(status) = outcome.status_message {
-                    self.format_status = Some(status);
-                }
-                if outcome.reset_caret {
-                    self.reset_caret();
-                }
-                self.request_redraw();
+                self.apply_tool_outcome(outcome);
                 return Ok(());
             }
             UiAction::CodecTool(codec_action) => {
@@ -603,18 +601,52 @@ impl WispApp {
                     None
                 };
                 let outcome = self.tools.codec.apply_action(codec_action, clipboard_text);
-                if let Some(copy_text) = outcome.copy_to_clipboard {
-                    if let Ok(cb) = self.clipboard_mut() {
-                        let _ = cb.set_text(copy_text);
-                    }
-                }
-                if let Some(status) = outcome.status_message {
-                    self.format_status = Some(status);
-                }
-                if outcome.reset_caret {
-                    self.reset_caret();
-                }
-                self.request_redraw();
+                self.apply_tool_outcome(outcome);
+                return Ok(());
+            }
+            UiAction::TimeTool(time_action) => {
+                self.cancel_ime_composition();
+                let clipboard_text = if matches!(time_action, wisp_ui::TimeToolAction::PasteInput) {
+                    self.clipboard_mut().ok().and_then(|cb| cb.get_text().ok())
+                } else {
+                    None
+                };
+                let outcome = self.tools.time.apply_action(time_action, clipboard_text);
+                self.apply_tool_outcome(outcome);
+                return Ok(());
+            }
+            UiAction::JwtTool(jwt_action) => {
+                self.cancel_ime_composition();
+                let clipboard_text = if matches!(jwt_action, wisp_ui::JwtToolAction::PasteInput) {
+                    self.clipboard_mut().ok().and_then(|cb| cb.get_text().ok())
+                } else {
+                    None
+                };
+                let outcome = self.tools.jwt.apply_action(jwt_action, clipboard_text);
+                self.apply_tool_outcome(outcome);
+                return Ok(());
+            }
+            UiAction::UrlTool(url_action) => {
+                self.cancel_ime_composition();
+                let clipboard_text = if matches!(url_action, wisp_ui::UrlToolAction::PasteInput) {
+                    self.clipboard_mut().ok().and_then(|cb| cb.get_text().ok())
+                } else {
+                    None
+                };
+                let outcome = self.tools.url.apply_action(url_action, clipboard_text);
+                self.apply_tool_outcome(outcome);
+                return Ok(());
+            }
+            UiAction::RegexTool(regex_action) => {
+                self.cancel_ime_composition();
+                let clipboard_text = if matches!(regex_action, wisp_ui::RegexToolAction::PasteInput)
+                {
+                    self.clipboard_mut().ok().and_then(|cb| cb.get_text().ok())
+                } else {
+                    None
+                };
+                let outcome = self.tools.regex.apply_action(regex_action, clipboard_text);
+                self.apply_tool_outcome(outcome);
                 return Ok(());
             }
             UiAction::ShowNotes
@@ -664,5 +696,28 @@ impl WispApp {
         self.shell.dismiss_overlays();
         self.reset_caret();
         Ok(())
+    }
+
+    fn apply_tool_outcome(&mut self, outcome: super::tools::ToolKeyOutcome) {
+        if let Some(copy_text) = outcome.copy_to_clipboard {
+            if let Ok(cb) = self.clipboard_mut() {
+                let _ = cb.set_text(copy_text);
+            }
+        }
+        if let Some(status) = outcome.status_message {
+            self.format_status = Some(status);
+        }
+        if outcome.reset_caret {
+            self.reset_caret();
+        }
+        self.request_redraw();
+    }
+
+    fn refresh_clock_sensitive_tool(&mut self, tool: wisp_ui::ToolKind) {
+        match tool {
+            wisp_ui::ToolKind::Time => self.tools.time.recompute(),
+            wisp_ui::ToolKind::Jwt => self.tools.jwt.recompute(),
+            _ => {}
+        }
     }
 }

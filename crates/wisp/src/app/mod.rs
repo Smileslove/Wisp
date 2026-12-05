@@ -355,6 +355,26 @@ impl WispApp {
                 self.tools.codec.view(),
                 &self.tools.codec.input_editor,
                 &self.tools.codec.result.output_lines,
+            )
+            .with_time_tool(
+                self.tools.time.view(),
+                &self.tools.time.input_editor,
+                &self.tools.time.result.output_lines,
+            )
+            .with_jwt_tool(
+                self.tools.jwt.view(),
+                &self.tools.jwt.input_editor,
+                &self.tools.jwt.result.output_lines,
+            )
+            .with_url_tool(
+                self.tools.url.view(),
+                &self.tools.url.input_editor,
+                &self.tools.url.result.output_lines,
+            )
+            .with_regex_tool(
+                self.tools.regex.view(),
+                &self.tools.regex.input_editor,
+                &self.tools.regex.result.output_lines,
             );
         let drawn = self.shell.draw(renderer, &view, &status);
         if !drawn {

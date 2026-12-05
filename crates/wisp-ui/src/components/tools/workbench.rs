@@ -10,7 +10,10 @@ use crate::components::common::{
 use crate::components::DrawOutput;
 use crate::layout::{Layout, RADIUS_ROW};
 use crate::theme::Palette;
-use crate::{DiffPaneSelection, HitTarget, Rect, ShellState, TextLines, TextPosition, UiModel};
+use crate::{
+    DiffPaneSelection, HitTarget, Rect, RegexHighlightView, ShellState, TextLines, TextPosition,
+    UiModel,
+};
 
 const GUTTER_WIDTH: f32 = 38.0;
 const ROW_HEIGHT: f32 = 22.0;
@@ -129,6 +132,8 @@ pub(super) struct DualPaneBody<'a> {
     pub(super) left_placeholder: &'a str,
     pub(super) left_lines: Option<&'a dyn TextLines>,
     pub(super) left_selection: DiffPaneSelection,
+    pub(super) left_focused: bool,
+    pub(super) left_highlights: &'a [RegexHighlightView],
     pub(super) left_paste_target: HitTarget,
     pub(super) left_clear_target: HitTarget,
     pub(super) right_title: &'a str,
@@ -342,6 +347,8 @@ pub(super) fn draw_dual_pane_body(
         scroll_y,
         params.left_lines,
         params.left_selection,
+        params.left_focused,
+        params.left_highlights,
         params.left_placeholder,
         state,
         palette,
@@ -419,6 +426,8 @@ fn draw_editable_input_pane(
     scroll_y: f32,
     lines: Option<&dyn TextLines>,
     selection: DiffPaneSelection,
+    left_focused: bool,
+    highlights: &[RegexHighlightView],
     placeholder: &str,
     state: &ShellState,
     palette: &Palette,
@@ -447,8 +456,10 @@ fn draw_editable_input_pane(
         viewport,
     );
 
-    let can_show_caret =
-        !state.settings_is_open() && !state.language_menu_is_open() && !state.search_focused;
+    let can_show_caret = left_focused
+        && !state.settings_is_open()
+        && !state.language_menu_is_open()
+        && !state.search_focused;
     let (sel_start, sel_end) = ordered_selection(selection);
     let has_selection = sel_start != sel_end;
     let is_multiline_sel = has_selection && sel_start.line != sel_end.line;
@@ -512,6 +523,31 @@ fn draw_editable_input_pane(
             palette.text_muted,
             viewport,
         );
+
+        // Regex / inline match highlights (painted under selection & text)
+        if !highlights.is_empty() {
+            let line_chars = clean_str.chars().count();
+            for span in highlights.iter().filter(|s| s.line == line_idx) {
+                let sc = span.start_col.min(line_chars);
+                let ec = span.end_col.min(line_chars);
+                if ec > sc {
+                    let start_x = text_x + measure_prefix(frame, mono_font, clean_str, sc);
+                    let end_x = (text_x + measure_prefix(frame, mono_font, clean_str, ec))
+                        .max(start_x + 4.0);
+                    frame.rect_clipped(
+                        Rect::new(
+                            start_x,
+                            row_y + 1.0,
+                            (end_x - start_x).max(0.0),
+                            (row_h - 2.0).max(2.0),
+                        ),
+                        palette.selected,
+                        3.0,
+                        text_clip,
+                    );
+                }
+            }
+        }
 
         // Selection highlight
         if has_selection && line_idx >= sel_start.line && line_idx <= sel_end.line {

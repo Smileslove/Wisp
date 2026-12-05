@@ -13,9 +13,10 @@ use wisp_tools::diff::{DiffOptions, DiffResult, DiffRowKind as ModelDiffRowKind}
 use wisp_tools::math::MathBlockCache;
 use wisp_ui::{
     BlockView, CodecToolView, DiffPane, DiffPaneSelection, DiffRowKind, DiffRowView,
-    DiffSummaryView, DocumentView, EditorOptions, EditorView, IndentStyle, LineEnding,
-    SearchResultView, SelectionView, ShortcutView, SyntaxLine, TextLines, TextPosition,
-    TextToolView, TypographyOptions, UiModel, WindowOptions,
+    DiffSummaryView, DocumentView, EditorOptions, EditorView, IndentStyle, JwtToolView, LineEnding,
+    RegexToolView, SearchResultView, SelectionView, ShortcutView, SyntaxLine, TextLines,
+    TextPosition, TextToolView, TimeToolView, TypographyOptions, UiModel, UrlToolView,
+    WindowOptions,
 };
 
 /// Visible-line adapter over the active editor's Rope.
@@ -94,6 +95,18 @@ pub struct AppView<'a> {
     codec_tool_view: CodecToolView<'a>,
     codec_tool_input: Option<EditorText<'a>>,
     codec_tool_output_lines: &'a [String],
+    time_tool_view: TimeToolView<'a>,
+    time_tool_input: Option<EditorText<'a>>,
+    time_tool_output_lines: &'a [String],
+    jwt_tool_view: JwtToolView<'a>,
+    jwt_tool_input: Option<EditorText<'a>>,
+    jwt_tool_output_lines: &'a [String],
+    url_tool_view: UrlToolView<'a>,
+    url_tool_input: Option<EditorText<'a>>,
+    url_tool_output_lines: &'a [String],
+    regex_tool_view: RegexToolView<'a>,
+    regex_tool_input: Option<EditorText<'a>>,
+    regex_tool_output_lines: &'a [String],
     editor_text: Option<EditorText<'a>>,
 }
 
@@ -129,6 +142,18 @@ impl<'a> AppView<'a> {
             codec_tool_view: CodecToolView::default(),
             codec_tool_input: None,
             codec_tool_output_lines: &[],
+            time_tool_view: TimeToolView::default(),
+            time_tool_input: None,
+            time_tool_output_lines: &[],
+            jwt_tool_view: JwtToolView::default(),
+            jwt_tool_input: None,
+            jwt_tool_output_lines: &[],
+            url_tool_view: UrlToolView::default(),
+            url_tool_input: None,
+            url_tool_output_lines: &[],
+            regex_tool_view: RegexToolView::default(),
+            regex_tool_input: None,
+            regex_tool_output_lines: &[],
             editor_text,
         })
     }
@@ -179,6 +204,58 @@ impl<'a> AppView<'a> {
         self.codec_tool_view = view;
         self.codec_tool_input = Some(EditorText::new(input_editor));
         self.codec_tool_output_lines = output_lines;
+        self
+    }
+
+    /// Attach the Timestamp & Cron tool state, input editor, and output lines.
+    pub(crate) fn with_time_tool(
+        mut self,
+        view: TimeToolView<'a>,
+        input_editor: &'a Editor,
+        output_lines: &'a [String],
+    ) -> Self {
+        self.time_tool_view = view;
+        self.time_tool_input = Some(EditorText::new(input_editor));
+        self.time_tool_output_lines = output_lines;
+        self
+    }
+
+    /// Attach the JWT Inspector state, input editor, and output lines.
+    pub(crate) fn with_jwt_tool(
+        mut self,
+        view: JwtToolView<'a>,
+        input_editor: &'a Editor,
+        output_lines: &'a [String],
+    ) -> Self {
+        self.jwt_tool_view = view;
+        self.jwt_tool_input = Some(EditorText::new(input_editor));
+        self.jwt_tool_output_lines = output_lines;
+        self
+    }
+
+    /// Attach the URL Inspector state, input editor, and output lines.
+    pub(crate) fn with_url_tool(
+        mut self,
+        view: UrlToolView<'a>,
+        input_editor: &'a Editor,
+        output_lines: &'a [String],
+    ) -> Self {
+        self.url_tool_view = view;
+        self.url_tool_input = Some(EditorText::new(input_editor));
+        self.url_tool_output_lines = output_lines;
+        self
+    }
+
+    /// Attach the Regex Tester state, input editor, and output lines.
+    pub(crate) fn with_regex_tool(
+        mut self,
+        view: RegexToolView<'a>,
+        input_editor: &'a Editor,
+        output_lines: &'a [String],
+    ) -> Self {
+        self.regex_tool_view = view;
+        self.regex_tool_input = Some(EditorText::new(input_editor));
+        self.regex_tool_output_lines = output_lines;
         self
     }
 
@@ -431,6 +508,78 @@ impl UiModel for AppView<'_> {
 
     fn codec_tool_output_line(&self, index: usize) -> Option<&str> {
         self.codec_tool_output_lines.get(index).map(String::as_str)
+    }
+
+    fn time_tool_view(&self) -> TimeToolView<'_> {
+        self.time_tool_view
+    }
+
+    fn time_tool_input_lines(&self) -> Option<&dyn TextLines> {
+        self.time_tool_input
+            .as_ref()
+            .map(|text| text as &dyn TextLines)
+    }
+
+    fn time_tool_output_line_count(&self) -> usize {
+        self.time_tool_output_lines.len()
+    }
+
+    fn time_tool_output_line(&self, index: usize) -> Option<&str> {
+        self.time_tool_output_lines.get(index).map(String::as_str)
+    }
+
+    fn jwt_tool_view(&self) -> JwtToolView<'_> {
+        self.jwt_tool_view
+    }
+
+    fn jwt_tool_input_lines(&self) -> Option<&dyn TextLines> {
+        self.jwt_tool_input
+            .as_ref()
+            .map(|text| text as &dyn TextLines)
+    }
+
+    fn jwt_tool_output_line_count(&self) -> usize {
+        self.jwt_tool_output_lines.len()
+    }
+
+    fn jwt_tool_output_line(&self, index: usize) -> Option<&str> {
+        self.jwt_tool_output_lines.get(index).map(String::as_str)
+    }
+
+    fn url_tool_view(&self) -> UrlToolView<'_> {
+        self.url_tool_view
+    }
+
+    fn url_tool_input_lines(&self) -> Option<&dyn TextLines> {
+        self.url_tool_input
+            .as_ref()
+            .map(|text| text as &dyn TextLines)
+    }
+
+    fn url_tool_output_line_count(&self) -> usize {
+        self.url_tool_output_lines.len()
+    }
+
+    fn url_tool_output_line(&self, index: usize) -> Option<&str> {
+        self.url_tool_output_lines.get(index).map(String::as_str)
+    }
+
+    fn regex_tool_view(&self) -> RegexToolView<'_> {
+        self.regex_tool_view
+    }
+
+    fn regex_tool_input_lines(&self) -> Option<&dyn TextLines> {
+        self.regex_tool_input
+            .as_ref()
+            .map(|text| text as &dyn TextLines)
+    }
+
+    fn regex_tool_output_line_count(&self) -> usize {
+        self.regex_tool_output_lines.len()
+    }
+
+    fn regex_tool_output_line(&self, index: usize) -> Option<&str> {
+        self.regex_tool_output_lines.get(index).map(String::as_str)
     }
 }
 
