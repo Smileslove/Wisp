@@ -8,6 +8,9 @@ pub(crate) enum Command {
     Settings,
     Sidebar,
     Search,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
     Find,
     Replace,
     NewNote,
@@ -85,6 +88,9 @@ bindings! {
     (Settings, Comma, true, false, false, "界面", "打开设置", "⌘,", "Ctrl+,"),
     (Sidebar, KeyB, true, false, false, "界面", "显示 / 隐藏侧栏", "⌘B", "Ctrl+B"),
     (Search, KeyF, true, true, false, "界面", "搜索全部笔记", "⌘⇧F", "Ctrl+Shift+F"),
+    (ZoomIn, Equal, true, false, false, "界面", "放大界面", "⌘+", "Ctrl++"),
+    (ZoomOut, Minus, true, false, false, "界面", "缩小界面", "⌘-", "Ctrl+-"),
+    (ZoomReset, Digit0, true, false, false, "界面", "重置缩放", "⌘0", "Ctrl+0"),
     (Quit, KeyQ, true, false, false, "界面", "退出 Wisp", "⌘Q", "Ctrl+Q"),
     (NewNote, KeyN, true, false, false, "笔记", "新建笔记", "⌘N", "Ctrl+N"),
     (RenameNote, F2, false, false, false, "笔记", "重命名当前笔记", "F2", "F2"),
@@ -138,6 +144,14 @@ pub(crate) fn resolve(key: KeyCode, modifiers: ModifiersState) -> Option<Command
         return None;
     }
     let primary = primary_pressed(modifiers);
+    if primary && !modifiers.alt_key() {
+        match (key, modifiers.shift_key()) {
+            (KeyCode::Equal, true) | (KeyCode::NumpadAdd, false) => return Some(Command::ZoomIn),
+            (KeyCode::NumpadSubtract, false) => return Some(Command::ZoomOut),
+            (KeyCode::Numpad0, false) => return Some(Command::ZoomReset),
+            _ => {}
+        }
+    }
     BINDINGS
         .iter()
         .find(|binding| {
@@ -215,6 +229,19 @@ mod tests {
             resolve(KeyCode::KeyW, primary | ModifiersState::SHIFT),
             None
         );
+        assert_eq!(resolve(KeyCode::Equal, primary), Some(Command::ZoomIn));
+        assert_eq!(
+            resolve(KeyCode::Equal, primary | ModifiersState::SHIFT),
+            Some(Command::ZoomIn)
+        );
+        assert_eq!(resolve(KeyCode::NumpadAdd, primary), Some(Command::ZoomIn));
+        assert_eq!(resolve(KeyCode::Minus, primary), Some(Command::ZoomOut));
+        assert_eq!(
+            resolve(KeyCode::NumpadSubtract, primary),
+            Some(Command::ZoomOut)
+        );
+        assert_eq!(resolve(KeyCode::Digit0, primary), Some(Command::ZoomReset));
+        assert_eq!(resolve(KeyCode::Numpad0, primary), Some(Command::ZoomReset));
     }
 
     #[test]

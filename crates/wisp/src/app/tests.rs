@@ -1841,3 +1841,72 @@ fn backspace_and_delete_remove_empty_blocks_without_deleting_nonempty_or_last_bl
     assert_eq!(app.session.model.editor()?.get_content(), "");
     Ok(())
 }
+
+#[test]
+fn keyboard_zooms_entire_interface_while_wheel_and_pinch_zoom_editor_only() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let session = PersistentSession::load(Some(directory.path()))?;
+    let mut app = WispApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+
+    assert_eq!(app.session.config.ui_font_size, 14);
+    assert_eq!(app.session.config.font_size, 14);
+
+    // 1. Cmd/Ctrl +/-/0 zooms both UI and editor together (including from Tools view).
+    app.run_command(Command::ZoomIn)?;
+    assert_eq!(app.session.config.ui_font_size, 15);
+    assert_eq!(app.session.config.font_size, 15);
+
+    app.apply_ui_action(UiAction::SelectTool(ToolKind::Text))?;
+    app.modifiers = if cfg!(target_os = "macos") {
+        ModifiersState::SUPER
+    } else {
+        ModifiersState::CONTROL
+    };
+    app.handle_key_input(
+        &Key::Character("+".into()),
+        PhysicalKey::Code(KeyCode::Equal),
+        None,
+    )?;
+    assert_eq!(app.session.config.ui_font_size, 16);
+    assert_eq!(app.session.config.font_size, 16);
+
+    app.run_command(Command::ZoomOut)?;
+    assert_eq!(app.session.config.ui_font_size, 15);
+    assert_eq!(app.session.config.font_size, 15);
+
+    app.run_command(Command::ZoomReset)?;
+    assert_eq!(app.session.config.ui_font_size, 14);
+    assert_eq!(app.session.config.font_size, 14);
+
+    // 2. Cmd/Ctrl + wheel zooms editor font size only (both discrete and trackpad pixel deltas).
+    app.apply_ui_action(UiAction::ShowNotes)?;
+    assert!(app.handle_wheel_zoom(MouseScrollDelta::LineDelta(0.0, 1.0), 2.0));
+    assert_eq!(app.session.config.font_size, 15);
+    assert_eq!(app.session.config.ui_font_size, 14);
+
+    // Sub-threshold pixel delta accumulates until crossing WHEEL_ZOOM_STEP (28 logical px).
+    assert!(!app.handle_wheel_zoom(
+        MouseScrollDelta::PixelDelta(winit::dpi::PhysicalPosition::new(0.0, 30.0)),
+        2.0
+    ));
+    assert_eq!(app.session.config.font_size, 15);
+    assert!(app.handle_wheel_zoom(
+        MouseScrollDelta::PixelDelta(winit::dpi::PhysicalPosition::new(0.0, 30.0)),
+        2.0
+    ));
+    assert_eq!(app.session.config.font_size, 16);
+    assert_eq!(app.session.config.ui_font_size, 14);
+
+    // 3. Trackpad pinch gesture zooms editor font size only.
+    assert!(!app.handle_pinch_zoom(0.05, TouchPhase::Started));
+    assert_eq!(app.session.config.font_size, 16);
+    assert!(app.handle_pinch_zoom(0.05, TouchPhase::Moved));
+    assert_eq!(app.session.config.font_size, 17);
+    assert_eq!(app.session.config.ui_font_size, 14);
+
+    assert!(app.handle_pinch_zoom(-0.10, TouchPhase::Moved));
+    assert_eq!(app.session.config.font_size, 16);
+    assert_eq!(app.session.config.ui_font_size, 14);
+    assert!(!app.handle_pinch_zoom(0.0, TouchPhase::Ended));
+    Ok(())
+}

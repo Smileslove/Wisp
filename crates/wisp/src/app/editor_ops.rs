@@ -252,6 +252,9 @@ impl WispApp {
             Command::Settings => self.apply_ui_action(UiAction::ToggleSettingsMenu)?,
             Command::Sidebar => self.toggle_sidebar(),
             Command::Search => self.apply_ui_action(UiAction::FocusSearch)?,
+            Command::ZoomIn => self.zoom_interface(1),
+            Command::ZoomOut => self.zoom_interface(-1),
+            Command::ZoomReset => self.reset_zoom(),
             Command::Find if self.session.model.has_open_documents() => {
                 self.open_find_bar(false)?;
             }
@@ -468,6 +471,49 @@ impl WispApp {
         }
         self.format_status = Some(format!("已复制：{copy_value}"));
         Ok(())
+    }
+
+    pub(super) fn zoom_interface(&mut self, delta: i32) {
+        let next_ui = self
+            .session
+            .config
+            .ui_font_size
+            .saturating_add_signed(delta);
+        let next_editor = self.session.config.font_size.saturating_add_signed(delta);
+        self.session.set_ui_font_size(next_ui);
+        self.session.set_editor_font_size(next_editor);
+        let ui = self.session.config.ui_font_size;
+        let editor = self.session.config.font_size;
+        self.format_status = Some(if ui == editor {
+            format!("缩放：{ui} px")
+        } else {
+            format!("界面 {ui} px · 编辑器 {editor} px")
+        });
+        self.shell.request_reveal_caret();
+        self.request_redraw();
+    }
+
+    pub(super) fn reset_zoom(&mut self) {
+        let default_ui = wisp_ui::TypographyOptions::default().ui_font_size;
+        let default_editor = wisp_ui::EditorOptions::default().font_size;
+        self.session.set_ui_font_size(default_ui);
+        self.session.set_editor_font_size(default_editor);
+        self.format_status = Some(format!("已重置缩放（{default_ui} px）"));
+        self.shell.request_reveal_caret();
+        self.request_redraw();
+    }
+
+    pub(super) fn zoom_editor_font(&mut self, delta: i32) -> bool {
+        let previous = self.session.config.font_size;
+        let next = previous.saturating_add_signed(delta);
+        self.session.set_editor_font_size(next);
+        let current = self.session.config.font_size;
+        if current == previous {
+            return false;
+        }
+        self.format_status = Some(format!("编辑器字号：{current} px"));
+        self.shell.request_reveal_caret();
+        true
     }
 
     pub(super) fn execute_block_action(

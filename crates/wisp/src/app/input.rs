@@ -370,6 +370,9 @@ impl WispApp {
                 Command::Replace => {
                     self.open_find_bar(true)?;
                 }
+                Command::ZoomIn => self.zoom_interface(1),
+                Command::ZoomOut => self.zoom_interface(-1),
+                Command::ZoomReset => self.reset_zoom(),
                 Command::SelectAll => {
                     self.shell.find_select_all();
                 }
@@ -935,6 +938,18 @@ impl WispApp {
                 }
                 Command::Sidebar => {
                     self.toggle_sidebar();
+                    return Ok(());
+                }
+                Command::ZoomIn => {
+                    self.zoom_interface(1);
+                    return Ok(());
+                }
+                Command::ZoomOut => {
+                    self.zoom_interface(-1);
+                    return Ok(());
+                }
+                Command::ZoomReset => {
+                    self.reset_zoom();
                     return Ok(());
                 }
                 Command::Quit => {

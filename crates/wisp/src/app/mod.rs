@@ -20,6 +20,7 @@ use crate::platform::hotkey::{self, GlobalHotkeyController, HotkeyDispatchState}
 use crate::platform::single_instance::{InstanceAcquire, PendingSingleInstance};
 use crate::platform::tray::{TrayAction, TrayController};
 use crate::save::SaveWorker;
+use crate::shortcuts;
 use crate::ui_bridge::AppView;
 use anyhow::{bail, Context, Result};
 use arboard::Clipboard;
@@ -29,7 +30,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize};
-use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::ModifiersState;
 use winit::window::WindowId;
@@ -43,6 +44,8 @@ const MULTI_CLICK_INTERVAL: Duration = Duration::from_millis(400);
 const MULTI_CLICK_SLOP: f32 = 5.0;
 const DRAG_SCROLL_FRAME: Duration = Duration::from_millis(16);
 const LANGUAGE_DETECT_DELAY: Duration = Duration::from_millis(180);
+const WHEEL_ZOOM_STEP: f32 = 28.0;
+const PINCH_ZOOM_STEP: f64 = 0.08;
 const LANGUAGE_DETECT_BATCH: usize = 8;
 const SCROLL_LINES: f32 = 48.0;
 const SIDEBAR_MAX: f32 = 420.0;
@@ -179,6 +182,8 @@ struct WispApp {
     tray: Option<TrayController>,
     font_catalog_started: bool,
     modifiers: ModifiersState,
+    wheel_zoom_accum: f32,
+    pinch_zoom_accum: f64,
     clipboard: Option<Clipboard>,
     clipboard_whole_line: Option<String>,
     pointer: Option<(f32, f32)>,
@@ -234,6 +239,8 @@ impl WispApp {
             tray: None,
             font_catalog_started: false,
             modifiers: ModifiersState::empty(),
+            wheel_zoom_accum: 0.0,
+            pinch_zoom_accum: 0.0,
             clipboard: None,
             clipboard_whole_line: None,
             pointer: None,
@@ -259,6 +266,52 @@ impl WispApp {
         tracing::error!(%error, "Fatal Wisp runtime error");
         self.fatal_error = Some(error);
         event_loop.exit();
+    }
+
+    fn handle_wheel_zoom(&mut self, delta: MouseScrollDelta, scale: f32) -> bool {
+        let step_delta = match delta {
+            MouseScrollDelta::LineDelta(_, y) => y * WHEEL_ZOOM_STEP,
+            MouseScrollDelta::PixelDelta(position) => position.y as f32 / scale.max(1.0),
+        };
+        if step_delta.abs() <= f32::EPSILON {
+            return false;
+        }
+        if self.wheel_zoom_accum != 0.0 && self.wheel_zoom_accum.signum() != step_delta.signum() {
+            self.wheel_zoom_accum = 0.0;
+        }
+        self.wheel_zoom_accum += step_delta;
+        let steps = (self.wheel_zoom_accum / WHEEL_ZOOM_STEP).trunc() as i32;
+        if steps == 0 {
+            return false;
+        }
+        self.wheel_zoom_accum -= steps as f32 * WHEEL_ZOOM_STEP;
+        self.zoom_editor_font(steps)
+    }
+
+    fn handle_pinch_zoom(&mut self, delta: f64, phase: TouchPhase) -> bool {
+        match phase {
+            TouchPhase::Started => {
+                self.pinch_zoom_accum = 0.0;
+            }
+            TouchPhase::Ended | TouchPhase::Cancelled => {
+                self.pinch_zoom_accum = 0.0;
+                return false;
+            }
+            TouchPhase::Moved => {}
+        }
+        if delta.abs() <= f64::EPSILON {
+            return false;
+        }
+        if self.pinch_zoom_accum != 0.0 && self.pinch_zoom_accum.signum() != delta.signum() {
+            self.pinch_zoom_accum = 0.0;
+        }
+        self.pinch_zoom_accum += delta;
+        let steps = (self.pinch_zoom_accum / PINCH_ZOOM_STEP).trunc() as i32;
+        if steps == 0 {
+            return false;
+        }
+        self.pinch_zoom_accum -= f64::from(steps) * PINCH_ZOOM_STEP;
+        self.zoom_editor_font(steps)
     }
 
     fn redraw(&mut self) -> Result<()> {
@@ -510,6 +563,9 @@ impl ApplicationHandler<AppEvent> for WispApp {
             WindowEvent::RedrawRequested => self.redraw(),
             WindowEvent::ModifiersChanged(modifiers) => {
                 self.modifiers = modifiers.state();
+                if !shortcuts::primary_pressed(self.modifiers) {
+                    self.wheel_zoom_accum = 0.0;
+                }
                 Ok(())
             }
             WindowEvent::KeyboardInput { event, .. } => {
@@ -645,24 +701,43 @@ impl ApplicationHandler<AppEvent> for WispApp {
                     .as_ref()
                     .map(|window| window.inner().scale_factor() as f32)
                     .unwrap_or(1.0);
-                let (logical_x, logical_y) = match delta {
-                    MouseScrollDelta::LineDelta(x, y) => (x * SCROLL_LINES, y * SCROLL_LINES),
-                    MouseScrollDelta::PixelDelta(position) => {
-                        (position.x as f32 / scale, position.y as f32 / scale)
+                if !self.shell.settings_is_open()
+                    && self.shell.sidebar_view == SidebarView::Notes
+                    && shortcuts::primary_pressed(self.modifiers)
+                {
+                    if self.handle_wheel_zoom(delta, scale) {
+                        self.request_redraw();
                     }
-                };
-                let mut changed = false;
-                if self.modifiers.shift_key() && logical_x.abs() <= f32::EPSILON {
-                    changed |= self.shell.scroll_horizontal(logical_y);
+                    Ok(())
                 } else {
-                    if logical_y.abs() > f32::EPSILON {
-                        changed |= self.shell.wheel(logical_y);
+                    let (logical_x, logical_y) = match delta {
+                        MouseScrollDelta::LineDelta(x, y) => (x * SCROLL_LINES, y * SCROLL_LINES),
+                        MouseScrollDelta::PixelDelta(position) => {
+                            (position.x as f32 / scale, position.y as f32 / scale)
+                        }
+                    };
+                    let mut changed = false;
+                    if self.modifiers.shift_key() && logical_x.abs() <= f32::EPSILON {
+                        changed |= self.shell.scroll_horizontal(logical_y);
+                    } else {
+                        if logical_y.abs() > f32::EPSILON {
+                            changed |= self.shell.wheel(logical_y);
+                        }
+                        if logical_x.abs() > f32::EPSILON {
+                            changed |= self.shell.scroll_horizontal(logical_x);
+                        }
                     }
-                    if logical_x.abs() > f32::EPSILON {
-                        changed |= self.shell.scroll_horizontal(logical_x);
+                    if changed {
+                        self.request_redraw();
                     }
+                    Ok(())
                 }
-                if changed {
+            }
+            WindowEvent::PinchGesture { delta, phase, .. } => {
+                if !self.shell.settings_is_open()
+                    && self.shell.sidebar_view == SidebarView::Notes
+                    && self.handle_pinch_zoom(delta, phase)
+                {
                     self.request_redraw();
                 }
                 Ok(())
