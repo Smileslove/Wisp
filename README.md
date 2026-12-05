@@ -1,11 +1,15 @@
 <p align="center">
-  <img src="assets/wisp-icon.svg" width="128" height="128" alt="Wisp Logo" />
+  <img src="assets/icon-1024.png" width="128" height="128" alt="Wisp Logo" />
 </p>
 
 <h1 align="center">Wisp</h1>
 
 <p align="center">
-  <strong>轻若浮烟，呼之即来 —— 纯 Rust 原生开发者浮窗速记本与实用工具台</strong>
+  <strong>Weightless, instant-summon pure-Rust native developer scratchpad &amp; workbench</strong>
+</p>
+
+<p align="center">
+  <strong>English</strong> | <a href="README.zh-CN.md">简体中文</a> · <a href="CHANGELOG.md">Changelog</a>
 </p>
 
 <p align="center">
@@ -17,88 +21,100 @@
 
 ---
 
-**Wisp** 是一款本地优先、键盘优先的原生桌面开发者工作台。它常驻系统菜单栏 / 托盘，按下全局快捷键即可在任意桌面或全屏应用上方瞬间呼出；查看或记完笔记后点击其他软件自动隐去，也可通过右上角图钉一键固定置顶。
+**Wisp** is a local-first, keyboard-first native desktop workbench built for developers. It lives quietly in your menu bar / system tray and appears instantly over any desktop or fullscreen Space with a global shortcut; once you're done jotting or copying, clicking away dismisses it automatically — or click the top-right pin to keep it always on top.
 
-与传统笔记软件不同，Wisp 专为开发者的碎片化工作流打造：**同一份笔记内自由混排多语言代码块、实时 Math 计算块、离线代码格式化、命令面板快捷变换，以及内置 Pro 级双栏 / 统一文本对比工具箱**——全部基于纯 Rust 原生渲染，零 Electron、启动迅速、内存克制。
+Unlike traditional note-taking apps, Wisp is designed around fragmented developer workflows: **multi-language code blocks inside a single note, live inline Math blocks, built-in zero-dependency offline code formatting across 15 languages, command-palette text transforms, 6 curated themes, and a Pro-grade Split / Unified text diff workbench** — all rendered natively in pure Rust with zero Electron, fast startup, and minimal memory footprint.
 
 ---
 
-## 界面预览
+## Preview
 
-### 夜间主题 · 多块混合语言笔记 & Math 实时计算
+### Dark Theme · Multi-Block Mixed-Language Notes & Live Math
 
 <p align="center">
   <img src="assets/screenshots/workspace-dark.png" alt="Wisp Dark Workspace" width="100%" />
 </p>
 
-### 开发者工具箱 · Pro 级实时文本对比（Split / Unified）
+### Developer Toolbox · Pro-Grade Live Text Diff (Split / Unified)
 
 <p align="center">
   <img src="assets/screenshots/tools-diff-light.png" alt="Wisp Text Diff Tool" width="100%" />
 </p>
 
-### 命令面板（`⌘K`）& 日间主题
+### Command Palette (`⌘K`) & Light Theme
 
 <table>
   <tr>
     <td width="50%">
       <img src="assets/screenshots/command-palette-dark.png" alt="Wisp Command Palette" width="100%" />
-      <p align="center"><sub>命令面板：模糊搜索、时间戳实时预览与文本变换</sub></p>
+      <p align="center"><sub>Command Palette: fuzzy search, live timestamp preview, and text transforms</sub></p>
     </td>
     <td width="50%">
       <img src="assets/screenshots/workspace-light.png" alt="Wisp Light Workspace" width="100%" />
-      <p align="center"><sub>日间主题：清爽原生双岛布局与多块高亮</sub></p>
+      <p align="center"><sub>Light Theme: crisp dual-island native layout with multi-block highlighting</sub></p>
     </td>
   </tr>
 </table>
 
 ---
 
-## 核心特性
+## Key Features
 
-* **瞬时浮窗 & 托盘常驻**
-  * 全局快捷键一键呼出 / 隐藏，支持在 macOS 全屏 Space 上方无切换浮现。
-  * 默认「失焦自动隐藏」——切出来看一眼、复制或速记，点击其他窗口即悄然退场；右上角图钉按钮可随时切换「始终置顶」。
-  * 单实例文件锁与 IPC 唤醒，支持开机自动启动与会话恢复。
+* **Instant Floating Window & Tray Resident**
+  * Summon or dismiss from anywhere via a configurable global hotkey, including directly over macOS fullscreen Spaces without switching desktops.
+  * Auto-hides on focus loss by default; toggle "Always on Top" anytime with the top-right pin button.
+  * Single-instance file lock with IPC wake-up, launch-at-login support, and automatic session restore.
 
-* **多块混合语言笔记**
-  * 一篇笔记由多个独立「块（Block）」无缝纵向拼接，每块可独立指定语言或交给 `Auto` 自动检测（支持 70+ 编程语言语法高亮）。
-  * 支持块折叠、上下排序、一键复制、快捷删除，以及行号自适应与自动换行。
-  * 内置离线格式化（`⇧⌥F` / `Shift+Alt+F`）：原生支持 **JSON**（含选区格式化）、**JavaScript / JSX**、**TypeScript / TSX**、**Markdown**、**TOML**，无需外部 CLI 或网络。
+* **Multi-Block Mixed-Language Notes**
+  * Each note is composed of seamless vertical blocks — assign a language per block or leave it on `Auto` for automatic detection (**31 languages** detected via a three-stage funnel engine, plus **70+ languages** for syntax highlighting).
+  * Compact zero-gap block layout with customizable editor line height, block folding, reordering, one-click copy, quick delete, cross-block navigation, two-stage Select All (current block first, then all blocks), adaptive line numbers, and word wrap.
 
-* **纯 Rust 实时 Math 计算块**
-  * 切换块语言为 `Math`，即可逐行编写变量赋值、单位换算（字节 / 时间）、进制字面量与常用函数，右侧实时显示内联计算结果。
+* **Built-In Pure-Rust Offline Code Formatting (`⇧⌥F` / `Shift+Alt+F`)**
+  * Supports full-block and **selection-scoped** formatting with zero external CLIs, no network calls, and no heavy runtime dependencies across **15 languages**:
+    * **Data**: JSON, JSONC (comments & trailing commas)
+    * **Query**: SQL
+    * **Brace-Family**: Java, C, C++, Go, Rust, JavaScript, TypeScript
+    * **Markup**: XML, HTML, SVG
+    * **Stylesheets**: CSS, SCSS, Less
 
-* **开发者工具箱 · Pro 级文本对比**
-  * 独立于笔记的统一工具箱视图，内置 **Myers 行级 + 词级** 文本对比引擎，并直接支持左右双栏实时编辑、光标定位、选区、IME 输入法与撤销 / 重做。
-  * 提供 **双栏（Split） / 统一（Unified）** 视图切换、3px 状态色条、着色行号槽、`+/-` 符号列、45° 填充斜线、相同上下文折叠、差异项跳转（`F7` / `⌥↓`）、语法高亮以及可点击的 12px 差异概览条。
+* **6 Curated Built-In Themes**
+  * Token-derived theme architecture shipping **3 Light themes** (`Light`, `Paper`, `Mist`) and **3 Dark themes** (`Dark`, `Charcoal`, `Slate`), switchable live from Settings.
 
-* **命令面板与快捷变换（`⌘K` / `Ctrl+K`）**
-  * 对当前选区或块一键执行 JSON 美化 / 压缩 / 转义、Base64 / URL 编解码、时间戳 ↔ 本地日期实时预览、行排序 / 去重 / 反转、UUID 生成等高频开发操作，全部支持单步撤销。
+* **Pure-Rust Live Math Blocks**
+  * Switch any block to `Math` to evaluate line-by-line expressions with variable bindings, unit conversions (bytes / time), radix literals, and common math functions — with live inline results on the right.
 
-* **本地优先 & 原子持久化**
-  * 所有笔记与配置保存在本地应用数据目录，后台线程按块增量原子写入，无需登录账号、无需云端依赖。
+* **Developer Toolbox · Pro-Grade Text Diff**
+  * Dedicated toolbox view powered by a **Myers line-level + word-level** diff engine with live dual-pane editing, caret navigation, selections, IME input, and undo / redo.
+  * Supports **Split / Unified** view switching, 3px status gutters, tinted line-number columns, `+/-` indicators, 45° diagonal filler stripes, collapsible unchanged context, diff hunk jumping (`F7` / `⌥↓`), syntax highlighting, and a clickable 12px overview minimap.
+
+* **Command Palette & Quick Transforms (`⌘K` / `Ctrl+K`)**
+  * Run frequent developer transforms on the active selection or block: JSON pretty / minify / escape, Base64 / URL encode & decode, live Unix timestamp ↔ local date preview, sort / dedupe / reverse lines, UUID generation, and more — all single-step undoable.
+
+* **Local-First & Atomic Persistence**
+  * All notes and settings live in your local application data directory, written atomically per block on a background thread. No accounts, no cloud lock-in.
 
 ---
 
-## 快速开始
+## Quick Start
 
-### 环境要求
+### Prerequisites
 
-* Rust 工具链 **1.92+**（推荐通过 [rustup](https://rustup.rs/) 安装）
-* **macOS** 打包脚本需要 Python 3.11+ 以及系统自带的 `sips`、`iconutil`、`codesign`、`hdiutil`
-* **Linux (Ubuntu / Debian)** 从源码构建系统托盘与全局热键需要开发库：
-  `sudo apt-get install -y pkg-config libgtk-3-dev libayatana-appindicator3-dev libxdo-dev libx11-dev libxkbcommon-dev`
+* Rust toolchain **1.92+** (recommended via [rustup](https://rustup.rs/))
+* **macOS** packaging script requires Python 3.11+ and system tools (`sips`, `iconutil`, `codesign`, `hdiutil`)
+* **Linux (Ubuntu / Debian)** requires system tray and global hotkey development headers:
+  ```sh
+  sudo apt-get install -y pkg-config libgtk-3-dev libayatana-appindicator3-dev libxdo-dev libx11-dev libxkbcommon-dev
+  ```
 
-### 预编译发包与自动化发布
+### Prebuilt Releases & Automated Packaging
 
-推送符合 `Cargo.toml` 版本号的语义化标签（如 `git tag v0.1.0 && git push origin v0.1.0`）会自动触发 GitHub Actions [release.yml](.github/workflows/release.yml)，构建并发布以下三端产物与 `SHA256SUMS.txt`：
+Pushing a semantic version tag matching `Cargo.toml` (e.g. `git tag v0.1.0 && git push origin v0.1.0`) triggers GitHub Actions [release.yml](.github/workflows/release.yml) to build and publish three-platform archives with `SHA256SUMS.txt`:
 
-* **macOS (Apple Silicon / Intel)**：`Wisp-v<ver>-macos-arm64.dmg` / `.zip`、`Wisp-v<ver>-macos-x86_64.dmg` / `.zip`
-* **Windows (x64)**：`Wisp-v<ver>-windows-x86_64.zip`（含 `Wisp.exe`）
-* **Linux (x64)**：`Wisp-v<ver>-linux-x86_64.tar.gz`（含 `wisp`、`wisp.desktop`、`wisp-icon.svg`）
+* **macOS (Apple Silicon / Intel)**: `Wisp-v<ver>-macos-arm64.dmg` / `.zip`, `Wisp-v<ver>-macos-x86_64.dmg` / `.zip`
+* **Windows (x64)**: `Wisp-v<ver>-windows-x86_64.zip` (includes `Wisp.exe`)
+* **Linux (x64)**: `Wisp-v<ver>-linux-x86_64.tar.gz` (includes `wisp`, `wisp.desktop`, `wisp-icon.svg`)
 
-### 源码运行
+### Run from Source
 
 ```sh
 git clone https://github.com/smileslove/wisp.git
@@ -106,23 +122,23 @@ cd wisp
 cargo run -p wisp
 ```
 
-开发调试时可指定隔离数据目录（不影响日常笔记）：
+Use an isolated data directory during development so your daily notes stay untouched:
 
 ```sh
 cargo run -p wisp -- --data-dir /tmp/wisp-demo
 ```
 
-### macOS 一键打包并安装 `Wisp.app`
+### One-Command macOS Bundle & Install (`Wisp.app`)
 
 ```sh
 python3 scripts/package_macos.py --install
 ```
 
-脚本会自动编译 `release` 二进制、按需从矢量源文件 [assets/wisp-icon.svg](assets/wisp-icon.svg) 生成 `AppIcon.icns`、组装 `Wisp.app`（`LSUIElement = true` 菜单栏常驻）、执行 ad-hoc 代码签名并安装至 `/Applications/Wisp.app`。
+This builds the `release` binary, generates `AppIcon.icns` from [assets/wisp-icon.svg](assets/wisp-icon.svg) if needed, assembles `Wisp.app` (`LSUIElement = true` for menu-bar residency), applies ad-hoc code signing, and installs it to `/Applications/Wisp.app`.
 
-### 离屏视觉预览（开发与 QA）
+### Offscreen Visual Previews (Dev & QA)
 
-内置基于真实原生渲染器的 2× Retina 离屏截图模式，不读写本地笔记：
+Built-in 2× Retina offscreen screenshot mode using the real native renderer without touching local notes:
 
 ```sh
 cargo run -p wisp -- --preview target/preview-dark.png
@@ -133,59 +149,60 @@ cargo run -p wisp -- --preview target/preview-palette.png --scene palette
 
 ---
 
-## 常用快捷键
+## Keyboard Shortcuts
 
-| 功能 | macOS | Windows / Linux |
+| Action | macOS | Windows / Linux |
 | :--- | :--- | :--- |
-| 呼出 / 隐藏浮窗 | 可在设置中自定义（如 `⌥Space`） | 可在设置中自定义 |
-| 打开命令面板 | `⌘K` | `Ctrl+K` |
-| 新建笔记 | `⌘N` | `Ctrl+N` |
-| 新建块 | `⌘⇧N` | `Ctrl+Shift+N` |
-| 格式化当前块 / 选区 | `⇧⌥F` | `Shift+Alt+F` |
-| 全部笔记搜索 | `⌘F` | `Ctrl+F` |
-| 收起 / 展开侧栏 | `⌘B` | `Ctrl+B` |
-| 撤销 / 重做 | `⌘Z` / `⌘⇧Z` | `Ctrl+Z` / `Ctrl+Shift+Z` |
-| 关闭当前标签 / 重开标签 | `⌘W` / `⌘⇧T` | `Ctrl+W` / `Ctrl+Shift+T` |
-| Diff 上 / 下一处差异 | `⇧F7` / `F7` 或 `⌥↑` / `⌥↓` | `Shift+F7` / `F7` 或 `Alt+↑` / `Alt+↓` |
-| 打开设置 | `⌘,` | `Ctrl+,` |
+| Toggle floating window | Configurable in Settings (e.g. `⌥Space`) | Configurable in Settings |
+| Open Command Palette | `⌘K` | `Ctrl+K` |
+| New note | `⌘N` | `Ctrl+N` |
+| New block | `⌘⇧N` | `Ctrl+Shift+N` |
+| Format current block / selection | `⇧⌥F` | `Shift+Alt+F` |
+| Search all notes | `⌘F` | `Ctrl+F` |
+| Toggle sidebar | `⌘B` | `Ctrl+B` |
+| Undo / Redo | `⌘Z` / `⌘⇧Z` | `Ctrl+Z` / `Ctrl+Shift+Z` |
+| Close / Reopen tab | `⌘W` / `⌘⇧T` | `Ctrl+W` / `Ctrl+Shift+T` |
+| Previous / Next diff hunk | `⇧F7` / `F7` or `⌥↑` / `⌥↓` | `Shift+F7` / `F7` or `Alt+↑` / `Alt+↓` |
+| Open Settings | `⌘,` | `Ctrl+,` |
 
 ---
 
-## 数据存储
+## Data Storage
 
-笔记与配置默认由应用自动管理，无需手动选择文件夹：
+Notes and configuration are managed automatically in the standard OS data directory:
 
-| 平台 | 默认目录 |
+| Platform | Default Directory |
 | :--- | :--- |
 | macOS | `~/Library/Application Support/Wisp/` |
 | Windows | `%LOCALAPPDATA%\Wisp\` |
-| Linux | `$XDG_DATA_HOME/wisp/`（未设置时为 `~/.local/share/wisp/`） |
+| Linux | `$XDG_DATA_HOME/wisp/` (defaults to `~/.local/share/wisp/`) |
 
 ---
 
-## 项目架构
+## Architecture
 
-项目采用模块化 Cargo Workspace，并通过静态脚本强制约束上游与 UI 边界：
+Wisp is organized as a modular Cargo workspace with static verification scripts enforcing upstream and UI boundaries:
 
 ```text
 crates/
-├── wisp/           桌面主入口、事件循环、托盘常驻、全局快捷键、Diff/Math/命令面板集成
-├── wisp-core/      Block / Document / Workspace 数据模型、原子持久化与配置管理
-├── wisp-editor/    基于 Ropey 的编辑引擎、选区、撤销栈与窄 Diff 适配层
-├── wisp-syntax/    70+ 语言定义、Auto 自动检测与主题无关语义 Token 适配层
-├── wisp-format/    离线格式化注册表（WinC 严格 JSON + dprint 原生 Rust provider）
-├── wisp-tools/     纯领域开发者工具算法（Diff、Math Block、Command Palette 文本转换）
-└── wisp-ui/        原生 CPU 渲染外壳、双岛布局、主题系统、控件与工具箱视图
-assets/               纯 SVG 1.1 品牌矢量源文件、macOS .icns 与预览截图
-scripts/              SVG 图标生成、macOS 打包、上游校验与架构边界检查脚本
-vendor/winc/          按快照校验引入的 WinC 上游核心 crate（保留原始 LICENSE 与 NOTICE）
+├── wisp/           Desktop entry point, event loop, tray, global hotkeys, Diff/Math/Palette integration
+├── wisp-core/      Block / Document / Workspace models, atomic persistence, and configuration
+├── wisp-editor/    Ropey-based editing engine, selection, undo stack, and narrow diff adapter
+├── wisp-syntax/    70+ language definitions, 31-language three-stage Auto detection, semantic tokens
+├── wisp-format/    Pure-Rust offline formatter registry (JSON/JSONC, SQL, Brace, Markup, CSS — 15 languages)
+├── wisp-tools/     Pure domain developer tools (Myers Diff, Math Block, Command Palette transforms)
+└── wisp-ui/        Native CPU renderer shell, dual-island layout, 6-theme token system, widgets & toolbox
+assets/             Pure SVG 1.1 vector icon sources, 1024px PNG, macOS .icns, and preview screenshots
+scripts/            Icon generation, macOS/release packaging, upstream verification & UI boundary checks
+vendor/winc/        Hash-verified WinC upstream core crates (preserving original LICENSE & NOTICE)
 ```
 
-### 本地开发与验证门禁
+### Local Verification Gates
 
 ```sh
 python3 scripts/winc_vendor.py verify
 python3 scripts/check_ui_boundaries.py
+python3 -m unittest discover -s scripts/tests -v
 cargo fmt --all --check
 cargo test --workspace --all-targets
 cargo clippy --workspace --all-targets -- -D warnings
@@ -193,25 +210,22 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 ---
 
-## 致谢与引用（Acknowledgements）
+## Acknowledgements
 
-Wisp 的诞生深度受益于以下优秀的开源项目，特此诚挚致谢并说明代码与设计思想来源：
+Wisp stands on the shoulders of the following open-source projects:
 
-* **[WinC](https://github.com/DEEIX-AI/Winc)**（Copyright 2026 Chenyme and DEEIX AI，[Apache-2.0](vendor/winc/LICENSE)）
-  * Wisp 直接复用并基于 WinC 的纯 Rust 原生渲染与编辑基础组件（`winc-render`、`winc-syntax`、`winc-core`、`winc-emoji`），包括 Swash 文本渲染管线、70+ 语言语法高亮规则、Myers 文本差异与严格 JSON 格式化内核，以及克制高效的双岛桌面布局、暗/亮色主题体系与设置面板交互设计。
-  * 上游源码快照与修改说明均按规范记录于 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)、[vendor/winc/UPSTREAM.json](vendor/winc/UPSTREAM.json)，并完整保留了上游 [LICENSE](vendor/winc/LICENSE) 与 [NOTICE](vendor/winc/NOTICE)。
+* **[WinC](https://github.com/DEEIX-AI/Winc)** (Copyright 2026 Chenyme and DEEIX AI, [Apache-2.0](vendor/winc/LICENSE))
+  * Wisp reuses and builds upon WinC's pure-Rust native rendering and editing primitives (`winc-render`, `winc-syntax`, `winc-core`, `winc-emoji`), including the Swash text pipeline, 70+ language syntax rules, Myers diff and strict JSON formatter kernels, and clean dual-island desktop shell design.
+  * Upstream snapshots and modifications are documented in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [vendor/winc/UPSTREAM.json](vendor/winc/UPSTREAM.json), with original [LICENSE](vendor/winc/LICENSE) and [NOTICE](vendor/winc/NOTICE) preserved intact.
 
-* **[Heynote](https://github.com/heyman/heynote)**（by Jonatan Heyman，[MIT](https://github.com/heyman/heynote/blob/main/LICENSE)）
-  * Wisp 的核心产品理念——**「为开发者打造的专属随手速记本」**——深受 Heynote 启发，包括单文档内多语言连续代码块（Block-based notes）、内置实时 Math 计算块以及面向开发者的快捷文本变换工作流。
-
-* **[dprint](https://github.com/dprint/dprint)**（by the dprint contributors，MIT）
-  * 通过原生 Rust crate 离线提供 JavaScript / TypeScript / Markdown / TOML 格式化能力，详情见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+* **[Heynote](https://github.com/heyman/heynote)** (by Jonatan Heyman, [MIT](https://github.com/heyman/heynote/blob/main/LICENSE))
+  * Wisp's core product philosophy — a dedicated scratchpad built specifically for developers — is deeply inspired by Heynote, including multi-language block-based notes, inline live Math blocks, and developer-oriented quick text transforms.
 
 ---
 
-## 许可证
+## License
 
-本项目自有代码采用 **[MIT](LICENSE-MIT) OR [Apache-2.0](LICENSE-APACHE)** 双许可协议。所包含的第三方开源代码与依赖分别遵循其各自原始许可协议，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+First-party code in this repository is dual-licensed under **[MIT](LICENSE-MIT) OR [Apache-2.0](LICENSE-APACHE)** (`wisp-ui` is licensed under `Apache-2.0`). Third-party components retain their respective original licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 <p align="center">
   <sub>Crafted with ♥ by <a href="https://github.com/smileslove">smileslove</a></sub>

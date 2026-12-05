@@ -78,6 +78,36 @@ class PackageReleaseTests(unittest.TestCase):
             self.assertIn("Wisp-v0.1.0-linux-x86_64/wisp-icon.svg", names)
             self.assertIn("Wisp-v0.1.0-linux-x86_64/LICENSE-MIT", names)
 
+    def test_extracts_bilingual_release_notes_from_changelogs(self) -> None:
+        sample = """# Changelog
+
+## [Unreleased]
+
+## [0.2.0] - 2026-12-10
+### Added
+- Feature B
+
+## [0.1.0] - 2026-12-05
+### Added
+- Feature A
+"""
+        self.assertEqual(
+            package_release.extract_changelog_section(sample, "v0.1.0"),
+            "### Added\n- Feature A",
+        )
+        self.assertEqual(
+            package_release.extract_changelog_section(sample, "0.2.0"),
+            "### Added\n- Feature B",
+        )
+        self.assertIsNone(package_release.extract_changelog_section(sample, "9.9.9"))
+
+        repo_notes = package_release.build_bilingual_release_notes(SCRIPTS_DIR.parent, "v0.1.0")
+        self.assertIsNotNone(repo_notes)
+        assert repo_notes is not None
+        self.assertIn("### Added", repo_notes)
+        self.assertIn("## 简体中文更新说明", repo_notes)
+        self.assertIn("### 新增", repo_notes)
+
 
 if __name__ == "__main__":
     unittest.main()

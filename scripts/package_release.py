@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 import shutil
 import stat
 import subprocess
@@ -33,6 +34,9 @@ TARGET_PLATFORM_LABELS: dict[str, str] = {
 
 DOC_FILES: tuple[str, ...] = (
     "README.md",
+    "README.zh-CN.md",
+    "CHANGELOG.md",
+    "CHANGELOG.zh-CN.md",
     "LICENSE-MIT",
     "LICENSE-APACHE",
     "THIRD_PARTY_NOTICES.md",
@@ -180,6 +184,49 @@ def package_macos_release(
         )
 
     return [dmg_path, zip_path]
+
+
+def extract_changelog_section(changelog_text: str, version: str) -> str | None:
+    """Extract the body of a `## [X.Y.Z]` section from a Keep-a-Changelog file."""
+    plain = version.strip().lstrip("vV")
+    if not plain:
+        return None
+    header_re = re.compile(
+        rf"^##\s+\[?v?{re.escape(plain)}\]?(?:\s*[-–—]\s*.*)?\s*$",
+        re.MULTILINE,
+    )
+    match = header_re.search(changelog_text)
+    if not match:
+        return None
+    rest = changelog_text[match.end() :]
+    next_header = re.search(r"^##\s+", rest, re.MULTILINE)
+    body = rest[: next_header.start()] if next_header else rest
+    cleaned = body.strip()
+    return cleaned or None
+
+
+def build_bilingual_release_notes(repo_root: Path, version: str) -> str | None:
+    """Combine English and Simplified Chinese changelog sections for a release."""
+    sections: list[str] = []
+    en_path = repo_root / "CHANGELOG.md"
+    zh_path = repo_root / "CHANGELOG.zh-CN.md"
+
+    if en_path.is_file():
+        en_body = extract_changelog_section(en_path.read_text(encoding="utf-8"), version)
+        if en_body:
+            sections.append(en_body)
+
+    if zh_path.is_file():
+        zh_body = extract_changelog_section(zh_path.read_text(encoding="utf-8"), version)
+        if zh_body:
+            if sections:
+                sections.append("## 简体中文更新说明\n\n" + zh_body)
+            else:
+                sections.append(zh_body)
+
+    if not sections:
+        return None
+    return "\n\n---\n\n".join(sections) + "\n"
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:

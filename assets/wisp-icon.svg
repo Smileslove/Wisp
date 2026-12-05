@@ -157,7 +157,7 @@
              L 455.3 393.1
              A 62 62 0 0 1 568.7 342.9 Z"
           fill="url(#leg3Grad)"
-          opacity="0.95"/>
+          fill-opacity="0.95"/>
 
     <!-- Smooth radial fold shadow strictly clipped inside Leg 3 -->
     <g clip-path="url(#leg3Clip)">
@@ -173,7 +173,7 @@
              L 202 362
              C 190 330, 184 306, 192 306 Z"
           fill="url(#leg1Grad)"
-          opacity="0.96"/>
+          fill-opacity="0.96"/>
 
     <!-- Soft open-edge highlight on Leg 1 upper rim -->
     <path d="M 195 308
@@ -194,7 +194,7 @@
              L 700.7 691.1
              A 62 62 0 0 1 587.3 640.9 Z"
           fill="url(#leg4Grad)"
-          opacity="0.96"/>
+          fill-opacity="0.96"/>
 
     <!-- Soft open-edge highlight on Leg 4 upper rim -->
     <path d="M 829 308

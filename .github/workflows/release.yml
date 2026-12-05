@@ -141,6 +141,35 @@ jobs:
     needs: [prepare, build]
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+
+      - name: Extract bilingual release notes
+        id: notes
+        shell: python
+        run: |
+          import os
+          import sys
+          from pathlib import Path
+
+          sys.path.insert(0, "scripts")
+          import package_release
+
+          notes = package_release.build_bilingual_release_notes(
+              Path("."), os.environ["RELEASE_TAG"]
+          )
+          has_notes = "false"
+          if notes:
+              Path("release-notes.md").write_text(notes, encoding="utf-8")
+              has_notes = "true"
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"has_notes={has_notes}\n")
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+
       - name: Download all built artifacts
         uses: actions/download-artifact@v4
         with:
@@ -162,8 +191,17 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-      - name: Publish GitHub Release
-        if: needs.prepare.outputs.should_publish == 'true'
+      - name: Publish GitHub Release (with CHANGELOG notes)
+        if: needs.prepare.outputs.should_publish == 'true' && steps.notes.outputs.has_notes == 'true'
+        uses: softprops/action-gh-release@v3
+        with:
+          files: dist/*
+          body_path: release-notes.md
+          generate_release_notes: false
+          make_latest: true
+
+      - name: Publish GitHub Release (fallback generated notes)
+        if: needs.prepare.outputs.should_publish == 'true' && steps.notes.outputs.has_notes != 'true'
         uses: softprops/action-gh-release@v3
         with:
           files: dist/*
