@@ -1213,8 +1213,10 @@ fn draw_block_lines(
                         text_origin,
                         positions,
                         segment,
+                        seg_index,
                         is_last_segment,
                         line_index,
+                        line_count,
                         positions.len().saturating_sub(1),
                         editor.selection,
                         state.editor_focused,
@@ -1360,26 +1362,26 @@ fn draw_block_lines(
     }
 }
 
-fn draw_selection(
-    frame: &mut Painter<'_, '_>,
+#[allow(clippy::too_many_arguments)]
+fn selection_segment_rect(
     row: Rect,
     text_origin: f32,
     positions: &[f32],
     segment: WrapSegment,
+    seg_index: usize,
     is_last_segment: bool,
     line_index: usize,
+    line_count: usize,
     line_len: usize,
     selection: SelectionView,
-    focused: bool,
-    palette: &Palette,
     text_clip: Rect,
-) {
+) -> Option<(Rect, f32)> {
     if selection.is_cursor() {
-        return;
+        return None;
     }
     let (start, end) = selection.range();
     if line_index < start.line || line_index > end.line {
-        return;
+        return None;
     }
     let from = if line_index == start.line {
         start.column
@@ -1394,30 +1396,91 @@ fn draw_selection(
     }
     .min(line_len);
     if from > segment.char_end || (line_index == end.line && to < segment.char_start) {
-        return;
+        return None;
     }
     let seg_from = from.max(segment.char_start);
     let seg_to = to.min(segment.char_end);
-    let extends_past_line = line_index < end.line && is_last_segment;
-    if seg_from == seg_to && !extends_past_line {
+
+    let is_multiline = start.line < end.line;
+    let is_full_block = is_multiline
+        && start.line == 0
+        && start.column == 0
+        && end.line + 1 >= line_count
+        && (line_index != end.line || end.column >= line_len);
+    let extends_to_next_segment =
+        !is_last_segment && (line_index < end.line || to > segment.char_end);
+    let extends_past_line = (line_index < end.line && is_last_segment) || is_full_block;
+    let extends_right = extends_past_line || extends_to_next_segment;
+
+    if seg_from == seg_to && !extends_right {
+        return None;
+    }
+
+    let is_multi_visual_row =
+        is_multiline || extends_to_next_segment || (seg_index > 0 && from < segment.char_start);
+    let flush_left = is_multi_visual_row
+        && (line_index > start.line
+            || (seg_index > 0 && from < segment.char_start)
+            || (line_index == start.line && seg_index == 0 && start.column == 0));
+
+    let x0 = if flush_left {
+        text_clip.x
+    } else {
+        text_origin + (positions[seg_from] - segment.start_x)
+    };
+    let x1 = if extends_right {
+        text_clip.right()
+    } else {
+        text_origin + (positions[seg_to] - segment.start_x)
+    };
+    if x1 <= x0 {
+        return None;
+    }
+    let radius = if is_multi_visual_row { 0.0 } else { 2.5 };
+    Some((
+        Rect::new(x0, row.y, (x1 - x0).max(2.0), row.h.max(1.0)),
+        radius,
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_selection(
+    frame: &mut Painter<'_, '_>,
+    row: Rect,
+    text_origin: f32,
+    positions: &[f32],
+    segment: WrapSegment,
+    seg_index: usize,
+    is_last_segment: bool,
+    line_index: usize,
+    line_count: usize,
+    line_len: usize,
+    selection: SelectionView,
+    focused: bool,
+    palette: &Palette,
+    text_clip: Rect,
+) {
+    let Some((rect, radius)) = selection_segment_rect(
+        row,
+        text_origin,
+        positions,
+        segment,
+        seg_index,
+        is_last_segment,
+        line_index,
+        line_count,
+        line_len,
+        selection,
+        text_clip,
+    ) else {
         return;
-    }
-    let x0 = text_origin + (positions[seg_from] - segment.start_x);
-    let mut x1 = text_origin + (positions[seg_to] - segment.start_x);
-    if extends_past_line {
-        x1 += 5.0;
-    }
+    };
     let color = if focused {
         palette.selection
     } else {
         palette.selection_inactive
     };
-    frame.rect_clipped(
-        Rect::new(x0, row.y + 2.0, (x1 - x0).max(2.0), (row.h - 4.0).max(1.0)),
-        color,
-        4.0,
-        text_clip,
-    );
+    frame.rect_clipped(rect, color, radius, text_clip);
 }
 
 fn slice_chars(text: &str, start_char: usize, end_char: usize) -> &str {
@@ -1884,5 +1947,123 @@ mod tests {
         for (index, segment) in narrow.iter().enumerate() {
             assert_eq!((segment.char_start, segment.char_end), (index, index + 1));
         }
+    }
+
+    #[test]
+    fn selection_segment_rect_fills_full_rows_for_multiline_and_block_select_all() {
+        use crate::TextPosition;
+        let row = Rect::new(0.0, 100.0, 400.0, 24.0);
+        let text_clip = Rect::new(40.0, 0.0, 360.0, 500.0);
+        let text_origin = 52.0;
+        let positions = vec![0.0, 10.0, 20.0, 30.0, 40.0];
+        let seg = WrapSegment {
+            char_start: 0,
+            char_end: 4,
+            start_x: 0.0,
+        };
+
+        // Single-line partial selection stays tightly bounded with subtle rounding.
+        let single = SelectionView {
+            start: TextPosition { line: 1, column: 1 },
+            end: TextPosition { line: 1, column: 3 },
+        };
+        let (rect, radius) = selection_segment_rect(
+            row,
+            text_origin,
+            &positions,
+            seg,
+            0,
+            true,
+            1,
+            5,
+            4,
+            single,
+            text_clip,
+        )
+        .expect("single-line selection should render");
+        assert_eq!(rect, Rect::new(62.0, 100.0, 20.0, 24.0));
+        assert!(radius > 0.0);
+
+        // Full-block selection spans edge-to-edge on every line (including empty trailing lines)
+        // with full row height and square corners so rows form one continuous block.
+        let select_all = SelectionView {
+            start: TextPosition { line: 0, column: 0 },
+            end: TextPosition { line: 2, column: 0 },
+        };
+        let (first_rect, first_radius) = selection_segment_rect(
+            row,
+            text_origin,
+            &positions,
+            seg,
+            0,
+            true,
+            0,
+            3,
+            4,
+            select_all,
+            text_clip,
+        )
+        .expect("first line of full-block selection");
+        assert_eq!(first_rect, Rect::new(40.0, 100.0, 360.0, 24.0));
+        assert_eq!(first_radius, 0.0);
+
+        let empty_positions = vec![0.0];
+        let empty_seg = WrapSegment {
+            char_start: 0,
+            char_end: 0,
+            start_x: 0.0,
+        };
+        let (last_empty_rect, last_empty_radius) = selection_segment_rect(
+            row,
+            text_origin,
+            &empty_positions,
+            empty_seg,
+            0,
+            true,
+            2,
+            3,
+            0,
+            select_all,
+            text_clip,
+        )
+        .expect("trailing empty line of full-block selection");
+        assert_eq!(last_empty_rect, Rect::new(40.0, 100.0, 360.0, 24.0));
+        assert_eq!(last_empty_radius, 0.0);
+
+        // Multi-line drag ending at column 0 on a middle line must not highlight that next line.
+        let partial_multi = SelectionView {
+            start: TextPosition { line: 0, column: 2 },
+            end: TextPosition { line: 1, column: 0 },
+        };
+        let (drag_first, drag_radius) = selection_segment_rect(
+            row,
+            text_origin,
+            &positions,
+            seg,
+            0,
+            true,
+            0,
+            4,
+            4,
+            partial_multi,
+            text_clip,
+        )
+        .expect("first line of partial multi-line drag");
+        assert_eq!(drag_first, Rect::new(72.0, 100.0, 328.0, 24.0));
+        assert_eq!(drag_radius, 0.0);
+        assert!(selection_segment_rect(
+            row,
+            text_origin,
+            &positions,
+            seg,
+            0,
+            true,
+            1,
+            4,
+            4,
+            partial_multi,
+            text_clip,
+        )
+        .is_none());
     }
 }

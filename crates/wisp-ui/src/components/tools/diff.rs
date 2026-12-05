@@ -1630,9 +1630,15 @@ fn draw_diff_text_body(
             } else {
                 char_count
             };
-            let sx = x_offsets[start_col];
+            let is_multiline = sel_start.line < sel_end.line;
+            let flush_left = is_multiline && (line > sel_start.line || sel_start.column == 0);
+            let sx = if flush_left {
+                text_clip.x
+            } else {
+                x_offsets[start_col]
+            };
             let ex = if line < sel_end.line {
-                (x_offsets[end_col] + 8.0).min(text_clip.right())
+                text_clip.right()
             } else {
                 x_offsets[end_col]
             };
@@ -1642,10 +1648,11 @@ fn draw_diff_text_body(
                 } else {
                     palette.selection_inactive
                 };
+                let radius = if is_multiline { 0.0 } else { 2.5 };
                 frame.rect_clipped(
-                    Rect::new(sx, row.y + 1.0, ex - sx, (row.h - 2.0).max(4.0)),
+                    Rect::new(sx, row.y, ex - sx, row.h.max(1.0)),
                     sel_color,
-                    2.0,
+                    radius,
                     text_clip,
                 );
             }
