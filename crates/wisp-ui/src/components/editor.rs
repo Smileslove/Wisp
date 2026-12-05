@@ -908,12 +908,10 @@ fn draw_block_quick_actions(
         Collapse,
         Expand,
         Copy,
-        MoveUp,
-        MoveDown,
         Delete,
     }
 
-    let mut buttons: Vec<(QuickIcon, HitTarget)> = Vec::with_capacity(6);
+    let mut buttons: Vec<(QuickIcon, HitTarget)> = Vec::with_capacity(4);
     buttons.push((
         QuickIcon::More,
         HitTarget::ToggleBlockActionMenu(block_index),
@@ -927,12 +925,6 @@ fn draw_block_quick_actions(
         HitTarget::ToggleCollapseBlock(block_index),
     ));
     buttons.push((QuickIcon::Copy, HitTarget::CopyBlock(block_index)));
-    if block_count > 1 && block_index > 0 {
-        buttons.push((QuickIcon::MoveUp, HitTarget::MoveBlockUp(block_index)));
-    }
-    if block_count > 1 && block_index + 1 < block_count {
-        buttons.push((QuickIcon::MoveDown, HitTarget::MoveBlockDown(block_index)));
-    }
     if block_count > 1 {
         buttons.push((QuickIcon::Delete, HitTarget::DeleteBlock(block_index)));
     }
@@ -1028,12 +1020,6 @@ fn draw_block_quick_actions(
                 viewport,
             ),
             QuickIcon::Copy => icons::copy(frame, center_pt, icon_size, color, viewport),
-            QuickIcon::MoveUp => {
-                icons::arrow_vertical(frame, center_pt, icon_size, true, color, viewport)
-            }
-            QuickIcon::MoveDown => {
-                icons::arrow_vertical(frame, center_pt, icon_size, false, color, viewport)
-            }
             QuickIcon::Delete => {
                 icons::close(frame, center_pt, layout.metrics.scale(8.0), color, viewport)
             }

@@ -303,32 +303,6 @@ pub fn copy(
     );
 }
 
-/// Draw a compact vertical arrow pointing up or down.
-pub fn arrow_vertical(
-    frame: &mut Painter<'_, '_>,
-    (cx, cy): (f32, f32),
-    size: f32,
-    up: bool,
-    color: Color,
-    clip: Rect,
-) {
-    let h = size * 0.5;
-    let head = size * 0.32;
-    let tip_y = if up { cy - h } else { cy + h };
-    let tail_y = if up { cy + h } else { cy - h };
-    let wing_y = if up { tip_y + head } else { tip_y - head };
-    frame.stroke(
-        &[
-            Stroke::Line(cx, tail_y, cx, tip_y),
-            Stroke::Line(cx - head, wing_y, cx, tip_y),
-            Stroke::Line(cx + head, wing_y, cx, tip_y),
-        ],
-        STROKE,
-        color,
-        clip,
-    );
-}
-
 /// Draw a generic toolbox briefcase icon for the unified Tools workspace switch.
 pub fn tools(frame: &mut Painter<'_, '_>, (cx, cy): (f32, f32), color: Color, clip: Rect) {
     let w = 12.0;
