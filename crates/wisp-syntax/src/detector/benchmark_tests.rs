@@ -469,3 +469,21 @@ fn detector_latency_stays_sub_millisecond_across_payload_sizes() {
         "[wisp-syntax perf] corpus_avg={avg_corpus_us:.1}us ({total_calls} calls), 4KiB_rust={avg_med_us:.1}us, 64KiB_yaml_trunc={avg_huge_us:.1}us"
     );
 }
+
+#[test]
+fn all_registered_l2_languages_are_unique_and_have_corpus_coverage() {
+    let registered = scorers::registered_languages();
+    let positives = positive_corpus();
+
+    let mut seen = std::collections::HashSet::new();
+    for language in &registered {
+        assert!(
+            seen.insert(*language),
+            "duplicate L2 scorer registration for {language:?}"
+        );
+        assert!(
+            positives.iter().any(|case| case.expected == *language),
+            "registered L2 language {language:?} is missing a positive corpus test case"
+        );
+    }
+}

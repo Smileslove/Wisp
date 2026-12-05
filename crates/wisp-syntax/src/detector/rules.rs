@@ -3,7 +3,7 @@
 //! Rules here short-circuit before L2 heuristic scoring whenever an unambiguous
 //! structural anchor or strict parser confirms the language.
 
-use super::SampleContext;
+use super::context::SampleContext;
 use crate::Language;
 
 /// Inspect unambiguous outer formats and strong anchors.

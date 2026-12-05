@@ -1,19 +1,22 @@
 //! Bounded, deterministic three-layer language detection for Auto mode.
 //!
 //! Architecture:
+//! - **Context (`context`)**: Single-pass pre-scanned [`SampleContext`] shared by all layers.
 //! - **L1 (`rules`)**: Deterministic outer-format parsers & strong anchors
 //!   (JSON, TOML, HTML, XML, SVG, PHP, Shebang, Diff, HTTP, Dockerfile, Markdown fences).
-//! - **L2 (`scorers`)**: Fast, modular feature scorers across 27 high-frequency
-//!   languages and formats over a single pre-scanned [`SampleContext`].
-//! - **L3 (this module)**: Close-cousin tie-breaking, prose/CJK abstention
-//!   guardrails, and confidence/margin gating so ordinary notes stay `Text`.
+//! - **L2 (`scorers`)**: Family-grouped feature scorers registered in a static table
+//!   with zero heap allocations during scoring.
+//! - **L3 (this module)**: Confidence/margin gating and prose/CJK abstention
+//!   guardrails so ordinary notes stay `Text`.
 
 #[cfg(test)]
 mod benchmark_tests;
+mod context;
 mod rules;
 mod scorers;
 
 use crate::Language;
+use context::SampleContext;
 
 /// Maximum UTF-8 bytes inspected by [`LanguageDetector`].
 pub const DETECTION_MAX_BYTES: usize = 16 * 1024;
@@ -66,21 +69,10 @@ impl LanguageDetector {
             };
         }
 
-        // L2: Modular heuristic scoring across 27 languages/formats.
-        let candidates = scorers::score_all(&ctx);
+        // L2: Static-registry family scorers (zero heap allocations).
+        let (best, second) = scorers::score_top_two(&ctx);
 
-        // L3: Pick top-2, apply prose/CJK guardrail and confidence/margin gates.
-        let mut best = Candidate::new(Language::Text, 0);
-        let mut second = Candidate::new(Language::Text, 0);
-        for candidate in candidates {
-            if candidate.score > best.score {
-                second = best;
-                best = candidate;
-            } else if candidate.score > second.score {
-                second = candidate;
-            }
-        }
-
+        // L3: Apply prose/CJK guardrail and confidence/margin gates.
         let short_and_weak = ctx.visible_chars < 24 && best.score < 90;
         let ambiguous = best.score.saturating_sub(second.score) < MIN_DETECTION_MARGIN;
         let cjk_prose_guard = is_likely_cjk_prose(&ctx, best);
@@ -112,120 +104,6 @@ impl Candidate {
     pub(super) const fn new(language: Language, score: u8) -> Self {
         Self { language, score }
     }
-}
-
-/// Pre-scanned ASCII word flags used across multiple L2 scorers in O(1).
-pub(super) const KW_THEN: u32 = 1 << 0;
-pub(super) const KW_FI: u32 = 1 << 1;
-pub(super) const KW_DO: u32 = 1 << 2;
-pub(super) const KW_DONE: u32 = 1 << 3;
-pub(super) const KW_ESAC: u32 = 1 << 4;
-pub(super) const KW_ELIF: u32 = 1 << 5;
-pub(super) const KW_LAMBDA: u32 = 1 << 6;
-pub(super) const KW_FUNCTION: u32 = 1 << 7;
-pub(super) const KW_RETURN: u32 = 1 << 8;
-pub(super) const KW_CONST: u32 = 1 << 9;
-
-/// Single-pass pre-scanned view of a bounded sample shared by L1/L2/L3.
-pub(super) struct SampleContext<'a> {
-    pub(super) trimmed: &'a str,
-    pub(super) lower: String,
-    pub(super) lines: Vec<&'a str>,
-    pub(super) trimmed_lines: Vec<&'a str>,
-    pub(super) first_line: &'a str,
-    pub(super) complete: bool,
-    pub(super) visible_chars: usize,
-    pub(super) cjk_chars: usize,
-    pub(super) has_braces: bool,
-    pub(super) has_semicolon: bool,
-    pub(super) has_angle: bool,
-    pub(super) has_colon: bool,
-    pub(super) has_equals: bool,
-    pub(super) kw_flags: u32,
-}
-
-impl<'a> SampleContext<'a> {
-    fn new(trimmed: &'a str, complete: bool) -> Self {
-        let lower = trimmed.to_ascii_lowercase();
-        let lines: Vec<&'a str> = trimmed.lines().collect();
-        let trimmed_lines: Vec<&'a str> = lines.iter().map(|line| line.trim_start()).collect();
-        let first_line = lines.first().copied().unwrap_or("").trim();
-
-        let mut visible_chars = 0usize;
-        let mut cjk_chars = 0usize;
-        let mut has_braces = false;
-        let mut has_semicolon = false;
-        let mut has_angle = false;
-        let mut has_colon = false;
-        let mut has_equals = false;
-
-        for ch in trimmed.chars() {
-            if !ch.is_whitespace() {
-                visible_chars += 1;
-                if is_cjk_char(ch) {
-                    cjk_chars += 1;
-                }
-            }
-            match ch {
-                '{' | '}' => has_braces = true,
-                ';' => has_semicolon = true,
-                '<' | '>' => has_angle = true,
-                ':' => has_colon = true,
-                '=' => has_equals = true,
-                _ => {}
-            }
-        }
-
-        let mut kw_flags = 0u32;
-        for word in lower.split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_')) {
-            match word {
-                "then" => kw_flags |= KW_THEN,
-                "fi" => kw_flags |= KW_FI,
-                "do" => kw_flags |= KW_DO,
-                "done" => kw_flags |= KW_DONE,
-                "esac" => kw_flags |= KW_ESAC,
-                "elif" => kw_flags |= KW_ELIF,
-                "lambda" => kw_flags |= KW_LAMBDA,
-                "function" => kw_flags |= KW_FUNCTION,
-                "return" => kw_flags |= KW_RETURN,
-                "const" => kw_flags |= KW_CONST,
-                _ => {}
-            }
-        }
-
-        Self {
-            trimmed,
-            lower,
-            lines,
-            trimmed_lines,
-            first_line,
-            complete,
-            visible_chars,
-            cjk_chars,
-            has_braces,
-            has_semicolon,
-            has_angle,
-            has_colon,
-            has_equals,
-            kw_flags,
-        }
-    }
-
-    #[inline]
-    pub(super) fn has_kw(&self, flag: u32) -> bool {
-        (self.kw_flags & flag) != 0
-    }
-
-    pub(super) fn first_line_lower(&self) -> &str {
-        self.lower.lines().next().unwrap_or("").trim()
-    }
-}
-
-fn is_cjk_char(ch: char) -> bool {
-    matches!(
-        ch as u32,
-        0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0x3000..=0x303F | 0xFF00..=0xFFEF
-    )
 }
 
 /// Guardrail against misclassifying CJK notes that casually mention a few code
@@ -276,21 +154,6 @@ fn bounded_sample(content: &str) -> (&str, bool) {
         }
     }
     (&content[..end], end == content.len())
-}
-
-pub(super) fn contains_word(content: &str, word: &str) -> bool {
-    content
-        .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
-        .any(|candidate| candidate == word)
-}
-
-pub(super) fn starts_with_word(content: &str, word: &str) -> bool {
-    let content = content.trim_start();
-    content.strip_prefix(word).is_some_and(|rest| {
-        rest.chars()
-            .next()
-            .is_none_or(|ch| !(ch.is_ascii_alphanumeric() || ch == '_'))
-    })
 }
 
 #[cfg(test)]

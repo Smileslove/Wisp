@@ -1,0 +1,420 @@
+//! L2 scorers for scripting, web dynamic, query, build, and operational formats.
+
+use super::super::context::{
+    contains_word, starts_with_word, SampleContext, KW_DO, KW_DONE, KW_ELIF, KW_ESAC, KW_FI,
+    KW_LAMBDA, KW_THEN,
+};
+
+pub(super) fn score_python(ctx: &SampleContext<'_>) -> u8 {
+    let lower = ctx.lower.as_str();
+    let mut score = 0u8;
+    for &line in &ctx.trimmed_lines {
+        if (line.starts_with("def ") && line.contains('(') && line.contains(':'))
+            || (line.starts_with("async def ") && line.contains('(') && line.contains(':'))
+            || (line.starts_with("class ") && line.contains(':'))
+        {
+            score = score.saturating_add(48);
+        }
+        if line.starts_with("from ") && line.contains(" import ") {
+            score = score.saturating_add(30);
+        } else if line.starts_with("import ") && !line.contains(';') && !line.contains(" from ") {
+            score = score.saturating_add(16);
+        }
+        if line.starts_with('@') && !line.starts_with("@media") && !line.starts_with("@Override") {
+            score = score.saturating_add(12);
+        }
+    }
+    if lower.contains("if __name__") && lower.contains("__main__") {
+        score = score.saturating_add(55);
+    }
+    if ctx.has_kw(KW_ELIF | KW_LAMBDA) {
+        score = score.saturating_add(22);
+    }
+    if lower.contains("print(") || lower.contains("self.") {
+        score = score.saturating_add(16);
+    }
+    if ctx.lines.iter().any(|line| line.starts_with("    "))
+        && ctx.lines.iter().any(|line| line.trim_end().ends_with(':'))
+    {
+        score = score.saturating_add(18);
+    }
+    score.min(100)
+}
+
+pub(super) fn score_bash(ctx: &SampleContext<'_>) -> u8 {
+    let mut score = 0u8;
+    if ctx.trimmed.contains("$(") {
+        score = score.saturating_add(30);
+    }
+    if ctx.trimmed.contains("${") {
+        score = score.saturating_add(25);
+    }
+    if ctx.trimmed.contains("&&") || ctx.trimmed.contains("||") {
+        score = score.saturating_add(12);
+    }
+    if ctx.trimmed.contains(" | ") {
+        score = score.saturating_add(10);
+    }
+    if (ctx.kw_flags & (KW_THEN | KW_FI | KW_DO | KW_DONE | KW_ESAC)).count_ones() >= 2 {
+        score = score.saturating_add(45);
+    }
+    for &line in &ctx.trimmed_lines {
+        if line.starts_with("export ")
+            && !line.starts_with("export const ")
+            && !line.starts_with("export default ")
+            && !line.starts_with("export function ")
+        {
+            score = score.saturating_add(18);
+        }
+        if line.starts_with("set -") {
+            score = score.saturating_add(24);
+        }
+        if looks_like_shell_assignment(line) {
+            score = score.saturating_add(15);
+        }
+    }
+    score.min(100)
+}
+
+pub(super) fn score_makefile(ctx: &SampleContext<'_>) -> u8 {
+    let mut score = 0u8;
+    let mut has_phony = false;
+    let mut has_target_rule = false;
+    let mut has_tab_recipe = false;
+
+    for (idx, &raw) in ctx.lines.iter().enumerate() {
+        let trimmed = raw.trim();
+        if trimmed.starts_with(".PHONY:") {
+            has_phony = true;
+            score = score.saturating_add(50);
+        }
+        if is_makefile_target(raw) {
+            has_target_rule = true;
+            if ctx
+                .lines
+                .get(idx + 1)
+                .is_some_and(|next| next.starts_with('\t'))
+            {
+                has_tab_recipe = true;
+            }
+        }
+        if raw.starts_with('\t') && !trimmed.is_empty() {
+            has_tab_recipe = true;
+        }
+    }
+    if has_target_rule && has_tab_recipe {
+        score = score.saturating_add(55);
+    }
+    if ctx.trimmed.contains("$(") && (has_phony || has_target_rule) {
+        score = score.saturating_add(20);
+    }
+    if ctx.trimmed.contains("?=") || (has_target_rule && ctx.trimmed.contains(":=")) {
+        score = score.saturating_add(15);
+    }
+    score.min(96)
+}
+
+pub(super) fn score_log(ctx: &SampleContext<'_>) -> u8 {
+    if ctx.lines.len() < 2 {
+        return 0;
+    }
+    let mut timestamp_lines = 0usize;
+    let mut level_lines = 0usize;
+    let mut combined_lines = 0usize;
+
+    for &line in &ctx.trimmed_lines {
+        if line.is_empty() {
+            continue;
+        }
+        let has_ts = starts_with_log_timestamp(line);
+        let has_lvl = has_log_level(line);
+        if has_ts {
+            timestamp_lines += 1;
+        }
+        if has_lvl {
+            level_lines += 1;
+        }
+        if has_ts && has_lvl {
+            combined_lines += 1;
+        }
+    }
+
+    if combined_lines >= 2 {
+        return (76u8.saturating_add((combined_lines.min(5) * 4) as u8)).min(95);
+    }
+    if timestamp_lines >= 3 && level_lines >= 1 {
+        return 82;
+    }
+    0
+}
+
+pub(super) fn score_javascript(ctx: &SampleContext<'_>) -> u8 {
+    let lower = ctx.lower.as_str();
+    let mut score = 0u8;
+    for line in lower.lines().map(str::trim_start) {
+        if line.starts_with("function ") || line.starts_with("async function ") {
+            score = score.saturating_add(40);
+        }
+        if ["const ", "let ", "var "]
+            .iter()
+            .any(|prefix| line.starts_with(prefix) && line.contains('='))
+        {
+            score = score.saturating_add(28);
+        }
+        if line.starts_with("import ") && line.contains(" from ") {
+            score = score.saturating_add(28);
+        }
+        if line.starts_with("export default ")
+            || line.starts_with("export const ")
+            || line.starts_with("export function ")
+            || line.starts_with("export async ")
+        {
+            score = score.saturating_add(22);
+        }
+    }
+    if ctx.trimmed.contains("=>") {
+        score = score.saturating_add(35);
+    }
+    if lower.contains("console.") || lower.contains("document.") || lower.contains("require(") {
+        score = score.saturating_add(26);
+    }
+    if ctx.has_braces && ctx.has_semicolon {
+        score = score.saturating_add(12);
+    }
+    score.min(100)
+}
+
+pub(super) fn score_typescript_specific(ctx: &SampleContext<'_>) -> u8 {
+    let lower = ctx.lower.as_str();
+    let mut score = 0u8;
+    for line in lower.lines().map(str::trim_start) {
+        if (line.starts_with("interface ") || line.starts_with("export interface "))
+            && line.contains('{')
+        {
+            score = score.saturating_add(75);
+        }
+        if (line.starts_with("type ") || line.starts_with("export type ")) && line.contains('=') {
+            score = score.saturating_add(75);
+        }
+        if line.starts_with("enum ")
+            || line.starts_with("export enum ")
+            || line.contains(" implements ")
+        {
+            score = score.saturating_add(45);
+        }
+    }
+    if [
+        ": string",
+        ": number",
+        ": boolean",
+        ": unknown",
+        ": never",
+        ": void",
+        ": record<",
+        ": promise<",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+    {
+        score = score.saturating_add(40);
+    }
+    if lower.contains(" as const") || lower.contains(" as unknown") || lower.contains("readonly ") {
+        score = score.saturating_add(30);
+    }
+    score.min(100)
+}
+
+pub(super) fn score_sql(ctx: &SampleContext<'_>) -> u8 {
+    let lower = ctx.lower.as_str();
+    if ![
+        "select", "insert", "update", "delete", "create", "alter", "drop", "with",
+    ]
+    .iter()
+    .any(|keyword| starts_with_word(lower, keyword))
+    {
+        return 0;
+    }
+
+    let structural_pair = (contains_word(lower, "select") && contains_word(lower, "from"))
+        || (contains_word(lower, "insert") && contains_word(lower, "into"))
+        || (contains_word(lower, "update") && contains_word(lower, "set"))
+        || (contains_word(lower, "delete") && contains_word(lower, "from"))
+        || (contains_word(lower, "create") && contains_word(lower, "table"));
+    if !structural_pair {
+        return 0;
+    }
+
+    let mut score = 58u8;
+    if ctx.trimmed.contains('*') || ctx.has_equals || ctx.has_semicolon {
+        score = score.saturating_add(18);
+    }
+    let extra_keywords = [
+        "where", "join", "values", "group", "order", "limit", "primary",
+    ]
+    .iter()
+    .filter(|word| contains_word(lower, word))
+    .count();
+    score = score.saturating_add((extra_keywords.min(3) * 10) as u8);
+    if ctx.lines.len() > 1 {
+        score = score.saturating_add(8);
+    }
+    score.min(100)
+}
+
+pub(super) fn score_php(ctx: &SampleContext<'_>) -> u8 {
+    let lower = ctx.lower.as_str();
+    let mut score = 0u8;
+    if lower.contains("<?php") {
+        return 100;
+    }
+    if ctx.trimmed.contains("$this->") {
+        score = score.saturating_add(55);
+    }
+    if ctx.trimmed.contains("$_GET")
+        || ctx.trimmed.contains("$_POST")
+        || ctx.trimmed.contains("$_SERVER")
+        || ctx.trimmed.contains("$_SESSION")
+    {
+        score = score.saturating_add(55);
+    }
+    if ctx
+        .trimmed_lines
+        .iter()
+        .any(|line| line.starts_with("echo ") && line.ends_with(';'))
+    {
+        score = score.saturating_add(30);
+    }
+    if ctx.trimmed.contains("function ") && ctx.trimmed.contains("($") {
+        score = score.saturating_add(45);
+    }
+    if ctx.trimmed.contains("->") && ctx.trimmed.contains('$') && ctx.has_semicolon {
+        score = score.saturating_add(25);
+    }
+    score.min(100)
+}
+
+pub(super) fn score_ruby(ctx: &SampleContext<'_>) -> u8 {
+    let mut score = 0u8;
+    let mut has_def = false;
+    let mut has_end = false;
+
+    for &line in &ctx.trimmed_lines {
+        if line.starts_with("def ") && !line.ends_with(':') {
+            has_def = true;
+            score = score.saturating_add(36);
+        }
+        if line == "end" {
+            has_end = true;
+        }
+        if line.starts_with("require '")
+            || line.starts_with("require \"")
+            || line.starts_with("require_relative ")
+        {
+            score = score.saturating_add(38);
+        }
+        if line.starts_with("attr_accessor ")
+            || line.starts_with("attr_reader ")
+            || line.starts_with("attr_writer ")
+        {
+            score = score.saturating_add(55);
+        }
+        if line.starts_with("puts ") {
+            score = score.saturating_add(26);
+        }
+        if line.starts_with("class ") && line.contains(" < ") && !line.contains('{') {
+            score = score.saturating_add(35);
+        }
+        if line.starts_with("module ") && !line.contains('{') && !line.ends_with(';') {
+            score = score.saturating_add(25);
+        }
+    }
+    if has_def && has_end {
+        score = score.saturating_add(35);
+    }
+    if ctx.trimmed.contains(".each do |") || ctx.trimmed.contains(".map do |") {
+        score = score.saturating_add(42);
+    }
+    if ctx.trimmed.contains("#{") && has_end {
+        score = score.saturating_add(18);
+    }
+    score.min(100)
+}
+
+fn is_makefile_target(raw: &str) -> bool {
+    if raw.starts_with(' ') || raw.starts_with('\t') || raw.starts_with('#') {
+        return false;
+    }
+    let Some((target, rest)) = raw.split_once(':') else {
+        return false;
+    };
+    if rest.starts_with('=') || rest.starts_with(':') {
+        return false;
+    }
+    !target.is_empty()
+        && !target.contains(' ')
+        && target
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'/' | b'%'))
+}
+
+fn starts_with_log_timestamp(line: &str) -> bool {
+    let bytes = line.as_bytes();
+    // Match `YYYY-MM-DD HH:MM:SS` or `YYYY-MM-DDTHH:MM:SS` (optionally wrapped in `[`).
+    let slice = if bytes.first() == Some(&b'[') {
+        &bytes[1..]
+    } else {
+        bytes
+    };
+    if slice.len() < 19 {
+        return false;
+    }
+    slice[0..4].iter().all(u8::is_ascii_digit)
+        && (slice[4] == b'-' || slice[4] == b'/')
+        && slice[5..7].iter().all(u8::is_ascii_digit)
+        && (slice[7] == b'-' || slice[7] == b'/')
+        && slice[8..10].iter().all(u8::is_ascii_digit)
+        && (slice[10] == b' ' || slice[10] == b'T')
+        && slice[11..13].iter().all(u8::is_ascii_digit)
+        && slice[13] == b':'
+        && slice[14..16].iter().all(u8::is_ascii_digit)
+        && slice[16] == b':'
+        && slice[17..19].iter().all(u8::is_ascii_digit)
+}
+
+fn has_log_level(line: &str) -> bool {
+    [
+        " INFO ",
+        " WARN ",
+        " WARNING ",
+        " ERROR ",
+        " DEBUG ",
+        " TRACE ",
+        " FATAL ",
+        "[INFO]",
+        "[WARN]",
+        "[ERROR]",
+        "[DEBUG]",
+        "[TRACE]",
+        "[FATAL]",
+        " INFO:",
+        " WARN:",
+        " ERROR:",
+        " DEBUG:",
+    ]
+    .iter()
+    .any(|marker| line.contains(marker))
+}
+
+fn looks_like_shell_assignment(line: &str) -> bool {
+    let Some((name, _)) = line.split_once('=') else {
+        return false;
+    };
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit() || ch == '_')
+        && name
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_ascii_uppercase() || ch == '_')
+}
