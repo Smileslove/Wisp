@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::providers::{BraceFormatter, JsonFormatter, SqlFormatter};
+use crate::providers::{
+    BraceFormatter, CssFormatter, JsonFormatter, MarkupFormatter, SqlFormatter,
+};
 use crate::{
     CancellationToken, CharSelection, FormatEdit, FormatError, FormatOutcome, FormatRequest,
     FormatScope, FormatterId, FormatterProvider, MAX_FORMAT_INPUT_BYTES, MAX_FORMAT_OUTPUT_BYTES,
@@ -52,6 +54,8 @@ impl FormatterRegistry {
                 Box::new(JsonFormatter),
                 Box::new(SqlFormatter),
                 Box::new(BraceFormatter),
+                Box::new(MarkupFormatter),
+                Box::new(CssFormatter),
             ],
         }
     }
@@ -394,6 +398,8 @@ mod tests {
                 (FormatterId("wisp-json"), true),
                 (FormatterId("wisp-sql"), true),
                 (FormatterId("wisp-brace"), true),
+                (FormatterId("wisp-markup"), true),
+                (FormatterId("wisp-css"), true),
             ]
         );
     }
@@ -429,7 +435,7 @@ mod tests {
                 )
             })
             .collect::<Vec<_>>();
-        assert_eq!(descriptors.len(), 3);
+        assert_eq!(descriptors.len(), 5);
         assert!(descriptors.iter().all(|descriptor| descriptor.3));
 
         for (language, source) in [

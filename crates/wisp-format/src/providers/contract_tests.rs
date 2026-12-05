@@ -55,6 +55,18 @@ const SAMPLES: &[(Language, &str)] = &[
         Language::TypeScript,
         "const f=(a:number,b?:string):number=>{return a+1;};",
     ),
+    (Language::Xml, "<root><item>中文</item></root>"),
+    (
+        Language::Html,
+        "<!DOCTYPE html><html><body><p>中文</p><br></body></html>",
+    ),
+    (
+        Language::Svg,
+        "<svg viewBox=\"0 0 10 10\"><rect width=\"10\" height=\"10\"/></svg>",
+    ),
+    (Language::Css, ".box>a:hover{color:#fff;/* 中文 */}"),
+    (Language::Scss, "$c:#fff;// 中文\n.btn{&:hover{color:$c;}}"),
+    (Language::Less, "@c:#fff;// 中文\n.btn{color:@c;}"),
 ];
 
 fn make_request(language: Language, text: &str, style: FormatStyle) -> FormatRequest {
