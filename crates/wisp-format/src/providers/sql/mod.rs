@@ -120,9 +120,9 @@ WHERE id IN (1, 2, 3)
         let formatted_ddl = run_sql(ddl, IndentStyle::Spaces(2));
         let expected_ddl = "\
 CREATE TABLE notes (
-  id bigint PRIMARY KEY,
-  title text NOT NULL,
-  updated_at timestamptz DEFAULT now()
+  id          bigint       PRIMARY KEY,
+  title       text         NOT NULL,
+  updated_at  timestamptz  DEFAULT now()
 );";
         assert_eq!(formatted_ddl, expected_ddl);
         assert_eq!(
@@ -170,6 +170,60 @@ CREATE TABLE notes (
             }
             FormatOutcome::Unchanged { .. } => panic!("expected selection to format"),
         }
+    }
+
+    #[test]
+    fn aligns_create_table_columns_and_preserves_trailing_comments_and_blank_groups() {
+        let input = "\
+-- 1. 建表
+CREATE TABLE sql_types_demo (
+    -- 【数值类型】
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, -- 大整数
+    status_code TINYINT NOT NULL DEFAULT 0, -- 微小整数
+    quantity INT, -- 标准整数
+    price DECIMAL(10, 2) NOT NULL, -- 定点数
+
+    -- 【字符串类型】
+    username VARCHAR(50) NOT NULL, -- 变长字符串
+    role ENUM('admin', 'editor', 'viewer') DEFAULT 'viewer', -- 枚举类型
+    metadata JSON -- JSON 文档
+);
+
+-- 2. 查询
+SELECT
+    id, -- 主键
+    CAST(price AS SIGNED) AS price_int, -- 类型转换
+    username
+FROM sql_types_demo
+WHERE is_active = TRUE;";
+
+        let formatted = run_sql(input, IndentStyle::Spaces(4));
+        let expected = "\
+-- 1. 建表
+CREATE TABLE sql_types_demo (
+    -- 【数值类型】
+    id           BIGINT UNSIGNED  AUTO_INCREMENT PRIMARY KEY,  -- 大整数
+    status_code  TINYINT          NOT NULL DEFAULT 0,  -- 微小整数
+    quantity     INT,                                  -- 标准整数
+    price        DECIMAL(10, 2)   NOT NULL,            -- 定点数
+
+    -- 【字符串类型】
+    username     VARCHAR(50)      NOT NULL,            -- 变长字符串
+    role         ENUM('admin', 'editor', 'viewer') DEFAULT 'viewer',  -- 枚举类型
+    metadata     JSON                                  -- JSON 文档
+);
+
+-- 2. 查询
+SELECT
+    id, -- 主键
+    CAST(price AS SIGNED) AS price_int, -- 类型转换
+    username
+FROM sql_types_demo
+WHERE is_active = TRUE;";
+
+        assert_eq!(formatted, expected);
+        // Must be strictly idempotent.
+        assert_eq!(run_sql(&formatted, IndentStyle::Spaces(4)), formatted);
     }
 
     #[test]

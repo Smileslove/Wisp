@@ -216,6 +216,31 @@ mod tests {
             ),
             Language::Sql
         );
+        assert_eq!(
+            detected(
+                "-- 1. 建表：涵盖常见 SQL 数据类型\n\
+                 CREATE TABLE sql_types_demo (\n\
+                     -- 【数值类型】\n\
+                     id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, -- 大整数（自增主键）\n\
+                     status_code TINYINT NOT NULL DEFAULT 0, -- 微小整数\n\
+                     price DECIMAL(10, 2) NOT NULL, -- 定点数\n\
+                     username VARCHAR(50) NOT NULL, -- 变长字符串\n\
+                     metadata JSON -- JSON 文档\n\
+                 );\n\
+                 -- 2. 插入示例数据\n\
+                 INSERT INTO sql_types_demo (status_code, price, username, metadata)\n\
+                 VALUES (1, 199.99, 'alice_dev', '{\"theme\": \"dark\", \"tags\": [\"sql\"]}');\n\
+                 -- 3. 查询\n\
+                 SELECT id, username FROM sql_types_demo WHERE status_code = 1;"
+            ),
+            Language::Sql
+        );
+        assert_eq!(
+            detected(
+                "/* migration header */\nALTER TABLE users ADD COLUMN role VARCHAR(32) NOT NULL;"
+            ),
+            Language::Sql
+        );
     }
 
     #[test]

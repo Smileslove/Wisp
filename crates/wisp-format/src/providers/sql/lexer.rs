@@ -26,21 +26,34 @@ pub(super) struct SqlToken {
     pub(super) kind: TokenKind,
     pub(super) text: String,
     pub(super) upper: String,
+    /// Number of line breaks immediately preceding this token (capped at 2).
+    pub(super) newlines_before: u8,
 }
 
 impl SqlToken {
-    fn new(kind: TokenKind, text: String) -> Self {
+    fn new(kind: TokenKind, text: String, newlines_before: u8) -> Self {
         let upper = if kind == TokenKind::Word {
             text.to_ascii_uppercase()
         } else {
             String::new()
         };
-        Self { kind, text, upper }
+        Self {
+            kind,
+            text,
+            upper,
+            newlines_before,
+        }
     }
 
     pub(super) fn is_word(&self, kw: &str) -> bool {
         self.kind == TokenKind::Word && self.upper == kw
     }
+}
+
+fn make_tok(pending_newlines: &mut u8, kind: TokenKind, text: String) -> SqlToken {
+    let tok = SqlToken::new(kind, text, *pending_newlines);
+    *pending_newlines = 0;
+    tok
 }
 
 /// Tokenize SQL text while preserving comments, string escapes, and multi-dialect identifiers.
@@ -49,12 +62,16 @@ pub(super) fn tokenize(input: &str) -> Vec<SqlToken> {
     let len = bytes.len();
     let mut i = 0usize;
     let mut tokens = Vec::new();
+    let mut pending_newlines: u8 = 0;
 
     while i < len {
         let b = bytes[i];
 
-        // Skip whitespace.
+        // Skip whitespace while tracking line breaks.
         if b.is_ascii_whitespace() {
+            if b == b'\n' {
+                pending_newlines = pending_newlines.saturating_add(1).min(2);
+            }
             i += 1;
             continue;
         }
@@ -65,7 +82,8 @@ pub(super) fn tokenize(input: &str) -> Vec<SqlToken> {
             while i < len && bytes[i] != b'\n' && bytes[i] != b'\r' {
                 i += 1;
             }
-            tokens.push(SqlToken::new(
+            tokens.push(make_tok(
+                &mut pending_newlines,
                 TokenKind::LineComment,
                 input[start..i].trim_end().to_owned(),
             ));
@@ -80,7 +98,8 @@ pub(super) fn tokenize(input: &str) -> Vec<SqlToken> {
                 i += 1;
             }
             i = (i + 2).min(len);
-            tokens.push(SqlToken::new(
+            tokens.push(make_tok(
+                &mut pending_newlines,
                 TokenKind::BlockComment,
                 input[start..i].to_owned(),
             ));
@@ -105,7 +124,8 @@ pub(super) fn tokenize(input: &str) -> Vec<SqlToken> {
                     i += 1;
                 }
             }
-            tokens.push(SqlToken::new(
+            tokens.push(make_tok(
+                &mut pending_newlines,
                 TokenKind::QuotedString,
                 input[start..i].to_owned(),
             ));
@@ -115,7 +135,8 @@ pub(super) fn tokenize(input: &str) -> Vec<SqlToken> {
         // PostgreSQL dollar-quoted string (`$$...$$` or `$tag$...$tag$`) or `$1` placeholder.
         if b == b'$' {
             if let Some(end) = scan_dollar_quoted(input, i) {
-                tokens.push(SqlToken::new(
+                tokens.push(make_tok(
+                    &mut pending_newlines,
                     TokenKind::QuotedString,
                     input[i..end].to_owned(),
                 ));
@@ -128,7 +149,8 @@ pub(super) fn tokenize(input: &str) -> Vec<SqlToken> {
                 while i < len && bytes[i].is_ascii_digit() {
                     i += 1;
                 }
-                tokens.push(SqlToken::new(
+                tokens.push(make_tok(
+                    &mut pending_newlines,
                     TokenKind::Placeholder,
                     input[start..i].to_owned(),
                 ));
@@ -153,7 +175,8 @@ pub(super) fn tokenize(input: &str) -> Vec<SqlToken> {
                     i += 1;
                 }
             }
-            tokens.push(SqlToken::new(
+            tokens.push(make_tok(
+                &mut pending_newlines,
                 TokenKind::QuotedIdent,
                 input[start..i].to_owned(),
             ));
@@ -170,7 +193,8 @@ pub(super) fn tokenize(input: &str) -> Vec<SqlToken> {
             if i < len {
                 i += 1;
             }
-            tokens.push(SqlToken::new(
+            tokens.push(make_tok(
+                &mut pending_newlines,
                 TokenKind::QuotedIdent,
                 input[start..i].to_owned(),
             ));
@@ -180,38 +204,66 @@ pub(super) fn tokenize(input: &str) -> Vec<SqlToken> {
         // Punctuation & special multi-character operators.
         match b {
             b'(' => {
-                tokens.push(SqlToken::new(TokenKind::OpenParen, "(".to_owned()));
+                tokens.push(make_tok(
+                    &mut pending_newlines,
+                    TokenKind::OpenParen,
+                    "(".to_owned(),
+                ));
                 i += 1;
                 continue;
             }
             b')' => {
-                tokens.push(SqlToken::new(TokenKind::CloseParen, ")".to_owned()));
+                tokens.push(make_tok(
+                    &mut pending_newlines,
+                    TokenKind::CloseParen,
+                    ")".to_owned(),
+                ));
                 i += 1;
                 continue;
             }
             b',' => {
-                tokens.push(SqlToken::new(TokenKind::Comma, ",".to_owned()));
+                tokens.push(make_tok(
+                    &mut pending_newlines,
+                    TokenKind::Comma,
+                    ",".to_owned(),
+                ));
                 i += 1;
                 continue;
             }
             b';' => {
-                tokens.push(SqlToken::new(TokenKind::Semicolon, ";".to_owned()));
+                tokens.push(make_tok(
+                    &mut pending_newlines,
+                    TokenKind::Semicolon,
+                    ";".to_owned(),
+                ));
                 i += 1;
                 continue;
             }
             b'.' => {
-                tokens.push(SqlToken::new(TokenKind::Dot, ".".to_owned()));
+                tokens.push(make_tok(
+                    &mut pending_newlines,
+                    TokenKind::Dot,
+                    ".".to_owned(),
+                ));
                 i += 1;
                 continue;
             }
             b'?' => {
-                tokens.push(SqlToken::new(TokenKind::Placeholder, "?".to_owned()));
+                tokens.push(make_tok(
+                    &mut pending_newlines,
+                    TokenKind::Placeholder,
+                    "?".to_owned(),
+                ));
                 i += 1;
                 continue;
             }
             b':' => {
                 if i + 1 < len && bytes[i + 1] == b':' {
-                    tokens.push(SqlToken::new(TokenKind::DoubleColon, "::".to_owned()));
+                    tokens.push(make_tok(
+                        &mut pending_newlines,
+                        TokenKind::DoubleColon,
+                        "::".to_owned(),
+                    ));
                     i += 2;
                     continue;
                 }
@@ -221,7 +273,8 @@ pub(super) fn tokenize(input: &str) -> Vec<SqlToken> {
                     while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
                         i += 1;
                     }
-                    tokens.push(SqlToken::new(
+                    tokens.push(make_tok(
+                        &mut pending_newlines,
                         TokenKind::Placeholder,
                         input[start..i].to_owned(),
                     ));
@@ -230,12 +283,20 @@ pub(super) fn tokenize(input: &str) -> Vec<SqlToken> {
             }
             b'-' => {
                 if i + 2 < len && bytes[i + 1] == b'>' && bytes[i + 2] == b'>' {
-                    tokens.push(SqlToken::new(TokenKind::Arrow, "->>".to_owned()));
+                    tokens.push(make_tok(
+                        &mut pending_newlines,
+                        TokenKind::Arrow,
+                        "->>".to_owned(),
+                    ));
                     i += 3;
                     continue;
                 }
                 if i + 1 < len && bytes[i + 1] == b'>' {
-                    tokens.push(SqlToken::new(TokenKind::Arrow, "->".to_owned()));
+                    tokens.push(make_tok(
+                        &mut pending_newlines,
+                        TokenKind::Arrow,
+                        "->".to_owned(),
+                    ));
                     i += 2;
                     continue;
                 }
@@ -247,7 +308,8 @@ pub(super) fn tokenize(input: &str) -> Vec<SqlToken> {
         if i + 1 < len {
             let pair = &bytes[i..i + 2];
             if matches!(pair, b"<=" | b">=" | b"<>" | b"!=" | b"||" | b"~*" | b"!~") {
-                tokens.push(SqlToken::new(
+                tokens.push(make_tok(
+                    &mut pending_newlines,
                     TokenKind::Operator,
                     input[i..i + 2].to_owned(),
                 ));
@@ -272,7 +334,8 @@ pub(super) fn tokenize(input: &str) -> Vec<SqlToken> {
                 | b'~'
                 | b'!'
         ) {
-            tokens.push(SqlToken::new(
+            tokens.push(make_tok(
+                &mut pending_newlines,
                 TokenKind::Operator,
                 input[i..i + 1].to_owned(),
             ));
@@ -289,7 +352,11 @@ pub(super) fn tokenize(input: &str) -> Vec<SqlToken> {
             {
                 i += 1;
             }
-            tokens.push(SqlToken::new(TokenKind::Number, input[start..i].to_owned()));
+            tokens.push(make_tok(
+                &mut pending_newlines,
+                TokenKind::Number,
+                input[start..i].to_owned(),
+            ));
             continue;
         }
 
@@ -311,13 +378,21 @@ pub(super) fn tokenize(input: &str) -> Vec<SqlToken> {
             } else {
                 TokenKind::Word
             };
-            tokens.push(SqlToken::new(kind, input[start..i].to_owned()));
+            tokens.push(make_tok(
+                &mut pending_newlines,
+                kind,
+                input[start..i].to_owned(),
+            ));
             continue;
         }
 
         // Any other single UTF-8 character preserved verbatim as operator.
         let end = i + ch.len_utf8();
-        tokens.push(SqlToken::new(TokenKind::Operator, input[i..end].to_owned()));
+        tokens.push(make_tok(
+            &mut pending_newlines,
+            TokenKind::Operator,
+            input[i..end].to_owned(),
+        ));
         i = end;
     }
 

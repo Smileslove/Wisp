@@ -68,15 +68,36 @@ pub(super) fn format_sql(
 
         // --- Comments ---
         if tok.kind == TokenKind::LineComment {
-            if !out.is_empty() && !out.ends_with('\n') {
+            let is_trailing = tok.newlines_before == 0
+                && !out.is_empty()
+                && !out.ends_with('\n')
+                && !is_line_only_indent(&out);
+            if is_trailing {
                 out.push(' ');
+            } else {
+                if !out.is_empty() && !out.ends_with('\n') && !is_line_only_indent(&out) {
+                    push_newline(
+                        &mut out,
+                        active_indent(base_indent, clause, &paren_stack),
+                        &indent_unit,
+                    );
+                }
+                if tok.newlines_before >= 2 && !out.is_empty() {
+                    ensure_blank_line_before_indent(
+                        &mut out,
+                        active_indent(base_indent, clause, &paren_stack),
+                        &indent_unit,
+                    );
+                }
             }
             out.push_str(&tok.text);
-            push_newline(
-                &mut out,
-                active_indent(base_indent, clause, &paren_stack),
-                &indent_unit,
-            );
+            if i + 1 < len {
+                push_newline(
+                    &mut out,
+                    active_indent(base_indent, clause, &paren_stack),
+                    &indent_unit,
+                );
+            }
             i += 1;
             continue;
         }
@@ -95,12 +116,13 @@ pub(super) fn format_sql(
             out.push(';');
             clause = ClauseContext::None;
             between_pending_and = false;
-            if i + 1 < len {
+            i += 1;
+            consume_trailing_line_comment(&tokens, &mut i, &mut out);
+            if i < len {
                 out.push('\n');
                 out.push('\n');
                 push_indent(&mut out, base_indent, &indent_unit);
             }
-            i += 1;
             continue;
         }
 
@@ -134,10 +156,17 @@ pub(super) fn format_sql(
                         out.push(' ');
                     }
                     out.push('(');
-                    paren_stack.push((ParenKind::TableDef, clause, base_indent));
-                    base_indent += 1;
+                    i += 1;
+                    format_table_def_body(
+                        &tokens,
+                        &mut i,
+                        &mut out,
+                        base_indent,
+                        &indent_unit,
+                        cancel,
+                    )?;
                     clause = ClauseContext::None;
-                    push_newline(&mut out, base_indent, &indent_unit);
+                    continue;
                 }
             }
             i += 1;
@@ -170,6 +199,7 @@ pub(super) fn format_sql(
         if tok.kind == TokenKind::Comma {
             trim_trailing_spaces(&mut out);
             out.push(',');
+            i += 1;
             let in_inline_paren = paren_stack
                 .last()
                 .is_some_and(|(k, _, _)| *k == ParenKind::Inline);
@@ -178,6 +208,7 @@ pub(super) fn format_sql(
                 .is_some_and(|(k, _, _)| *k == ParenKind::TableDef);
 
             if in_table_def {
+                consume_trailing_line_comment(&tokens, &mut i, &mut out);
                 push_newline(&mut out, base_indent, &indent_unit);
             } else if !in_inline_paren
                 && matches!(
@@ -188,11 +219,11 @@ pub(super) fn format_sql(
                         | ClauseContext::OrderBy
                 )
             {
+                consume_trailing_line_comment(&tokens, &mut i, &mut out);
                 push_newline(&mut out, base_indent + 1, &indent_unit);
             } else {
                 out.push(' ');
             }
-            i += 1;
             continue;
         }
 
@@ -305,6 +336,401 @@ pub(super) fn format_sql(
     // Trim trailing horizontal whitespace on the final line.
     trim_trailing_spaces(&mut out);
     Ok(out)
+}
+
+fn consume_trailing_line_comment(tokens: &[SqlToken], i: &mut usize, out: &mut String) {
+    if let Some(next) = tokens.get(*i) {
+        if next.kind == TokenKind::LineComment && next.newlines_before == 0 {
+            out.push(' ');
+            out.push_str(&next.text);
+            *i += 1;
+        }
+    }
+}
+
+fn ensure_blank_line_before_indent(out: &mut String, indent: usize, indent_unit: &str) {
+    trim_trailing_spaces(out);
+    if !out.ends_with("\n\n") {
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push('\n');
+    }
+    push_indent(out, indent, indent_unit);
+}
+
+enum TableDefEntry<'a> {
+    Comment {
+        text: &'a str,
+        blank_before: bool,
+    },
+    Definition {
+        tokens: &'a [SqlToken],
+        has_comma: bool,
+        trailing_comment: Option<&'a str>,
+        blank_before: bool,
+    },
+}
+
+fn is_table_constraint_start(tok: &SqlToken) -> bool {
+    tok.kind == TokenKind::Word
+        && matches!(
+            tok.upper.as_str(),
+            "PRIMARY"
+                | "UNIQUE"
+                | "FOREIGN"
+                | "CONSTRAINT"
+                | "CHECK"
+                | "INDEX"
+                | "KEY"
+                | "FULLTEXT"
+                | "SPATIAL"
+                | "PARTITION"
+        )
+}
+
+fn format_table_def_body(
+    tokens: &[SqlToken],
+    i: &mut usize,
+    out: &mut String,
+    base_indent: usize,
+    indent_unit: &str,
+    cancel: &CancellationToken,
+) -> Result<(), FormatError> {
+    let mut entries: Vec<TableDefEntry<'_>> = Vec::new();
+    let len = tokens.len();
+    let mut closed = false;
+
+    while *i < len {
+        if (*i).is_multiple_of(128) {
+            cancel.check()?;
+        }
+        let tok = &tokens[*i];
+        if tok.kind == TokenKind::CloseParen {
+            *i += 1;
+            closed = true;
+            break;
+        }
+        if tok.kind == TokenKind::LineComment || tok.kind == TokenKind::BlockComment {
+            entries.push(TableDefEntry::Comment {
+                text: &tok.text,
+                blank_before: tok.newlines_before >= 2,
+            });
+            *i += 1;
+            continue;
+        }
+
+        let start = *i;
+        let blank_before = tok.newlines_before >= 2;
+        let mut depth = 0usize;
+        let mut has_comma = false;
+        while *i < len {
+            match tokens[*i].kind {
+                TokenKind::OpenParen => {
+                    depth += 1;
+                    *i += 1;
+                }
+                TokenKind::CloseParen => {
+                    if depth == 0 {
+                        break;
+                    }
+                    depth -= 1;
+                    *i += 1;
+                }
+                TokenKind::Comma if depth == 0 => {
+                    has_comma = true;
+                    break;
+                }
+                TokenKind::LineComment if depth == 0 => {
+                    break;
+                }
+                _ => {
+                    *i += 1;
+                }
+            }
+        }
+        let def_end = *i;
+        if has_comma {
+            *i += 1;
+        }
+        let mut trailing_comment = None;
+        if let Some(next) = tokens.get(*i) {
+            if next.kind == TokenKind::LineComment && next.newlines_before == 0 {
+                trailing_comment = Some(next.text.as_str());
+                *i += 1;
+            }
+        }
+        if def_end > start {
+            entries.push(TableDefEntry::Definition {
+                tokens: &tokens[start..def_end],
+                has_comma,
+                trailing_comment,
+                blank_before,
+            });
+        }
+    }
+
+    if entries.is_empty() {
+        if closed {
+            out.push(')');
+        }
+        return Ok(());
+    }
+
+    // Compute aligned column-name and column-type widths across ordinary column definitions.
+    const MAX_ALIGN_COL_NAME: usize = 24;
+    const MAX_ALIGN_TYPE_WIDTH: usize = 18;
+    const MAX_ALIGN_COMMENT_COL: usize = 56;
+    let mut col_def_count = 0usize;
+    let mut max_name_width = 0usize;
+    let mut constrained_type_count = 0usize;
+    let mut max_type_width = 0usize;
+
+    for entry in &entries {
+        if let TableDefEntry::Definition { tokens: def, .. } = entry {
+            if def.len() >= 2 && !is_table_constraint_start(&def[0]) {
+                let w = def[0].text.chars().count();
+                if w <= MAX_ALIGN_COL_NAME {
+                    col_def_count += 1;
+                    max_name_width = max_name_width.max(w);
+                }
+                let type_end = column_type_end(def);
+                if type_end > 1 && type_end < def.len() {
+                    let type_str = render_sql_slice(&def[1..type_end]);
+                    let tw = type_str.chars().count();
+                    if tw <= MAX_ALIGN_TYPE_WIDTH {
+                        constrained_type_count += 1;
+                        max_type_width = max_type_width.max(tw);
+                    }
+                }
+            }
+        }
+    }
+    let align_name_to = if col_def_count >= 2 {
+        Some(max_name_width + 2)
+    } else {
+        None
+    };
+    let align_type_to = if constrained_type_count >= 2 {
+        Some(max_type_width + 2)
+    } else {
+        None
+    };
+
+    // Pre-render each definition body so trailing comments can align cleanly.
+    let mut rendered: Vec<Option<String>> = Vec::with_capacity(entries.len());
+    let mut trailing_count = 0usize;
+    let mut max_comment_body_width = 0usize;
+    for entry in &entries {
+        match entry {
+            TableDefEntry::Comment { .. } => rendered.push(None),
+            TableDefEntry::Definition {
+                tokens: def,
+                has_comma,
+                trailing_comment,
+                ..
+            } => {
+                let body = render_table_def_line(def, *has_comma, align_name_to, align_type_to);
+                if trailing_comment.is_some() {
+                    trailing_count += 1;
+                    let w = body.chars().count();
+                    if w <= MAX_ALIGN_COMMENT_COL {
+                        max_comment_body_width = max_comment_body_width.max(w);
+                    }
+                }
+                rendered.push(Some(body));
+            }
+        }
+    }
+    let align_comment_to = if trailing_count >= 2 && max_comment_body_width > 0 {
+        Some(max_comment_body_width + 2)
+    } else {
+        None
+    };
+
+    let body_indent = base_indent + 1;
+    for (idx, entry) in entries.iter().enumerate() {
+        let blank_before = match entry {
+            TableDefEntry::Comment { blank_before, .. }
+            | TableDefEntry::Definition { blank_before, .. } => *blank_before,
+        };
+        if idx > 0 && blank_before {
+            out.push('\n');
+        }
+        push_newline(out, body_indent, indent_unit);
+        match entry {
+            TableDefEntry::Comment { text, .. } => {
+                out.push_str(text);
+            }
+            TableDefEntry::Definition {
+                trailing_comment, ..
+            } => {
+                let body = rendered[idx].as_deref().unwrap_or("");
+                out.push_str(body);
+                if let Some(comment) = trailing_comment {
+                    let body_len = body.chars().count();
+                    let pad = match align_comment_to {
+                        Some(target) if body_len < target => target - body_len,
+                        _ => 2,
+                    };
+                    for _ in 0..pad {
+                        out.push(' ');
+                    }
+                    out.push_str(comment);
+                }
+            }
+        }
+    }
+
+    if closed {
+        push_newline(out, base_indent, indent_unit);
+        out.push(')');
+    }
+    Ok(())
+}
+
+/// Return the exclusive token index where a column's SQL data type ends
+/// (starting at `def[1]`), separating type specifications like
+/// `BIGINT UNSIGNED`, `DECIMAL(10, 2)`, or `TIMESTAMP WITH TIME ZONE` from
+/// column constraints like `NOT NULL`, `DEFAULT`, `PRIMARY KEY`, etc.
+fn column_type_end(def: &[SqlToken]) -> usize {
+    let len = def.len();
+    if len <= 1 {
+        return len;
+    }
+    let mut idx = 1usize;
+
+    // Base type identifier (possibly schema-qualified, e.g. `public.status_enum`).
+    idx += 1;
+    while idx + 1 < len && def[idx].kind == TokenKind::Dot {
+        idx += 2;
+    }
+
+    // Consume multi-word type modifiers and parenthesized precision/enum args.
+    while idx < len {
+        let tok = &def[idx];
+        if tok.kind == TokenKind::OpenParen {
+            let mut depth = 1usize;
+            idx += 1;
+            while idx < len && depth > 0 {
+                match def[idx].kind {
+                    TokenKind::OpenParen => depth += 1,
+                    TokenKind::CloseParen => depth -= 1,
+                    _ => {}
+                }
+                idx += 1;
+            }
+            continue;
+        }
+        if tok.kind == TokenKind::Word {
+            match tok.upper.as_str() {
+                "UNSIGNED" | "SIGNED" | "ZEROFILL" | "PRECISION" | "VARYING" => {
+                    idx += 1;
+                    continue;
+                }
+                "WITH" | "WITHOUT"
+                    if idx + 2 < len
+                        && def[idx + 1].is_word("TIME")
+                        && def[idx + 2].is_word("ZONE") =>
+                {
+                    idx += 3;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        break;
+    }
+
+    idx
+}
+
+fn render_sql_slice(slice: &[SqlToken]) -> String {
+    let mut out = String::new();
+    for (idx, tok) in slice.iter().enumerate() {
+        let prev = idx.checked_sub(1).map(|p| &slice[p]);
+        if idx > 0 {
+            match tok.kind {
+                TokenKind::OpenParen => {
+                    if needs_space_before_open_paren(&out, prev) {
+                        out.push(' ');
+                    }
+                }
+                TokenKind::CloseParen
+                | TokenKind::Comma
+                | TokenKind::Dot
+                | TokenKind::DoubleColon
+                | TokenKind::Arrow => {
+                    trim_trailing_spaces(&mut out);
+                }
+                _ => {
+                    if needs_space_before(&out, prev, tok) {
+                        out.push(' ');
+                    }
+                }
+            }
+        }
+        if tok.kind == TokenKind::Word && is_sql_keyword(&tok.upper) {
+            out.push_str(&tok.upper);
+        } else {
+            out.push_str(&tok.text);
+        }
+        if tok.kind == TokenKind::Comma {
+            out.push(' ');
+        }
+    }
+    trim_trailing_spaces(&mut out);
+    out
+}
+
+fn render_table_def_line(
+    def: &[SqlToken],
+    has_comma: bool,
+    align_name_to: Option<usize>,
+    align_type_to: Option<usize>,
+) -> String {
+    let is_col_def = def.len() >= 2 && !is_table_constraint_start(&def[0]);
+    if !is_col_def {
+        let mut line = render_sql_slice(def);
+        if has_comma {
+            line.push(',');
+        }
+        return line;
+    }
+
+    let mut line = String::new();
+    let name_text = &def[0].text;
+    line.push_str(name_text);
+    let name_len = name_text.chars().count();
+    let name_pad = match align_name_to {
+        Some(target) if name_len < target => target - name_len,
+        _ => 1,
+    };
+    for _ in 0..name_pad {
+        line.push(' ');
+    }
+
+    let type_end = column_type_end(def);
+    let type_str = render_sql_slice(&def[1..type_end]);
+    line.push_str(&type_str);
+
+    if type_end < def.len() {
+        let type_len = type_str.chars().count();
+        let type_pad = match align_type_to {
+            Some(target) if type_len < target => target - type_len,
+            _ => 1,
+        };
+        for _ in 0..type_pad {
+            line.push(' ');
+        }
+        line.push_str(&render_sql_slice(&def[type_end..]));
+    }
+
+    trim_trailing_spaces(&mut line);
+    if has_comma {
+        line.push(',');
+    }
+    line
 }
 
 fn active_indent(

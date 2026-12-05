@@ -224,22 +224,62 @@ pub(super) fn score_typescript_specific(ctx: &SampleContext<'_>) -> u8 {
     score.min(100)
 }
 
+fn strip_leading_sql_comments(mut input: &str) -> &str {
+    loop {
+        let trimmed = input.trim_start();
+        if let Some(rest) = trimmed.strip_prefix("--") {
+            match rest.find('\n') {
+                Some(nl) => input = &rest[nl + 1..],
+                None => return "",
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("/*") {
+            match rest.find("*/") {
+                Some(end) => input = &rest[end + 2..],
+                None => return "",
+            }
+        } else {
+            return trimmed;
+        }
+    }
+}
+
 pub(super) fn score_sql(ctx: &SampleContext<'_>) -> u8 {
     let lower = ctx.lower.as_str();
+    let effective = strip_leading_sql_comments(lower);
     if ![
-        "select", "insert", "update", "delete", "create", "alter", "drop", "with",
+        "select", "insert", "update", "delete", "create", "alter", "drop", "with", "explain",
+        "use", "set", "begin", "show", "truncate", "replace",
     ]
     .iter()
-    .any(|keyword| starts_with_word(lower, keyword))
+    .any(|keyword| starts_with_word(effective, keyword))
     {
         return 0;
     }
 
     let structural_pair = (contains_word(lower, "select") && contains_word(lower, "from"))
         || (contains_word(lower, "insert") && contains_word(lower, "into"))
+        || (contains_word(lower, "replace") && contains_word(lower, "into"))
         || (contains_word(lower, "update") && contains_word(lower, "set"))
         || (contains_word(lower, "delete") && contains_word(lower, "from"))
-        || (contains_word(lower, "create") && contains_word(lower, "table"));
+        || (contains_word(lower, "create")
+            && [
+                "table",
+                "index",
+                "view",
+                "database",
+                "schema",
+                "trigger",
+                "procedure",
+                "function",
+            ]
+            .iter()
+            .any(|obj| contains_word(lower, obj)))
+        || (contains_word(lower, "alter") && contains_word(lower, "table"))
+        || (contains_word(lower, "drop")
+            && ["table", "index", "view", "database", "schema"]
+                .iter()
+                .any(|obj| contains_word(lower, obj)))
+        || (contains_word(lower, "truncate") && contains_word(lower, "table"));
     if !structural_pair {
         return 0;
     }
