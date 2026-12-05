@@ -213,8 +213,8 @@ impl WispApp {
                     self.session.model.delete_to_line_start()?;
                 } else if word_mod {
                     self.session.model.backspace_word(indent_spaces)?;
-                } else {
-                    self.session.model.backspace_smart(indent_spaces)?;
+                } else if !self.session.model.backspace_smart(indent_spaces)? {
+                    switched_block = self.session.model.delete_empty_current_block(true)?;
                 }
             }
             Key::Named(NamedKey::Delete) => {
@@ -225,8 +225,8 @@ impl WispApp {
                     self.shell.scroll_x = 0.0;
                 } else if word_mod {
                     self.session.model.delete_word()?;
-                } else {
-                    self.session.model.delete()?;
+                } else if !self.session.model.delete()? {
+                    switched_block = self.session.model.delete_empty_current_block(false)?;
                 }
             }
             Key::Named(NamedKey::Enter) => {

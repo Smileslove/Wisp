@@ -207,23 +207,6 @@ fn draw_editor_context_menu(
                 },
             )));
         }
-        items.push(None);
-        items.push(Some((
-            "发送到对比（左侧）",
-            "",
-            HitTarget::RunBlockAction {
-                block_index,
-                action: BlockTransformAction::SendToDiffLeft,
-            },
-        )));
-        items.push(Some((
-            "发送到对比（右侧）",
-            "",
-            HitTarget::RunBlockAction {
-                block_index,
-                action: BlockTransformAction::SendToDiffRight,
-            },
-        )));
     }
     items.push(None);
     items.push(Some((
@@ -319,17 +302,6 @@ fn draw_block_actions_menu(
         "去除首尾空白",
         "",
         run(BlockTransformAction::LinesTrim),
-    )));
-    items.push(None);
-    items.push(Some((
-        "发送到对比（左侧）",
-        "",
-        run(BlockTransformAction::SendToDiffLeft),
-    )));
-    items.push(Some((
-        "发送到对比（右侧）",
-        "",
-        run(BlockTransformAction::SendToDiffRight),
     )));
 
     let gap = layout.metrics.scale(4.0);

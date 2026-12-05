@@ -246,10 +246,6 @@ pub enum BlockTransformAction {
     LinesRemoveEmpty,
     /// Trim leading and trailing whitespace on every line.
     LinesTrim,
-    /// Send the block's full text into the left Diff pane and open Diff.
-    SendToDiffLeft,
-    /// Send the block's full text into the right Diff pane and open Diff.
-    SendToDiffRight,
 }
 
 /// Application or shell action associated with a hit region.

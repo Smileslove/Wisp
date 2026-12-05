@@ -484,6 +484,46 @@ impl AppModel {
         self.delete_block(index)
     }
 
+    /// Delete the active block when it is completely empty and the note has
+    /// another block to fall back to.
+    ///
+    /// When `focus_previous` is true (Backspace), focus moves to the end of
+    /// the preceding block when one exists; otherwise focus stays at the start
+    /// of the next block (or the end of the preceding block if the deleted
+    /// block was last).
+    pub fn delete_empty_current_block(&mut self, focus_previous: bool) -> Result<bool> {
+        let Some((current_index, block_count)) = self
+            .workspace
+            .current_document()
+            .map(|document| (document.current_block_index, document.blocks.len()))
+        else {
+            return Ok(false);
+        };
+        if block_count <= 1 || self.editor()?.content.len_chars() != 0 {
+            return Ok(false);
+        }
+        if !self.delete_block(current_index)? {
+            return Ok(false);
+        }
+        let new_len = self
+            .workspace
+            .current_document()
+            .map(|document| document.blocks.len())
+            .unwrap_or(0);
+        if new_len == 0 {
+            return Ok(true);
+        }
+        if focus_previous && current_index > 0 {
+            self.select_block(current_index - 1)?;
+            self.move_doc_end(false)?;
+        } else if current_index >= new_len {
+            self.move_doc_end(false)?;
+        } else {
+            self.move_doc_start(false)?;
+        }
+        Ok(true)
+    }
+
     /// Move a block within the active note from `from` to `to`, preserving active block
     /// identity and syncing any unsaved edits first.
     pub fn move_block(&mut self, from: usize, to: usize) -> Result<bool> {

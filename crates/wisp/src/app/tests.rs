@@ -1256,28 +1256,21 @@ fn tools_workspace_diff_compares_blocks_and_saves_to_note() -> Result<()> {
     let session = PersistentSession::load(Some(directory.path()))?;
     let mut app = WispApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
 
-    // Send block 0 to Diff left, block 1 to Diff right via per-block context actions
-    app.session.model.insert("line a\nport = 3000\nline c")?;
-    app.apply_ui_action(UiAction::RunBlockAction {
-        block_index: 0,
-        action: BlockTransformAction::SendToDiffLeft,
-    })?;
+    // Open Diff tool and populate left/right panes directly.
+    app.apply_ui_action(UiAction::SelectTool(wisp_ui::ToolKind::Diff))?;
     assert_eq!(app.shell.sidebar_view, SidebarView::Tools);
+    app.tools
+        .diff
+        .set_pane_text(DiffPane::Left, "line a\nport = 3000\nline c".to_owned());
+    app.tools.diff.set_pane_text(
+        DiffPane::Right,
+        "line a\nport = 8080\nline c\nextra".to_owned(),
+    );
+    app.tools.diff.recompute();
     assert_eq!(
         app.tools.diff.left_editor.get_content(),
         "line a\nport = 3000\nline c"
     );
-
-    // Switch back to Notes, create a second block, send it to Diff right
-    app.apply_ui_action(UiAction::ShowNotes)?;
-    app.apply_ui_action(UiAction::NewBlock)?;
-    app.session
-        .model
-        .insert("line a\nport = 8080\nline c\nextra")?;
-    app.apply_ui_action(UiAction::RunBlockAction {
-        block_index: 1,
-        action: BlockTransformAction::SendToDiffRight,
-    })?;
     assert_eq!(app.tools.diff.result.modified_count, 1);
     assert_eq!(app.tools.diff.result.added_count, 1);
     assert_eq!(app.tools.diff.result.removed_count, 0);
@@ -1753,5 +1746,98 @@ fn codec_and_hash_tool_encodes_decodes_swaps_and_computes_digests() -> Result<()
         hashes.sha256,
         "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     );
+    Ok(())
+}
+
+#[test]
+fn backspace_and_delete_remove_empty_blocks_without_deleting_nonempty_or_last_block() -> Result<()>
+{
+    let directory = tempfile::tempdir()?;
+    let session = PersistentSession::load(Some(directory.path()))?;
+    let mut app = WispApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+
+    // Block 0: "ccc", Block 1: empty, Block 2: empty
+    app.session.model.insert("ccc")?;
+    app.apply_ui_action(UiAction::NewBlock)?;
+    app.apply_ui_action(UiAction::NewBlock)?;
+    assert_eq!(app.session.model.active_document_block_count(), 3);
+    assert_eq!(
+        app.session
+            .model
+            .workspace()
+            .current_document()
+            .map(|doc| doc.current_block_index),
+        Some(2)
+    );
+
+    // Backspace in empty block 2 removes it and lands at block 1.
+    app.handle_key_input(
+        &Key::Named(NamedKey::Backspace),
+        PhysicalKey::Code(KeyCode::Backspace),
+        None,
+    )?;
+    assert_eq!(app.session.model.active_document_block_count(), 2);
+    assert_eq!(
+        app.session
+            .model
+            .workspace()
+            .current_document()
+            .map(|doc| doc.current_block_index),
+        Some(1)
+    );
+
+    // Backspace in empty block 1 removes it and lands at the end of block 0 ("ccc").
+    app.handle_key_input(
+        &Key::Named(NamedKey::Backspace),
+        PhysicalKey::Code(KeyCode::Backspace),
+        None,
+    )?;
+    assert_eq!(app.session.model.active_document_block_count(), 1);
+    assert_eq!(
+        app.session
+            .model
+            .workspace()
+            .current_document()
+            .map(|doc| doc.current_block_index),
+        Some(0)
+    );
+    assert_eq!(app.session.model.editor()?.selection.end, (0, 3));
+
+    // Non-empty block at cursor (0, 0) must NOT be deleted on Backspace.
+    app.apply_ui_action(UiAction::NewBlock)?;
+    app.session.model.insert("next")?;
+    app.session.model.move_doc_start(false)?;
+    app.handle_key_input(
+        &Key::Named(NamedKey::Backspace),
+        PhysicalKey::Code(KeyCode::Backspace),
+        None,
+    )?;
+    assert_eq!(app.session.model.active_document_block_count(), 2);
+    assert_eq!(app.session.model.editor()?.get_content(), "next");
+
+    // Empty first block removed via Delete focuses the following block at (0, 0).
+    app.session.model.select_block(0)?;
+    app.session.model.select_all()?;
+    app.session.model.backspace()?;
+    assert_eq!(app.session.model.editor()?.get_content(), "");
+    app.handle_key_input(
+        &Key::Named(NamedKey::Delete),
+        PhysicalKey::Code(KeyCode::Delete),
+        None,
+    )?;
+    assert_eq!(app.session.model.active_document_block_count(), 1);
+    assert_eq!(app.session.model.editor()?.get_content(), "next");
+    assert_eq!(app.session.model.editor()?.selection.end, (0, 0));
+
+    // The last remaining empty block stays intact on Backspace.
+    app.session.model.select_all()?;
+    app.session.model.backspace()?;
+    app.handle_key_input(
+        &Key::Named(NamedKey::Backspace),
+        PhysicalKey::Code(KeyCode::Backspace),
+        None,
+    )?;
+    assert_eq!(app.session.model.active_document_block_count(), 1);
+    assert_eq!(app.session.model.editor()?.get_content(), "");
     Ok(())
 }

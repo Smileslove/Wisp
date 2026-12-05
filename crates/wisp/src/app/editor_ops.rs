@@ -18,8 +18,7 @@ use wisp_format::{
 use wisp_syntax::Language;
 use wisp_tools::math;
 use wisp_tools::transforms;
-use wisp_ui::BlockTransformAction;
-use wisp_ui::{DiffPane, ToolKind, UiAction};
+use wisp_ui::{BlockTransformAction, UiAction};
 
 impl WispApp {
     pub(super) fn format_style(&self) -> FormatStyle {
@@ -480,24 +479,6 @@ impl WispApp {
             return Ok(());
         }
         match action {
-            BlockTransformAction::SendToDiffLeft => {
-                if let Some(text) = self.session.model.block_text(block_index)? {
-                    self.tools.diff.set_pane_text(DiffPane::Left, text);
-                    self.tools.diff.recompute();
-                    self.shell.diff_focused_pane = DiffPane::Right;
-                    self.apply_ui_action(UiAction::SelectTool(ToolKind::Diff))?;
-                    self.format_status = Some("已发送该块到左侧原文本".to_owned());
-                }
-            }
-            BlockTransformAction::SendToDiffRight => {
-                if let Some(text) = self.session.model.block_text(block_index)? {
-                    self.tools.diff.set_pane_text(DiffPane::Right, text);
-                    self.tools.diff.recompute();
-                    self.shell.diff_focused_pane = DiffPane::Left;
-                    self.apply_ui_action(UiAction::SelectTool(ToolKind::Diff))?;
-                    self.format_status = Some("已发送该块到右侧新文本".to_owned());
-                }
-            }
             BlockTransformAction::Format => {
                 self.session.model.select_block(block_index)?;
                 self.shell.editor_focused = true;
@@ -526,9 +507,7 @@ impl WispApp {
                                 Ok(transforms::remove_empty_lines(input))
                             }
                             BlockTransformAction::LinesTrim => Ok(transforms::trim_lines(input)),
-                            BlockTransformAction::Format
-                            | BlockTransformAction::SendToDiffLeft
-                            | BlockTransformAction::SendToDiffRight => Ok(input.to_owned()),
+                            BlockTransformAction::Format => Ok(input.to_owned()),
                         });
                 if let Err(error) = result {
                     self.action_error = Some(concise_error(&error));
