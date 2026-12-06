@@ -16,7 +16,7 @@ use wisp_syntax::{highlight_line, Language, LineState, Token, TokenKind, MAX_LIN
 use crate::backend::{Color, Faux, FontKind, Painter, Stroke};
 use crate::cache::{LineVisual, LineVisualKey, SyntaxRun, TextSourceKey, TextSourceKind};
 use crate::icons::{self, Direction};
-use crate::layout::{Layout, ShellMetrics, BLOCK_BOTTOM_PAD, BLOCK_TOP_PAD, RADIUS_ROW};
+use crate::layout::{Layout, BLOCK_BOTTOM_PAD, BLOCK_TOP_PAD, RADIUS_ROW};
 use crate::theme::{mix, Palette};
 use crate::{
     BlockView, DocumentView, EditorOptions, EditorView, HitRegion, HitTarget, IndentStyle, Preedit,
@@ -30,7 +30,6 @@ use super::tabs::document_is_open;
 use super::DrawOutput;
 
 const BLOCK_SIDE_PAD: f32 = 14.0;
-const NEW_BLOCK_HEIGHT: f32 = 34.0;
 const GUTTER_LEFT_PAD: f32 = 8.0;
 const NUMBER_TEXT_GAP: f32 = 11.0;
 const DIGITS: [&str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
@@ -125,8 +124,8 @@ impl EditorMetrics {
     }
 }
 
-fn new_block_height(metrics: ShellMetrics) -> f32 {
-    metrics.small_button_size + (NEW_BLOCK_HEIGHT - crate::layout::BUTTON_SMALL)
+fn new_block_height(metrics: EditorMetrics) -> f32 {
+    block_height(1, metrics)
 }
 
 pub(super) fn block_height(lines: usize, metrics: EditorMetrics) -> f32 {
@@ -560,7 +559,7 @@ pub(super) fn draw_blocks(
         block_layouts.push(wrap_layout);
     }
 
-    let new_block_height = new_block_height(layout.metrics);
+    let new_block_height = new_block_height(metrics);
     let content_height = block_layouts
         .iter()
         .map(|wrap| block_height(wrap.visual_rows, metrics))
@@ -731,53 +730,57 @@ pub(super) fn draw_blocks(
             block_y += block_height;
         }
 
-        let new_block = Rect::new(
-            viewport.x + BLOCK_SIDE_PAD,
-            block_y,
-            (viewport.w - BLOCK_SIDE_PAD * 2.0).max(0.0),
-            new_block_height,
-        );
-        draw_hover(frame, new_block, state, palette, RADIUS_ROW);
-        icons::plus(
-            frame,
-            (
-                new_block.x + layout.metrics.scale(12.0),
-                new_block.y + new_block.h / 2.0,
-            ),
-            layout.metrics.scale(9.0),
-            palette.text_dim,
-            viewport,
-        );
-        let new_block_baseline =
-            centered_baseline(frame, FontKind::Ui, layout.metrics.ui_font_small, new_block);
-        let new_block_label = "New block";
-        let new_block_label_x = new_block.x + layout.metrics.scale(24.0);
-        frame.text(
-            FontKind::Ui,
-            layout.metrics.ui_font_small,
-            new_block_label_x,
-            new_block_baseline,
-            new_block_label,
-            palette.text_dim,
-            viewport,
-        );
-        let shortcut_hint = if cfg!(target_os = "macos") {
-            "⌘↵"
-        } else {
-            "Ctrl+Enter"
-        };
-        let label_width =
-            frame.measure(FontKind::Ui, layout.metrics.ui_font_small, new_block_label);
-        frame.text(
-            FontKind::Ui,
-            layout.metrics.ui_font_small,
-            new_block_label_x + label_width + layout.metrics.scale(8.0),
-            new_block_baseline,
-            shortcut_hint,
-            palette.gutter_text,
-            viewport,
-        );
-        push_clipped_hit(&mut output.hits, new_block, viewport, HitTarget::NewBlock);
+        let new_block = Rect::new(viewport.x, block_y, viewport.w, new_block_height);
+        if new_block.bottom() > viewport.y && new_block.y < viewport.bottom() {
+            draw_hover(frame, new_block, state, palette, 0.0);
+            let plus_size = (metrics.font_size * 0.62).clamp(8.0, 12.0);
+            let label_font_size = layout.metrics.ui_font_small.min(metrics.font_size);
+            let (plus_x, label_x) = if let Some((gutter, _)) =
+                block_gutter_rects(new_block, columns, options.show_line_numbers)
+            {
+                (gutter.x + gutter.w / 2.0, columns.text_left)
+            } else {
+                (
+                    columns.text_left + plus_size / 2.0,
+                    columns.text_left + plus_size + layout.metrics.scale(8.0),
+                )
+            };
+            icons::plus(
+                frame,
+                (plus_x, new_block.y + new_block.h / 2.0),
+                plus_size,
+                palette.text_dim,
+                viewport,
+            );
+            let new_block_baseline =
+                centered_baseline(frame, FontKind::Ui, label_font_size, new_block);
+            let new_block_label = "New block";
+            frame.text(
+                FontKind::Ui,
+                label_font_size,
+                label_x,
+                new_block_baseline,
+                new_block_label,
+                palette.text_dim,
+                viewport,
+            );
+            let shortcut_hint = if cfg!(target_os = "macos") {
+                "⌘↵"
+            } else {
+                "Ctrl+Enter"
+            };
+            let label_width = frame.measure(FontKind::Ui, label_font_size, new_block_label);
+            frame.text(
+                FontKind::Ui,
+                label_font_size,
+                label_x + label_width + layout.metrics.scale(8.0),
+                new_block_baseline,
+                shortcut_hint,
+                palette.gutter_text,
+                viewport,
+            );
+            push_clipped_hit(&mut output.hits, new_block, viewport, HitTarget::NewBlock);
+        }
     });
 
     output.max_scroll_x = if options.word_wrap {
@@ -2118,14 +2121,13 @@ fn draw_empty_editor(
 }
 
 pub(crate) fn document_content_height(model: &dyn UiModel, state: &ShellState) -> f32 {
-    let shell_metrics = ShellMetrics::new(model.typography().clamped_ui_font_size());
+    let metrics = EditorMetrics::new(model.options());
     let Some(document_index) = model.active_document_index() else {
-        return new_block_height(shell_metrics);
+        return new_block_height(metrics);
     };
     let Some(document) = model.document(document_index) else {
-        return new_block_height(shell_metrics);
+        return new_block_height(metrics);
     };
-    let metrics = EditorMetrics::new(model.options());
     block_line_counts(
         model,
         document_index,
@@ -2136,7 +2138,7 @@ pub(crate) fn document_content_height(model: &dyn UiModel, state: &ShellState) -
     .into_iter()
     .map(|lines| block_height(lines, metrics))
     .sum::<f32>()
-        + new_block_height(shell_metrics)
+        + new_block_height(metrics)
 }
 
 /// Active caret row in editor-content coordinates, before viewport scrolling.

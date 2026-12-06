@@ -1185,4 +1185,21 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn new_block_row_matches_single_line_block_height_and_viewport_width() {
+        let model = MockModel::mixed();
+        let state = ShellState::default();
+        let (layout, output) = offscreen_output(1.0, &model, &state);
+        let new_block_rect = output
+            .hits
+            .iter()
+            .find(|(_, candidate)| *candidate == HitTarget::NewBlock)
+            .map(|(rect, _)| *rect)
+            .expect("new block row should be hittable");
+        let metrics = EditorMetrics::new(model.options());
+        assert_eq!(new_block_rect.x, layout.editor_viewport.x);
+        assert_eq!(new_block_rect.w, layout.editor_viewport.w);
+        assert!((new_block_rect.h - block_height(1, metrics)).abs() < 0.01);
+    }
 }
