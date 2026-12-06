@@ -94,13 +94,12 @@ pub(crate) enum SettingKind {
 impl SettingKind {
     pub(crate) const fn page(self) -> SettingsPage {
         match self {
-            Self::Theme
-            | Self::Sidebar
-            | Self::AlwaysOnTop
-            | Self::FollowCursorScreen
-            | Self::LaunchAtLogin
-            | Self::UiFont
-            | Self::UiFontSize => SettingsPage::Appearance,
+            Self::AlwaysOnTop | Self::FollowCursorScreen | Self::LaunchAtLogin => {
+                SettingsPage::General
+            }
+            Self::Theme | Self::Sidebar | Self::UiFont | Self::UiFontSize => {
+                SettingsPage::Appearance
+            }
             Self::EditorFont
             | Self::EditorFontSize
             | Self::EditorLineHeight
@@ -148,7 +147,7 @@ pub(crate) fn setting_matches_query(setting: SettingKind, query: &str) -> bool {
         ],
         SettingKind::Sidebar => &["外观", "侧栏", "显示侧栏", "sidebar"],
         SettingKind::AlwaysOnTop => &[
-            "外观",
+            "通用",
             "窗口",
             "始终置顶",
             "置顶",
@@ -157,29 +156,33 @@ pub(crate) fn setting_matches_query(setting: SettingKind, query: &str) -> bool {
             "失焦",
             "浮窗",
             "全屏",
+            "general",
             "always on top",
             "float",
             "pin",
             "hide on blur",
         ],
         SettingKind::FollowCursorScreen => &[
-            "外观",
+            "通用",
             "窗口",
             "跟随鼠标屏幕",
             "鼠标",
             "多屏",
             "显示器",
+            "general",
             "screen",
             "display",
             "follow cursor",
         ],
         SettingKind::LaunchAtLogin => &[
-            "外观",
+            "通用",
             "窗口",
+            "启动",
             "开机自动启动",
             "开机自启",
             "登录启动",
             "自动启动",
+            "general",
             "launch",
             "login",
             "autostart",
@@ -387,11 +390,11 @@ impl Default for SettingsState {
     fn default() -> Self {
         Self {
             open: false,
-            selected: SettingsPage::Appearance,
+            selected: SettingsPage::General,
             query: String::new(),
             query_all_selected: false,
             search_focused: false,
-            focused: SettingsFocus::Page(SettingsPage::Appearance),
+            focused: SettingsFocus::Page(SettingsPage::General),
             keyboard: false,
             scroll_y: 0.0,
             max_scroll_y: 0.0,
@@ -635,6 +638,7 @@ impl SettingsState {
     fn focusable(&self) -> Vec<SettingsFocus> {
         let mut values = vec![
             SettingsFocus::Search,
+            SettingsFocus::Page(SettingsPage::General),
             SettingsFocus::Page(SettingsPage::Appearance),
             SettingsFocus::Page(SettingsPage::Editor),
             SettingsFocus::Page(SettingsPage::Shortcuts),
@@ -647,6 +651,15 @@ impl SettingsState {
                 kind.page() == self.selected
             }
         };
+        if visible(SettingKind::AlwaysOnTop) {
+            values.push(SettingsFocus::AlwaysOnTop);
+        }
+        if visible(SettingKind::FollowCursorScreen) {
+            values.push(SettingsFocus::FollowCursorScreen);
+        }
+        if visible(SettingKind::LaunchAtLogin) {
+            values.push(SettingsFocus::LaunchAtLogin);
+        }
         if visible(SettingKind::Theme) {
             values.extend(
                 AppearanceMode::ALL
@@ -663,15 +676,6 @@ impl SettingsState {
         }
         if visible(SettingKind::Sidebar) {
             values.push(SettingsFocus::Sidebar);
-        }
-        if visible(SettingKind::AlwaysOnTop) {
-            values.push(SettingsFocus::AlwaysOnTop);
-        }
-        if visible(SettingKind::FollowCursorScreen) {
-            values.push(SettingsFocus::FollowCursorScreen);
-        }
-        if visible(SettingKind::LaunchAtLogin) {
-            values.push(SettingsFocus::LaunchAtLogin);
         }
         if visible(SettingKind::UiFont) {
             values.push(SettingsFocus::UiFont);
@@ -896,13 +900,18 @@ impl SettingsState {
         let searching = !self.query.trim().is_empty();
         let pages = [
             (
+                SettingsPage::General,
+                &[
+                    SettingKind::AlwaysOnTop,
+                    SettingKind::FollowCursorScreen,
+                    SettingKind::LaunchAtLogin,
+                ][..],
+            ),
+            (
                 SettingsPage::Appearance,
                 &[
                     SettingKind::Theme,
                     SettingKind::Sidebar,
-                    SettingKind::AlwaysOnTop,
-                    SettingKind::FollowCursorScreen,
-                    SettingKind::LaunchAtLogin,
                     SettingKind::UiFont,
                     SettingKind::UiFontSize,
                 ][..],
@@ -2412,11 +2421,11 @@ impl ShellState {
             search: self.search_focused,
         };
         self.settings.open = true;
-        self.settings.selected = SettingsPage::Appearance;
+        self.settings.selected = SettingsPage::General;
         self.settings.query.clear();
         self.settings.query_all_selected = false;
         self.settings.search_focused = false;
-        self.settings.focused = SettingsFocus::Page(SettingsPage::Appearance);
+        self.settings.focused = SettingsFocus::Page(SettingsPage::General);
         self.settings.keyboard = false;
         self.settings.scroll_y = 0.0;
         self.settings.max_scroll_y = 0.0;
@@ -3507,6 +3516,7 @@ mod tests {
             .expect("offscreen renderer must load the platform fonts");
 
         assert!(state.apply_local(HitTarget::ToggleSettingsMenu));
+        assert!(state.apply_local(HitTarget::SelectSettingsPage(SettingsPage::Appearance)));
         assert!(state.draw(&mut renderer, &model, "Saved"));
         assert!(state.settings_is_open());
         assert!(!state.hit_regions().iter().any(|(_, action)| matches!(
@@ -3737,10 +3747,7 @@ mod tests {
         state.settings.focused = SettingsFocus::Page(SettingsPage::Shortcuts);
         let old_scroll = state.settings.scroll_y;
         assert!(state.settings_focus_next(false));
-        assert_eq!(
-            state.settings.focused,
-            SettingsFocus::AppearanceMode(AppearanceMode::System)
-        );
+        assert_eq!(state.settings.focused, SettingsFocus::AlwaysOnTop);
         assert!(state.settings.scroll_y < old_scroll);
     }
 
@@ -3783,6 +3790,7 @@ mod tests {
         let mut renderer = UiRenderer::offscreen(400.0, 300.0, 1.0, state.theme)
             .expect("offscreen renderer must load platform fonts");
         assert!(state.apply_local(HitTarget::ToggleSettingsMenu));
+        assert!(state.apply_local(HitTarget::SelectSettingsPage(SettingsPage::Appearance)));
         assert!(state.draw(&mut renderer, &model, ""));
         state.settings.focused = SettingsFocus::UiFontSizeIncrease;
         state.settings.keyboard = true;

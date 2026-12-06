@@ -89,7 +89,7 @@ pub(super) struct SettingsLayout {
     header: Rect,
     pub(super) body: Rect,
     close: Rect,
-    pages: [(SettingsPage, Rect); 3],
+    pages: [(SettingsPage, Rect); 4],
 }
 
 pub(super) fn settings_layout(window: Rect, ui_font_size: u32) -> SettingsLayout {
@@ -118,18 +118,23 @@ pub(super) fn settings_layout(window: Rect, ui_font_size: u32) -> SettingsLayout
         search_height,
     );
     let page_y = search.bottom() + metrics.scale(8.0);
-    let nav_row = metrics.grow(NAV_ROW);
     let nav_gap = metrics.scale(NAV_GAP);
+    let available_nav_h = (nav.bottom() - page_y - metrics.scale(8.0)).max(0.0);
+    let nav_row = metrics
+        .grow(NAV_ROW)
+        .min(((available_nav_h - nav_gap * 3.0) / 4.0).max(16.0));
     let pages = [
+        SettingsPage::General,
         SettingsPage::Appearance,
         SettingsPage::Editor,
         SettingsPage::Shortcuts,
     ]
     .map(|page| {
         let index = match page {
-            SettingsPage::Appearance => 0,
-            SettingsPage::Editor => 1,
-            SettingsPage::Shortcuts => 2,
+            SettingsPage::General => 0,
+            SettingsPage::Appearance => 1,
+            SettingsPage::Editor => 2,
+            SettingsPage::Shortcuts => 3,
         };
         (
             page,
@@ -404,6 +409,9 @@ fn draw_navigation(
         }
         let icon_center = (row.x + metrics.scale(15.0), row.y + row.h / 2.0);
         match page {
+            SettingsPage::General => {
+                icons::gear(frame, icon_center, palette.text_muted, layout.nav)
+            }
             SettingsPage::Appearance => {
                 icons::appearance(frame, icon_center, palette.text_muted, layout.nav)
             }
@@ -423,7 +431,7 @@ fn draw_navigation(
             palette.text,
             layout.nav,
         );
-        hits.push((row, HitTarget::SelectSettingsPage(page)));
+        push_clipped_hit(hits, row, layout.nav, HitTarget::SelectSettingsPage(page));
     }
 }
 
@@ -517,6 +525,22 @@ fn draw_body(
             )
         } else {
             match state.settings.selected {
+                SettingsPage::General => draw_settings_section(
+                    frame,
+                    layout.body,
+                    start,
+                    "窗口与启动",
+                    &[
+                        SettingKind::AlwaysOnTop,
+                        SettingKind::FollowCursorScreen,
+                        SettingKind::LaunchAtLogin,
+                    ],
+                    metrics,
+                    state,
+                    palette,
+                    &mut output.hits,
+                    &mut choice_anchor,
+                ),
                 SettingsPage::Appearance => draw_settings_section(
                     frame,
                     layout.body,
@@ -525,9 +549,6 @@ fn draw_body(
                     &[
                         SettingKind::Theme,
                         SettingKind::Sidebar,
-                        SettingKind::AlwaysOnTop,
-                        SettingKind::FollowCursorScreen,
-                        SettingKind::LaunchAtLogin,
                         SettingKind::UiFont,
                         SettingKind::UiFontSize,
                     ],
@@ -624,14 +645,20 @@ fn draw_search_results(
     let mut any = false;
     for (page, title, values) in [
         (
+            SettingsPage::General,
+            "通用",
+            &[
+                SettingKind::AlwaysOnTop,
+                SettingKind::FollowCursorScreen,
+                SettingKind::LaunchAtLogin,
+            ][..],
+        ),
+        (
             SettingsPage::Appearance,
             "外观",
             &[
                 SettingKind::Theme,
                 SettingKind::Sidebar,
-                SettingKind::AlwaysOnTop,
-                SettingKind::FollowCursorScreen,
-                SettingKind::LaunchAtLogin,
                 SettingKind::UiFont,
                 SettingKind::UiFontSize,
             ][..],
@@ -2692,6 +2719,7 @@ mod tests {
             .expect("offscreen renderer must load the platform fonts");
         let mut state = ShellState::new(ThemeMode::Dark);
         assert!(state.apply_local(HitTarget::ToggleSettingsMenu));
+        assert!(state.apply_local(HitTarget::SelectSettingsPage(SettingsPage::Appearance)));
         assert!(state.draw(&mut renderer, &model, ""));
 
         let layout = settings_layout(Rect::new(0.0, 0.0, 400.0, 300.0), 24);
@@ -2731,6 +2759,7 @@ mod tests {
             .expect("offscreen renderer must load the platform fonts");
         let mut state = ShellState::new(ThemeMode::Dark);
         assert!(state.apply_local(HitTarget::ToggleSettingsMenu));
+        assert!(state.apply_local(HitTarget::SelectSettingsPage(SettingsPage::Appearance)));
         assert!(state.draw(&mut renderer, &model, ""));
         assert!(state.apply_local(HitTarget::ToggleSettingsChoice(SettingsChoice::UiFont,)));
 

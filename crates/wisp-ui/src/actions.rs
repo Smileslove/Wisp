@@ -7,8 +7,10 @@ use crate::{AppearanceMode, IndentStyle, LineEnding, ThemeMode};
 /// Top-level page in the modal settings panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum SettingsPage {
-    /// Theme and shell appearance controls.
+    /// General window behavior and startup controls.
     #[default]
+    General,
+    /// Theme and shell appearance controls.
     Appearance,
     /// Editor typography and layout controls.
     Editor,
@@ -20,6 +22,7 @@ impl SettingsPage {
     /// Localized page title used by the built-in settings chrome.
     pub const fn title(self) -> &'static str {
         match self {
+            Self::General => "通用",
             Self::Appearance => "外观",
             Self::Editor => "编辑器",
             Self::Shortcuts => "快捷键",

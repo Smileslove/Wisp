@@ -461,6 +461,10 @@ fn shell_only_controls_preserve_content_and_respect_resize_bounds() -> Result<()
 
     click_painted_action(&mut app, UiAction::ToggleSettingsMenu)?;
     assert!(app.shell.settings_is_open());
+    click_painted_action(
+        &mut app,
+        UiAction::SelectSettingsPage(SettingsPage::Appearance),
+    )?;
     click_painted_action(&mut app, UiAction::ToggleSidebar)?;
     assert!(!app.shell.sidebar_visible);
     assert!(!app.session.config.sidebar_visible);
@@ -710,6 +714,10 @@ fn settings_changes_stay_open_and_reach_rendered_model_and_storage() -> Result<(
     click_painted_action(&mut app, UiAction::ToggleSettingsMenu)?;
     click_painted_action(
         &mut app,
+        UiAction::SelectSettingsPage(SettingsPage::Appearance),
+    )?;
+    click_painted_action(
+        &mut app,
         UiAction::SetAppearanceMode(wisp_ui::AppearanceMode::Light),
     )?;
     click_painted_action(&mut app, UiAction::SetTheme(ThemeMode::Light))?;
@@ -759,6 +767,10 @@ fn appearance_mode_follows_system_and_remembers_light_dark_preferences() -> Resu
 
     // Selecting Paper updates preferred light theme and applies immediately while OS is light.
     click_painted_action(&mut app, UiAction::ToggleSettingsMenu)?;
+    click_painted_action(
+        &mut app,
+        UiAction::SelectSettingsPage(SettingsPage::Appearance),
+    )?;
     click_painted_action(&mut app, UiAction::SetTheme(ThemeMode::Paper))?;
     assert_eq!(app.shell.appearance_mode, wisp_ui::AppearanceMode::System);
     assert_eq!(app.shell.light_theme, ThemeMode::Paper);
