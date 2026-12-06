@@ -238,6 +238,51 @@ impl Palette {
             TokenKind::Separator => self.text_dim,
         }
     }
+
+    /// Theme-adapted 3-step rainbow bracket color derived from this palette's syntax tokens.
+    pub(crate) const fn rainbow_bracket_color(&self, depth: usize) -> Color {
+        match depth % 3 {
+            0 => self.syntax[4],
+            1 => self.syntax[6],
+            _ => self.syntax[1],
+        }
+    }
+
+    /// Soft background fill for the matching bracket pair adjacent to the caret.
+    pub(crate) const fn bracket_match_bg(&self) -> Color {
+        if self.dark {
+            self.accent.alpha(0.20)
+        } else {
+            self.accent.alpha(0.14)
+        }
+    }
+
+    /// Subtle border stroke for the matching bracket pair adjacent to the caret.
+    pub(crate) const fn bracket_match_border(&self) -> Color {
+        if self.dark {
+            self.accent.alpha(0.55)
+        } else {
+            self.accent.alpha(0.45)
+        }
+    }
+
+    /// Soft background fill for same-word occurrence highlights matching the active selection.
+    pub(crate) const fn occurrence_bg(&self) -> Color {
+        if self.dark {
+            self.text.alpha(0.08)
+        } else {
+            self.accent.alpha(0.08)
+        }
+    }
+
+    /// Subtle border stroke for same-word occurrence highlights matching the active selection.
+    pub(crate) const fn occurrence_border(&self) -> Color {
+        if self.dark {
+            self.text.alpha(0.24)
+        } else {
+            self.accent.alpha(0.26)
+        }
+    }
 }
 
 /// User-selectable built-in Wisp themes (3 light, 3 dark).

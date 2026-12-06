@@ -20,7 +20,7 @@ use crate::layout::{Layout, ShellMetrics, BLOCK_BOTTOM_PAD, BLOCK_TOP_PAD, RADIU
 use crate::theme::{mix, Palette};
 use crate::{
     BlockView, DocumentView, EditorOptions, EditorView, HitRegion, HitTarget, IndentStyle, Preedit,
-    Rect, SelectionView, ShellState, SyntaxLine, UiModel,
+    Rect, SelectionView, ShellState, SyntaxLine, TextPosition, UiModel,
 };
 
 use super::common::{
@@ -1147,6 +1147,31 @@ fn draw_block_lines(
     *syntax_pending |= !resolved.exact;
     let mut input_state = resolved.state;
 
+    let rainbow_enabled = rainbow_brackets_enabled(language);
+    let mut bracket_depth =
+        if rainbow_enabled && first_line > 0 && line_count <= MAX_EXACT_WRAP_LINES {
+            initial_bracket_depth(first_line, |index| {
+                if let Some(editor) = editor.filter(|_| active) {
+                    editor.text.line(index).unwrap_or(Cow::Borrowed(""))
+                } else {
+                    let caches = state.render_caches.borrow();
+                    Cow::Owned(caches.offsets.line(block, index).to_owned())
+                }
+            })
+        } else {
+            0
+        };
+    let matching_brackets = if active && state.editor_focused && !state.all_blocks_selected {
+        model.active_matching_brackets()
+    } else {
+        None
+    };
+    let occurrence_needle = if active && !state.all_blocks_selected {
+        editor.and_then(|ed| active_occurrence_needle(ed, state))
+    } else {
+        None
+    };
+
     for line_index in first_line..last_line {
         let line = if let Some(editor) = editor.filter(|_| active) {
             editor.text.line(line_index).unwrap_or(Cow::Borrowed(""))
@@ -1181,6 +1206,16 @@ fn draw_block_lines(
             *max_line_width = max_line_width.max(*positions.last().unwrap_or(&0.0));
         }
 
+        let bracket_colors = if rainbow_enabled {
+            line_bracket_colors(line.as_ref(), &visual.runs, &mut bracket_depth, palette)
+        } else {
+            Vec::new()
+        };
+        let line_occurrences = occurrence_needle
+            .as_ref()
+            .map(|needle| find_line_occurrences(line.as_ref(), needle, line_index))
+            .unwrap_or_default();
+
         let segments = wrap_line_segments(positions, wrap_width, options.word_wrap);
         let base_visual_row = wrap_layout
             .row_offsets
@@ -1211,6 +1246,32 @@ fn draw_block_lines(
             }
             if current {
                 frame.rect_clipped(row, palette.current_line, 0.0, clip);
+            }
+
+            if !line_occurrences.is_empty() {
+                draw_line_occurrences(
+                    frame,
+                    row,
+                    text_origin,
+                    positions,
+                    segment,
+                    &line_occurrences,
+                    palette,
+                    text_clip,
+                );
+            }
+            if let Some(pair) = matching_brackets {
+                draw_matching_brackets(
+                    frame,
+                    row,
+                    text_origin,
+                    positions,
+                    segment,
+                    line_index,
+                    pair,
+                    palette,
+                    text_clip,
+                );
             }
 
             let is_last_segment = seg_index + 1 == segments.len();
@@ -1259,6 +1320,7 @@ fn draw_block_lines(
                 frame,
                 line.as_ref(),
                 &visual,
+                &bracket_colors,
                 text_origin,
                 segment,
                 baseline,
@@ -1510,10 +1572,266 @@ fn slice_chars(text: &str, start_char: usize, end_char: usize) -> &str {
     }
 }
 
+fn rainbow_brackets_enabled(language: Language) -> bool {
+    !matches!(
+        language,
+        Language::Text | Language::Markdown | Language::Unknown
+    )
+}
+
+fn is_bracket_skip_token(kind: TokenKind) -> bool {
+    matches!(
+        kind,
+        TokenKind::String | TokenKind::Escape | TokenKind::Comment
+    )
+}
+
+fn initial_bracket_depth<'a>(
+    first_line: usize,
+    mut read_line: impl FnMut(usize) -> Cow<'a, str>,
+) -> usize {
+    const RAINBOW_LOOKBACK_LINES: usize = 256;
+    let start = first_line.saturating_sub(RAINBOW_LOOKBACK_LINES);
+    let mut depth = 0usize;
+    for index in start..first_line {
+        let line = read_line(index);
+        let mut quote: Option<char> = None;
+        let mut escaped = false;
+        let mut prev = '\0';
+        for ch in line.chars() {
+            if let Some(q) = quote {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == q {
+                    quote = None;
+                }
+                prev = ch;
+                continue;
+            }
+            if (prev == '/' && ch == '/') || (prev == '-' && ch == '-') {
+                break;
+            }
+            match ch {
+                '"' | '\'' | '`' => quote = Some(ch),
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            prev = ch;
+        }
+    }
+    depth
+}
+
+fn line_bracket_colors(
+    line: &str,
+    runs: &[SyntaxRun],
+    depth: &mut usize,
+    palette: &Palette,
+) -> Vec<(usize, Color)> {
+    let mut colors = Vec::new();
+    for run in runs {
+        if is_bracket_skip_token(run.kind) {
+            continue;
+        }
+        let text = &line[run.byte_start..run.byte_end];
+        if !text
+            .bytes()
+            .any(|b| matches!(b, b'(' | b')' | b'[' | b']' | b'{' | b'}'))
+        {
+            continue;
+        }
+        for (offset, ch) in text.chars().enumerate() {
+            let color = match ch {
+                '(' | '[' | '{' => {
+                    let c = palette.rainbow_bracket_color(*depth);
+                    *depth += 1;
+                    Some(c)
+                }
+                ')' | ']' | '}' => {
+                    if *depth > 0 {
+                        *depth -= 1;
+                        Some(palette.rainbow_bracket_color(*depth))
+                    } else {
+                        Some(palette.error)
+                    }
+                }
+                _ => None,
+            };
+            if let Some(color) = color {
+                colors.push((run.char_start + offset, color));
+            }
+        }
+    }
+    colors
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct OccurrenceNeedle {
+    text: String,
+    whole_word: bool,
+    skip_line: usize,
+    skip_range: (usize, usize),
+}
+
+fn is_word_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
+}
+
+fn active_occurrence_needle(
+    editor: EditorView<'_>,
+    state: &ShellState,
+) -> Option<OccurrenceNeedle> {
+    if state.find_is_open() && !state.find_query().is_empty() {
+        return None;
+    }
+    let (start, end) = editor.selection.range();
+    if start.line != end.line || start.column >= end.column {
+        return None;
+    }
+    let len = end.column - start.column;
+    if !(2..=128).contains(&len) {
+        return None;
+    }
+    let line = editor.text.line(start.line)?;
+    let selected = slice_chars(line.as_ref(), start.column, end.column);
+    if selected.is_empty() || selected.trim() != selected {
+        return None;
+    }
+    let left_char = (start.column > 0)
+        .then(|| line.chars().nth(start.column - 1))
+        .flatten();
+    let right_char = line.chars().nth(end.column);
+    let whole_word = selected.chars().all(is_word_char)
+        && left_char.is_none_or(|c| !is_word_char(c))
+        && right_char.is_none_or(|c| !is_word_char(c));
+    Some(OccurrenceNeedle {
+        text: selected.to_owned(),
+        whole_word,
+        skip_line: start.line,
+        skip_range: (start.column, end.column),
+    })
+}
+
+fn find_line_occurrences(
+    line: &str,
+    needle: &OccurrenceNeedle,
+    line_index: usize,
+) -> Vec<(usize, usize)> {
+    const MAX_OCCURRENCES_PER_LINE: usize = 64;
+    if needle.text.is_empty() || line.len() < needle.text.len() {
+        return Vec::new();
+    }
+    let needle_chars = needle.text.chars().count();
+    let mut matches = Vec::new();
+    for (byte_start, _) in line.match_indices(&needle.text) {
+        if matches.len() >= MAX_OCCURRENCES_PER_LINE {
+            break;
+        }
+        let byte_end = byte_start + needle.text.len();
+        if needle.whole_word {
+            let left_ok = line[..byte_start]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !is_word_char(c));
+            let right_ok = line[byte_end..]
+                .chars()
+                .next()
+                .is_none_or(|c| !is_word_char(c));
+            if !left_ok || !right_ok {
+                continue;
+            }
+        }
+        let char_start = byte_to_char_index(line, byte_start);
+        let char_end = char_start + needle_chars;
+        if line_index == needle.skip_line && (char_start, char_end) == needle.skip_range {
+            continue;
+        }
+        matches.push((char_start, char_end));
+    }
+    matches
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_line_occurrences(
+    frame: &mut Painter<'_, '_>,
+    row: Rect,
+    text_origin: f32,
+    positions: &[f32],
+    segment: WrapSegment,
+    occurrences: &[(usize, usize)],
+    palette: &Palette,
+    text_clip: Rect,
+) {
+    let max_col = positions.len().saturating_sub(1);
+    let fill = palette.occurrence_bg();
+    let border = palette.occurrence_border();
+    for &(start, end) in occurrences {
+        if end <= segment.char_start || start >= segment.char_end {
+            continue;
+        }
+        let draw_start = start.max(segment.char_start).min(max_col);
+        let draw_end = end.min(segment.char_end).min(max_col);
+        if draw_start >= draw_end {
+            continue;
+        }
+        let left = text_origin + (positions[draw_start] - segment.start_x);
+        let right = text_origin + (positions[draw_end] - segment.start_x);
+        let rect = Rect::new(
+            left,
+            row.y + 1.0,
+            (right - left).max(4.0),
+            (row.h - 2.0).max(2.0),
+        );
+        frame.rect_clipped(rect, fill, 3.0, text_clip);
+        draw_outline(frame, rect, border, 3.0, text_clip);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_matching_brackets(
+    frame: &mut Painter<'_, '_>,
+    row: Rect,
+    text_origin: f32,
+    positions: &[f32],
+    segment: WrapSegment,
+    line_index: usize,
+    pair: (TextPosition, TextPosition),
+    palette: &Palette,
+    text_clip: Rect,
+) {
+    let max_col = positions.len().saturating_sub(1);
+    let fill = palette.bracket_match_bg();
+    let border = palette.bracket_match_border();
+    for pos in [pair.0, pair.1] {
+        if pos.line != line_index
+            || pos.column < segment.char_start
+            || pos.column >= segment.char_end
+            || pos.column >= max_col
+        {
+            continue;
+        }
+        let left = text_origin + (positions[pos.column] - segment.start_x);
+        let right = text_origin + (positions[pos.column + 1] - segment.start_x);
+        let rect = Rect::new(
+            left,
+            row.y + 1.0,
+            (right - left).max(4.0),
+            (row.h - 2.0).max(2.0),
+        );
+        frame.rect_clipped(rect, fill, 3.0, text_clip);
+        draw_outline(frame, rect, border, 3.0, text_clip);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn draw_syntax_line(
     frame: &mut Painter<'_, '_>,
     line: &str,
     visual: &LineVisual,
+    bracket_colors: &[(usize, Color)],
     text_origin: f32,
     segment: WrapSegment,
     baseline: f32,
@@ -1527,27 +1845,90 @@ fn draw_syntax_line(
         }
         let sub_start = run.char_start.max(segment.char_start);
         let sub_end = run.char_end.min(segment.char_end);
-        let text = if sub_start == run.char_start && sub_end == run.char_end {
-            &line[run.byte_start..run.byte_end]
-        } else {
-            slice_chars(
-                &line[run.byte_start..run.byte_end],
-                sub_start - run.char_start,
-                sub_end - run.char_start,
-            )
-        };
-        if text.is_empty() {
+        let base_color = palette.token_color(run.kind);
+
+        let first_override = bracket_colors.partition_point(|&(idx, _)| idx < sub_start);
+        let has_override = bracket_colors
+            .get(first_override)
+            .is_some_and(|&(idx, _)| idx < sub_end);
+        if !has_override {
+            let text = if sub_start == run.char_start && sub_end == run.char_end {
+                &line[run.byte_start..run.byte_end]
+            } else {
+                slice_chars(
+                    &line[run.byte_start..run.byte_end],
+                    sub_start - run.char_start,
+                    sub_end - run.char_start,
+                )
+            };
+            if text.is_empty() {
+                continue;
+            }
+            frame.text(
+                FontKind::Mono,
+                font_size,
+                text_origin + (visual.positions[sub_start] - segment.start_x),
+                baseline,
+                text,
+                base_color,
+                text_clip,
+            );
             continue;
         }
-        frame.text(
-            FontKind::Mono,
-            font_size,
-            text_origin + (visual.positions[sub_start] - segment.start_x),
-            baseline,
-            text,
-            palette.token_color(run.kind),
-            text_clip,
-        );
+
+        let run_text = &line[run.byte_start..run.byte_end];
+        let mut cursor = sub_start;
+        for &(char_idx, bracket_color) in &bracket_colors[first_override..] {
+            if char_idx >= sub_end {
+                break;
+            }
+            if char_idx > cursor {
+                let prefix =
+                    slice_chars(run_text, cursor - run.char_start, char_idx - run.char_start);
+                if !prefix.is_empty() {
+                    frame.text(
+                        FontKind::Mono,
+                        font_size,
+                        text_origin + (visual.positions[cursor] - segment.start_x),
+                        baseline,
+                        prefix,
+                        base_color,
+                        text_clip,
+                    );
+                }
+            }
+            let glyph = slice_chars(
+                run_text,
+                char_idx - run.char_start,
+                char_idx + 1 - run.char_start,
+            );
+            if !glyph.is_empty() {
+                frame.text(
+                    FontKind::Mono,
+                    font_size,
+                    text_origin + (visual.positions[char_idx] - segment.start_x),
+                    baseline,
+                    glyph,
+                    bracket_color,
+                    text_clip,
+                );
+            }
+            cursor = char_idx + 1;
+        }
+        if cursor < sub_end {
+            let tail = slice_chars(run_text, cursor - run.char_start, sub_end - run.char_start);
+            if !tail.is_empty() {
+                frame.text(
+                    FontKind::Mono,
+                    font_size,
+                    text_origin + (visual.positions[cursor] - segment.start_x),
+                    baseline,
+                    tail,
+                    base_color,
+                    text_clip,
+                );
+            }
+        }
     }
 }
 
@@ -2073,5 +2454,59 @@ mod tests {
             text_clip,
         )
         .is_none());
+    }
+
+    #[test]
+    fn rainbow_brackets_cycle_depth_skip_strings_and_flag_unmatched_closers() {
+        let palette = crate::ThemeMode::Dark.palette();
+        assert!(rainbow_brackets_enabled(Language::Json));
+        assert!(rainbow_brackets_enabled(Language::Rust));
+        assert!(!rainbow_brackets_enabled(Language::Text));
+        assert!(!rainbow_brackets_enabled(Language::Markdown));
+
+        let line = "{\"k\": [(\"(ignored)\")]}]";
+        let highlight = highlight_line(Language::Json, line, LineState::default());
+        let runs = syntax_runs(line, &highlight.tokens);
+        let mut depth = 0;
+        let colors = line_bracket_colors(line, &runs, &mut depth, palette);
+
+        // Expect 7 structural brackets: `{`, `[`, `(`, `)`, `]`, `}`, and extra unmatched `]`.
+        // The `(` and `)` inside `"(ignored)"` must be skipped because they are string tokens.
+        assert_eq!(colors.len(), 7);
+        assert_eq!(colors[0].1, palette.rainbow_bracket_color(0)); // `{`
+        assert_eq!(colors[1].1, palette.rainbow_bracket_color(1)); // `[`
+        assert_eq!(colors[2].1, palette.rainbow_bracket_color(2)); // `(`
+        assert_eq!(colors[3].1, palette.rainbow_bracket_color(2)); // `)`
+        assert_eq!(colors[4].1, palette.rainbow_bracket_color(1)); // `]`
+        assert_eq!(colors[5].1, palette.rainbow_bracket_color(0)); // `}`
+        assert_eq!(colors[6].1, palette.error); // unmatched `]`
+        assert_eq!(depth, 0);
+    }
+
+    #[test]
+    fn selection_occurrences_respect_word_boundaries_and_skip_active_selection() {
+        let needle = OccurrenceNeedle {
+            text: "id".to_owned(),
+            whole_word: true,
+            skip_line: 0,
+            skip_range: (7, 9),
+        };
+        let line0 = "SELECT id, valid, user_id, id FROM items";
+        let matches0 = find_line_occurrences(line0, &needle, 0);
+        // First `id` at (7, 9) is skipped (active selection); `valid` and `user_id` do not match;
+        // second standalone `id` at (27, 29) matches.
+        assert_eq!(matches0, vec![(27, 29)]);
+
+        // Literal non-word selection matches exact substring without word boundaries.
+        let literal = OccurrenceNeedle {
+            text: "a.b".to_owned(),
+            whole_word: false,
+            skip_line: 0,
+            skip_range: (0, 3),
+        };
+        assert_eq!(
+            find_line_occurrences("a.b + xa.by", &literal, 0),
+            vec![(7, 10)]
+        );
     }
 }

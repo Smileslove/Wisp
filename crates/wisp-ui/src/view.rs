@@ -567,6 +567,12 @@ pub trait UiModel {
     fn open_tab_document(&self, tab: usize) -> Option<usize>;
     /// Active editor when an open document/block is editable.
     fn active_editor(&self) -> Option<EditorView<'_>>;
+    /// Optional matching bracket pair `(open, close)` for the active editor's caret.
+    ///
+    /// Returns `None` when a selection is active or the caret is not adjacent to a paired bracket.
+    fn active_matching_brackets(&self) -> Option<(TextPosition, TextPosition)> {
+        None
+    }
     /// Active editor rendering options.
     fn options(&self) -> EditorOptions;
     /// Floating window behavior options shown in settings.

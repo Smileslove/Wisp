@@ -391,6 +391,23 @@ impl Editor {
         self.set_winc_selection(sel.moved_to(end, extend));
     }
 
+    /// Return the `(open, close)` `(line, column)` positions of the bracket pair adjacent to
+    /// the caret when there is no active selection, or `None` if no matching pair exists within
+    /// the bounded scan budget.
+    pub fn matching_bracket(&self) -> Option<((usize, usize), (usize, usize))> {
+        const BRACKET_SCAN_LIMIT: usize = 20_000;
+        if !self.selection.is_cursor() {
+            return None;
+        }
+        let pos = self.pos_to_char_offset(self.selection.end);
+        let (open, close) =
+            winc_movement::matching_bracket(&self.content, pos, BRACKET_SCAN_LIMIT)?;
+        Some((
+            self.char_offset_to_pos(open),
+            self.char_offset_to_pos(close),
+        ))
+    }
+
     /// Insert user-typed text with auto-pairing, selection wrapping, and closing-delimiter
     /// skip-over semantics. Programmatic inserts and clipboard pastes should use [`Self::insert`].
     pub fn insert_typed(&mut self, text: &str) -> bool {
@@ -1355,5 +1372,33 @@ mod tests {
         assert_eq!(editor.selection_offsets(), CharSelection::cursor(5));
         assert!(editor.outdent_selection(2));
         assert_eq!(editor.get_content(), "alpha\nbeta");
+    }
+
+    #[test]
+    fn matching_bracket_finds_nested_pairs_for_single_caret_only() {
+        let mut editor = Editor::new();
+        editor.insert("fn f() {\n  let x = [1, (2 + 3)];\n}");
+
+        // Caret right before `{` at (0, 7) matches `}` at (2, 0).
+        editor.move_cursor_to((0, 7));
+        assert_eq!(editor.matching_bracket(), Some(((0, 7), (2, 0))));
+
+        // Caret right after `)` at (1, 21) matches `(` at (1, 14) and `)` at (1, 20).
+        editor.move_cursor_to((1, 21));
+        assert_eq!(editor.matching_bracket(), Some(((1, 14), (1, 20))));
+
+        // Caret right after `]` at (1, 22) matches `[` at (1, 10) and `]` at (1, 21).
+        editor.move_cursor_to((1, 22));
+        assert_eq!(editor.matching_bracket(), Some(((1, 10), (1, 21))));
+
+        // Non-empty selection suppresses bracket matching.
+        editor
+            .set_selection_offsets(CharSelection::new(7, 8))
+            .unwrap();
+        assert_eq!(editor.matching_bracket(), None);
+
+        // Non-bracket position returns None.
+        editor.move_cursor_to((0, 1));
+        assert_eq!(editor.matching_bracket(), None);
     }
 }

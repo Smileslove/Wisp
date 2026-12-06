@@ -354,6 +354,15 @@ impl UiModel for AppView<'_> {
         })
     }
 
+    fn active_matching_brackets(&self) -> Option<(TextPosition, TextPosition)> {
+        if !self.model.active_document_is_open() {
+            return None;
+        }
+        let editor = self.model.editor().ok()?;
+        let (open, close) = editor.matching_bracket()?;
+        Some((text_position(open), text_position(close)))
+    }
+
     fn options(&self) -> EditorOptions {
         EditorOptions {
             line_ending: ui_line_ending(self.model.line_ending()),
