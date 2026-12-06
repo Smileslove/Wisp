@@ -227,6 +227,26 @@ fn block_gutter_rects(
     ))
 }
 
+/// Content area clip for edge-to-edge selections (all-blocks and multiline
+/// flush-left rows): starts immediately after the gutter separator when line
+/// numbers are visible, or at the viewport left edge when hidden, eliminating
+/// the empty gap between the gutter and `columns.text_left`.
+fn editor_selection_clip(viewport: Rect, columns: EditorColumns, show_line_numbers: bool) -> Rect {
+    let left = if let Some((_, gutter_separator)) =
+        block_gutter_rects(viewport, columns, show_line_numbers)
+    {
+        gutter_separator.right().min(viewport.right())
+    } else {
+        viewport.x
+    };
+    Rect::new(
+        left,
+        viewport.y,
+        (viewport.right() - left).max(0.0),
+        viewport.h,
+    )
+}
+
 pub(super) fn line_positions(
     frame: &mut Painter<'_, '_>,
     line: &str,
@@ -513,6 +533,7 @@ pub(super) fn draw_blocks(
         (viewport.right() - columns.text_left).max(0.0),
         viewport.h,
     );
+    let selection_clip = editor_selection_clip(viewport, columns, options.show_line_numbers);
     output.text_clip = text_clip;
     let wrap_width = (text_clip.w - BLOCK_SIDE_PAD).max(1.0);
 
@@ -610,7 +631,7 @@ pub(super) fn draw_blocks(
                         palette.selection_inactive
                     };
                     frame.rect_clipped(
-                        block_rect.intersect(text_clip),
+                        block_rect.intersect(selection_clip),
                         selection_color,
                         0.0,
                         viewport,
@@ -1065,6 +1086,7 @@ fn draw_block_lines(
     max_line_width: &mut f32,
 ) {
     let text_origin = columns.text_left - scroll_x;
+    let selection_clip = editor_selection_clip(clip, columns, options.show_line_numbers);
     let caret_line = editor.map_or(usize::MAX, |editor| editor.selection.end.line);
     let first_visual =
         first_visible_line(top, clip.y, metrics.line_height, wrap_layout.visual_rows);
@@ -1291,6 +1313,7 @@ fn draw_block_lines(
                         editor.selection,
                         state.editor_focused,
                         palette,
+                        selection_clip,
                         text_clip,
                     );
                 }
@@ -1444,8 +1467,8 @@ fn selection_segment_rect(
     line_count: usize,
     line_len: usize,
     selection: SelectionView,
-    text_clip: Rect,
-) -> Option<(Rect, f32)> {
+    selection_clip: Rect,
+) -> Option<(Rect, f32, bool)> {
     if selection.is_cursor() {
         return None;
     }
@@ -1494,12 +1517,12 @@ fn selection_segment_rect(
             || (line_index == start.line && seg_index == 0 && start.column == 0));
 
     let x0 = if flush_left {
-        text_clip.x
+        selection_clip.x
     } else {
         text_origin + (positions[seg_from] - segment.start_x)
     };
     let x1 = if extends_right {
-        text_clip.right()
+        selection_clip.right()
     } else {
         text_origin + (positions[seg_to] - segment.start_x)
     };
@@ -1510,6 +1533,7 @@ fn selection_segment_rect(
     Some((
         Rect::new(x0, row.y, (x1 - x0).max(2.0), row.h.max(1.0)),
         radius,
+        flush_left,
     ))
 }
 
@@ -1528,9 +1552,10 @@ fn draw_selection(
     selection: SelectionView,
     focused: bool,
     palette: &Palette,
+    selection_clip: Rect,
     text_clip: Rect,
 ) {
-    let Some((rect, radius)) = selection_segment_rect(
+    let Some((rect, radius, flush_left)) = selection_segment_rect(
         row,
         text_origin,
         positions,
@@ -1541,7 +1566,7 @@ fn draw_selection(
         line_count,
         line_len,
         selection,
-        text_clip,
+        selection_clip,
     ) else {
         return;
     };
@@ -1550,7 +1575,12 @@ fn draw_selection(
     } else {
         palette.selection_inactive
     };
-    frame.rect_clipped(rect, color, radius, text_clip);
+    let clip = if flush_left {
+        selection_clip
+    } else {
+        text_clip
+    };
+    frame.rect_clipped(rect, color, radius, clip);
 }
 
 fn slice_chars(text: &str, start_char: usize, end_char: usize) -> &str {
@@ -2356,7 +2386,7 @@ mod tests {
             start: TextPosition { line: 1, column: 1 },
             end: TextPosition { line: 1, column: 3 },
         };
-        let (rect, radius) = selection_segment_rect(
+        let (rect, radius, flush_left) = selection_segment_rect(
             row,
             text_origin,
             &positions,
@@ -2372,6 +2402,7 @@ mod tests {
         .expect("single-line selection should render");
         assert_eq!(rect, Rect::new(62.0, 100.0, 20.0, 24.0));
         assert!(radius > 0.0);
+        assert!(!flush_left);
 
         // Full-block selection spans edge-to-edge on every line (including empty trailing lines)
         // with full row height and square corners so rows form one continuous block.
@@ -2379,7 +2410,7 @@ mod tests {
             start: TextPosition { line: 0, column: 0 },
             end: TextPosition { line: 2, column: 0 },
         };
-        let (first_rect, first_radius) = selection_segment_rect(
+        let (first_rect, first_radius, first_flush) = selection_segment_rect(
             row,
             text_origin,
             &positions,
@@ -2395,6 +2426,7 @@ mod tests {
         .expect("first line of full-block selection");
         assert_eq!(first_rect, Rect::new(40.0, 100.0, 360.0, 24.0));
         assert_eq!(first_radius, 0.0);
+        assert!(first_flush);
 
         let empty_positions = vec![0.0];
         let empty_seg = WrapSegment {
@@ -2402,7 +2434,7 @@ mod tests {
             char_end: 0,
             start_x: 0.0,
         };
-        let (last_empty_rect, last_empty_radius) = selection_segment_rect(
+        let (last_empty_rect, last_empty_radius, last_flush) = selection_segment_rect(
             row,
             text_origin,
             &empty_positions,
@@ -2418,13 +2450,14 @@ mod tests {
         .expect("trailing empty line of full-block selection");
         assert_eq!(last_empty_rect, Rect::new(40.0, 100.0, 360.0, 24.0));
         assert_eq!(last_empty_radius, 0.0);
+        assert!(last_flush);
 
         // Multi-line drag ending at column 0 on a middle line must not highlight that next line.
         let partial_multi = SelectionView {
             start: TextPosition { line: 0, column: 2 },
             end: TextPosition { line: 1, column: 0 },
         };
-        let (drag_first, drag_radius) = selection_segment_rect(
+        let (drag_first, drag_radius, drag_flush) = selection_segment_rect(
             row,
             text_origin,
             &positions,
@@ -2440,6 +2473,7 @@ mod tests {
         .expect("first line of partial multi-line drag");
         assert_eq!(drag_first, Rect::new(72.0, 100.0, 328.0, 24.0));
         assert_eq!(drag_radius, 0.0);
+        assert!(!drag_flush);
         assert!(selection_segment_rect(
             row,
             text_origin,
@@ -2454,6 +2488,24 @@ mod tests {
             text_clip,
         )
         .is_none());
+    }
+
+    #[test]
+    fn editor_selection_clip_flushes_against_gutter_separator_without_gap() {
+        let viewport = Rect::new(20.0, 0.0, 300.0, 400.0);
+        let columns = EditorColumns {
+            number_right: 40.0,
+            text_left: 51.0,
+        };
+        let (_, separator) = block_gutter_rects(viewport, columns, true)
+            .expect("gutter separator should exist when line numbers are visible");
+        let clip_with_gutter = editor_selection_clip(viewport, columns, true);
+        assert_eq!(clip_with_gutter.x, separator.right());
+        assert_eq!(clip_with_gutter.right(), viewport.right());
+        assert!(clip_with_gutter.x < columns.text_left);
+
+        let clip_without_gutter = editor_selection_clip(viewport, columns, false);
+        assert_eq!(clip_without_gutter, viewport);
     }
 
     #[test]
