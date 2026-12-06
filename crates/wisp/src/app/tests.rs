@@ -708,6 +708,10 @@ fn settings_changes_stay_open_and_reach_rendered_model_and_storage() -> Result<(
     app.session.model.insert("note body")?;
     app.session.save()?;
     click_painted_action(&mut app, UiAction::ToggleSettingsMenu)?;
+    click_painted_action(
+        &mut app,
+        UiAction::SetAppearanceMode(wisp_ui::AppearanceMode::Light),
+    )?;
     click_painted_action(&mut app, UiAction::SetTheme(ThemeMode::Light))?;
     click_painted_action(&mut app, UiAction::SelectSettingsPage(SettingsPage::Editor))?;
     click_painted_action(&mut app, UiAction::SetEditorFontSize(15))?;
@@ -753,34 +757,48 @@ fn appearance_mode_follows_system_and_remembers_light_dark_preferences() -> Resu
     app.set_system_dark(false);
     assert_eq!(app.shell.theme, ThemeMode::Light);
 
-    // Selecting Paper updates preferred light theme and applies immediately.
+    // Selecting Paper updates preferred light theme and applies immediately while OS is light.
     click_painted_action(&mut app, UiAction::ToggleSettingsMenu)?;
     click_painted_action(&mut app, UiAction::SetTheme(ThemeMode::Paper))?;
+    assert_eq!(app.shell.appearance_mode, wisp_ui::AppearanceMode::System);
     assert_eq!(app.shell.light_theme, ThemeMode::Paper);
     assert_eq!(app.shell.theme, ThemeMode::Paper);
 
-    // Selecting Charcoal applies immediately (switching to Dark mode since current is light).
+    // Selecting Charcoal in System mode while OS is light keeps System mode and light appearance,
+    // saving Charcoal for when dark mode becomes active.
     click_painted_action(&mut app, UiAction::SetTheme(ThemeMode::Charcoal))?;
+    assert_eq!(app.shell.appearance_mode, wisp_ui::AppearanceMode::System);
     assert_eq!(app.shell.dark_theme, ThemeMode::Charcoal);
-    assert_eq!(app.shell.appearance_mode, wisp_ui::AppearanceMode::Dark);
+    assert_eq!(app.shell.theme, ThemeMode::Paper);
+
+    // When OS switches to dark, the remembered Charcoal theme activates automatically.
+    app.set_system_dark(true);
     assert_eq!(app.shell.theme, ThemeMode::Charcoal);
 
-    // Switching back to System mode uses the remembered light/dark preferences.
+    // Explicit Light mode stays Light even when picking a different dark preference.
+    click_painted_action(
+        &mut app,
+        UiAction::SetAppearanceMode(wisp_ui::AppearanceMode::Light),
+    )?;
+    assert_eq!(app.shell.theme, ThemeMode::Paper);
+    click_painted_action(&mut app, UiAction::SetTheme(ThemeMode::Slate))?;
+    assert_eq!(app.shell.appearance_mode, wisp_ui::AppearanceMode::Light);
+    assert_eq!(app.shell.dark_theme, ThemeMode::Slate);
+    assert_eq!(app.shell.theme, ThemeMode::Paper);
+
+    // Switching back to System mode applies the updated dark preference (OS is dark).
     click_painted_action(
         &mut app,
         UiAction::SetAppearanceMode(wisp_ui::AppearanceMode::System),
     )?;
     assert_eq!(app.shell.appearance_mode, wisp_ui::AppearanceMode::System);
-    assert_eq!(app.shell.theme, ThemeMode::Paper);
-
-    app.set_system_dark(true);
-    assert_eq!(app.shell.theme, ThemeMode::Charcoal);
+    assert_eq!(app.shell.theme, ThemeMode::Slate);
 
     app.session.save()?;
     let reloaded = PersistentSession::load(Some(directory.path()))?;
     assert_eq!(reloaded.config.appearance_mode, "system");
     assert_eq!(reloaded.config.light_theme, "paper");
-    assert_eq!(reloaded.config.dark_theme, "charcoal");
+    assert_eq!(reloaded.config.dark_theme, "slate");
     Ok(())
 }
 

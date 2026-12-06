@@ -1208,16 +1208,10 @@ fn draw_theme_group(
     for (index, &mode) in themes.iter().enumerate() {
         let col = index % cols;
         let item = Rect::new(area.x + col as f32 * (cell_w + gap), grid_y, cell_w, card_h);
-        let selected = match state.appearance_mode {
-            AppearanceMode::System => {
-                if mode.is_dark() {
-                    state.dark_theme == mode
-                } else {
-                    state.light_theme == mode
-                }
-            }
-            AppearanceMode::Light => !mode.is_dark() && state.light_theme == mode,
-            AppearanceMode::Dark => mode.is_dark() && state.dark_theme == mode,
+        let selected = if mode.is_dark() {
+            state.dark_theme == mode
+        } else {
+            state.light_theme == mode
         };
         let focused =
             state.settings.keyboard && state.settings.focused == SettingsFocus::Theme(mode);

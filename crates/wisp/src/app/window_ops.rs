@@ -309,14 +309,8 @@ impl WispApp {
     pub(super) fn set_theme(&mut self, theme: ThemeMode) {
         if theme.is_dark() {
             self.shell.dark_theme = theme;
-            if !self.shell.theme.is_dark() {
-                self.shell.appearance_mode = AppearanceMode::Dark;
-            }
         } else {
             self.shell.light_theme = theme;
-            if self.shell.theme.is_dark() {
-                self.shell.appearance_mode = AppearanceMode::Light;
-            }
         }
         self.apply_resolved_theme(true);
     }
