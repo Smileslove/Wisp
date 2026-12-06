@@ -155,7 +155,6 @@ impl WispApp {
         self.closing = true;
         self.format_worker.cancel();
         self.active_format_request = None;
-        self.format_status = None;
         match self.save_now() {
             Ok(()) => {
                 if !self.worker.is_busy() && !self.session.needs_save() {

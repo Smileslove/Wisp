@@ -63,13 +63,11 @@ impl JwtController {
             JwtToolAction::CopyHeader => {
                 if let Some(ref header) = self.result.header_json {
                     outcome.copy_to_clipboard = Some(header.clone());
-                    outcome.status_message = Some("已复制 JWT Header".to_owned());
                 }
             }
             JwtToolAction::CopyPayload => {
                 if let Some(ref payload) = self.result.payload_json {
                     outcome.copy_to_clipboard = Some(payload.clone());
-                    outcome.status_message = Some("已复制 JWT Payload".to_owned());
                 }
             }
             JwtToolAction::PasteInput => {
@@ -84,7 +82,6 @@ impl JwtController {
             }
             JwtToolAction::CopyOutput => {
                 outcome.copy_to_clipboard = Some(self.result.output.clone());
-                outcome.status_message = Some("已复制 JWT 解码详情".to_owned());
             }
         }
         outcome

@@ -120,18 +120,16 @@ impl CodecController {
             }
             CodecToolAction::CopyOutput => {
                 outcome.copy_to_clipboard = Some(self.result.output.clone());
-                outcome.status_message = Some("已复制转换结果".to_owned());
             }
             CodecToolAction::CopyHash(idx) => {
                 if let Some(ref hashes) = self.result.hashes {
-                    let (name, value) = match idx {
-                        0 => ("MD5", hashes.md5.clone()),
-                        1 => ("SHA-1", hashes.sha1.clone()),
-                        2 => ("SHA-256", hashes.sha256.clone()),
-                        _ => ("SHA-512", hashes.sha512.clone()),
+                    let value = match idx {
+                        0 => hashes.md5.clone(),
+                        1 => hashes.sha1.clone(),
+                        2 => hashes.sha256.clone(),
+                        _ => hashes.sha512.clone(),
                     };
                     outcome.copy_to_clipboard = Some(value);
-                    outcome.status_message = Some(format!("已复制 {name}"));
                 }
             }
         }

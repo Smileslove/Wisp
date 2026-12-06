@@ -98,7 +98,6 @@ impl UrlController {
             }
             UrlToolAction::CopyOutput => {
                 outcome.copy_to_clipboard = Some(self.result.output.clone());
-                outcome.status_message = Some("已复制 URL 解析结果".to_owned());
             }
         }
         outcome

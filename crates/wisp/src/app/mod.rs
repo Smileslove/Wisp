@@ -164,7 +164,6 @@ struct WispApp {
     format_worker: FormatWorker,
     next_format_request: u64,
     active_format_request: Option<u64>,
-    format_status: Option<String>,
     closing: bool,
     quit_requested: bool,
     window_visible: bool,
@@ -221,7 +220,6 @@ impl WispApp {
             format_worker,
             next_format_request: 0,
             active_format_request: None,
-            format_status: None,
             closing: false,
             quit_requested: false,
             window_visible: true,
@@ -329,10 +327,6 @@ impl WispApp {
             format!("Save error — {error}")
         } else if let Some(error) = &self.action_error {
             format!("Action error — {error}")
-        } else if let Some(status) = &self.format_status {
-            status.clone()
-        } else if self.format_worker.is_busy() {
-            "正在格式化…".to_owned()
         } else {
             String::new()
         };
@@ -405,7 +399,6 @@ impl ApplicationHandler<AppEvent> for WispApp {
                 if let Err(error) = self.finish_format() {
                     tracing::error!(%error, "Background formatting failed");
                     self.active_format_request = None;
-                    self.format_status = None;
                     self.action_error = Some(concise_error(&error));
                     self.request_redraw();
                 }

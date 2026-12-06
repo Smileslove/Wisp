@@ -238,7 +238,6 @@ impl RegexController {
             }
             RegexToolAction::CopyOutput => {
                 outcome.copy_to_clipboard = Some(self.result.output.clone());
-                outcome.status_message = Some("已复制正则结果".to_owned());
             }
         }
         outcome
@@ -330,7 +329,6 @@ fn handle_inline_input_key(
             }
             Command::Copy => {
                 outcome.copy_to_clipboard = Some(target.text.clone());
-                outcome.status_message = Some("已复制表达式".to_owned());
             }
             Command::Cut => {
                 outcome.copy_to_clipboard = Some(std::mem::take(&mut target.text));

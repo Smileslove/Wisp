@@ -202,11 +202,6 @@ impl WispApp {
             UiAction::SetLaunchAtLogin(enabled) => match autostart::set_enabled(enabled) {
                 Ok(()) => {
                     self.session.set_launch_at_login(enabled);
-                    self.format_status = Some(if enabled {
-                        "已开启开机自动启动".to_owned()
-                    } else {
-                        "已关闭开机自动启动".to_owned()
-                    });
                 }
                 Err(error) => {
                     self.action_error = Some(concise_error(&error));
@@ -506,10 +501,6 @@ impl WispApp {
                 {
                     self.tools.diff.set_pane_text(pane, pasted);
                     self.tools.diff.recompute();
-                    self.format_status = Some(match pane {
-                        DiffPane::Left => "已粘贴到左侧原文本".to_owned(),
-                        DiffPane::Right => "已粘贴到右侧新文本".to_owned(),
-                    });
                 }
                 self.reset_caret();
                 self.request_redraw();
@@ -703,9 +694,6 @@ impl WispApp {
             if let Ok(cb) = self.clipboard_mut() {
                 let _ = cb.set_text(copy_text);
             }
-        }
-        if let Some(status) = outcome.status_message {
-            self.format_status = Some(status);
         }
         if outcome.reset_caret {
             self.reset_caret();

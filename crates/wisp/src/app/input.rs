@@ -985,9 +985,6 @@ impl WispApp {
                 let _ = cb.set_text(copied);
             }
         }
-        if let Some(status) = outcome.status_message {
-            self.format_status = Some(status);
-        }
         if outcome.reset_caret {
             self.reset_caret();
         }

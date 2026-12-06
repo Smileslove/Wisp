@@ -97,11 +97,6 @@ impl WispApp {
             cancel: CancellationToken::default(),
         })?;
         self.active_format_request = Some(request_id);
-        self.format_status = Some(if selection_only {
-            "正在格式化选区…".to_owned()
-        } else {
-            "正在格式化当前块…".to_owned()
-        });
         self.request_redraw();
         Ok(())
     }
@@ -114,7 +109,6 @@ impl WispApp {
                 continue;
             }
             self.active_format_request = None;
-            self.format_status = None;
             redraw = true;
 
             let snapshot_is_current = self
@@ -448,11 +442,9 @@ impl WispApp {
         let Some(text) = self.session.model.block_text(block_index)? else {
             return Ok(());
         };
-        let line_count = text.split('\n').count().max(1);
         if let Ok(cb) = self.clipboard_mut() {
             let _ = cb.set_text(text);
         }
-        self.format_status = Some(format!("已复制整块（{line_count} 行）"));
         Ok(())
     }
 
@@ -478,9 +470,8 @@ impl WispApp {
             return Ok(());
         };
         if let Ok(cb) = self.clipboard_mut() {
-            let _ = cb.set_text(copy_value.clone());
+            let _ = cb.set_text(copy_value);
         }
-        self.format_status = Some(format!("已复制：{copy_value}"));
         Ok(())
     }
 
@@ -493,13 +484,6 @@ impl WispApp {
         let next_editor = self.session.config.font_size.saturating_add_signed(delta);
         self.session.set_ui_font_size(next_ui);
         self.session.set_editor_font_size(next_editor);
-        let ui = self.session.config.ui_font_size;
-        let editor = self.session.config.font_size;
-        self.format_status = Some(if ui == editor {
-            format!("缩放：{ui} px")
-        } else {
-            format!("界面 {ui} px · 编辑器 {editor} px")
-        });
         self.shell.request_reveal_caret();
         self.request_redraw();
     }
@@ -509,7 +493,6 @@ impl WispApp {
         let default_editor = wisp_ui::EditorOptions::default().font_size;
         self.session.set_ui_font_size(default_ui);
         self.session.set_editor_font_size(default_editor);
-        self.format_status = Some(format!("已重置缩放（{default_ui} px）"));
         self.shell.request_reveal_caret();
         self.request_redraw();
     }
@@ -522,7 +505,6 @@ impl WispApp {
         if current == previous {
             return false;
         }
-        self.format_status = Some(format!("编辑器字号：{current} px"));
         self.shell.request_reveal_caret();
         true
     }

@@ -131,14 +131,12 @@ impl TextController {
             }
             TextToolAction::CopyOutput => {
                 outcome.copy_to_clipboard = Some(self.result.output.clone());
-                outcome.status_message = Some("已复制处理结果".to_owned());
             }
             TextToolAction::ApplyOutputToInput => {
                 let next = self.result.output.clone();
                 self.options = TextOptions::default();
                 self.set_input_text(next);
                 outcome.reset_caret = true;
-                outcome.status_message = Some("已将结果回填到左侧并重置选项".to_owned());
             }
             TextToolAction::ResetOptions => {
                 self.options = TextOptions::default();

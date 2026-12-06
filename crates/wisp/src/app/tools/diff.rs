@@ -155,7 +155,6 @@ impl DiffController {
                 }
                 Command::Copy => {
                     outcome.copy_to_clipboard = Some(self.selected_text(pane));
-                    outcome.status_message = Some("已复制对比栏文本".to_owned());
                 }
                 Command::Cut => {
                     outcome.copy_to_clipboard = Some(self.selected_text(pane));

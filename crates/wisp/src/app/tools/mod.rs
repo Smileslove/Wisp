@@ -42,7 +42,6 @@ use winit::keyboard::ModifiersState;
 pub(super) struct ToolKeyOutcome {
     pub(super) reset_caret: bool,
     pub(super) copy_to_clipboard: Option<String>,
-    pub(super) status_message: Option<String>,
 }
 
 /// Aggregates all interactive tool controllers in the Tools workspace.
@@ -213,7 +212,6 @@ pub(super) fn handle_single_editor_key(
                     editor.content.slice(range).to_string()
                 };
                 outcome.copy_to_clipboard = Some(copied);
-                outcome.status_message = Some("已复制输入文本".to_owned());
             }
             Command::Cut => {
                 let range = editor.selection_offsets().range();

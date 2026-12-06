@@ -135,6 +135,7 @@ impl FormatWorker {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn is_busy(&self) -> bool {
         self.active.is_some()
     }

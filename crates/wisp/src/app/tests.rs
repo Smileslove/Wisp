@@ -63,7 +63,7 @@ fn format_shortcut_applies_json_as_one_undoable_transaction() -> Result<()> {
     app.session.model.insert(compact)?;
 
     app.run_command(Command::Format)?;
-    assert!(app.format_status.is_some());
+    assert!(app.active_format_request.is_some());
     wait_for_format(&mut app)?;
 
     let formatted = app.session.model.editor()?.get_content();
@@ -71,7 +71,7 @@ fn format_shortcut_applies_json_as_one_undoable_transaction() -> Result<()> {
         formatted,
         "{\n    \"mode\": \"quick-note\",\n    \"local\": true\n}"
     );
-    assert!(app.format_status.is_none());
+    assert!(app.active_format_request.is_none());
     assert!(app.session.model.undo()?);
     assert_eq!(app.session.model.editor()?.get_content(), compact);
     assert!(app.session.model.redo()?);
@@ -119,7 +119,7 @@ fn backward_unicode_crlf_selection_formats_only_its_json() -> Result<()> {
         .set_selection_offsets(backward)?;
 
     app.start_format()?;
-    assert_eq!(app.format_status.as_deref(), Some("正在格式化选区…"));
+    assert!(app.active_format_request.is_some());
     wait_for_format(&mut app)?;
 
     let expected_json = "{\r\n\t\"界\": {\r\n\t\t\"值\": 1\r\n\t}\r\n}";
@@ -1244,9 +1244,9 @@ fn block_quick_actions_copy_collapse_and_reorder_blocks() -> Result<()> {
     app.apply_ui_action(UiAction::SelectBlock(1))?;
     assert!(!app.shell.is_block_collapsed(&first_id));
 
-    // 4. Copy full block sets user-visible status confirmation.
+    // 4. Copy full block succeeds cleanly without polluting the status bar.
     app.apply_ui_action(UiAction::CopyBlock(1))?;
-    assert_eq!(app.format_status.as_deref(), Some("已复制整块（2 行）"));
+    assert!(app.action_error.is_none());
     Ok(())
 }
 
