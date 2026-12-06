@@ -2014,3 +2014,183 @@ fn new_developer_tools_time_jwt_url_and_regex_work_end_to_end() -> Result<()> {
     assert_eq!(app.tools.regex.focus, wisp_ui::RegexToolFocus::Pattern);
     Ok(())
 }
+
+#[test]
+fn toggle_comment_multiline_indent_and_selection_wrap_work_end_to_end() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let session = PersistentSession::load(Some(directory.path()))?;
+    let mut app = WispApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+    let primary = if cfg!(target_os = "macos") {
+        ModifiersState::SUPER
+    } else {
+        ModifiersState::CONTROL
+    };
+
+    // 1. Toggle comment adapts to the active block's language (Rust, SQL, Python, Math, HTML).
+    app.session.model.set_language("rust")?;
+    app.session.model.insert("let a = 1;\nlet b = 2;")?;
+    app.session.model.select_all()?;
+    app.modifiers = primary;
+    app.handle_key_input(
+        &Key::Character("/".into()),
+        PhysicalKey::Code(KeyCode::Slash),
+        Some("/"),
+    )?;
+    assert_eq!(
+        app.session.model.editor()?.get_content(),
+        "// let a = 1;\n// let b = 2;"
+    );
+
+    // Toggling again uncomments cleanly.
+    app.handle_key_input(
+        &Key::Character("/".into()),
+        PhysicalKey::Code(KeyCode::Slash),
+        Some("/"),
+    )?;
+    assert_eq!(
+        app.session.model.editor()?.get_content(),
+        "let a = 1;\nlet b = 2;"
+    );
+
+    // SQL uses `-- `, Math uses `# `, HTML uses `<!-- ... -->`.
+    app.session.model.set_language("sql")?;
+    app.handle_key_input(
+        &Key::Character("/".into()),
+        PhysicalKey::Code(KeyCode::Slash),
+        Some("/"),
+    )?;
+    assert_eq!(
+        app.session.model.editor()?.get_content(),
+        "-- let a = 1;\n-- let b = 2;"
+    );
+    app.handle_key_input(
+        &Key::Character("/".into()),
+        PhysicalKey::Code(KeyCode::Slash),
+        Some("/"),
+    )?;
+
+    app.session.model.set_language("math")?;
+    app.handle_key_input(
+        &Key::Character("/".into()),
+        PhysicalKey::Code(KeyCode::Slash),
+        Some("/"),
+    )?;
+    assert_eq!(
+        app.session.model.editor()?.get_content(),
+        "# let a = 1;\n# let b = 2;"
+    );
+    app.handle_key_input(
+        &Key::Character("/".into()),
+        PhysicalKey::Code(KeyCode::Slash),
+        Some("/"),
+    )?;
+
+    app.session.model.set_language("html")?;
+    app.handle_key_input(
+        &Key::Character("/".into()),
+        PhysicalKey::Code(KeyCode::Slash),
+        Some("/"),
+    )?;
+    assert_eq!(
+        app.session.model.editor()?.get_content(),
+        "<!-- let a = 1;\nlet b = 2; -->"
+    );
+    app.handle_key_input(
+        &Key::Character("/".into()),
+        PhysicalKey::Code(KeyCode::Slash),
+        Some("/"),
+    )?;
+    assert_eq!(
+        app.session.model.editor()?.get_content(),
+        "let a = 1;\nlet b = 2;"
+    );
+
+    // 2. Multi-line Tab / Shift+Tab and Cmd+] / Cmd+[ indent & outdent.
+    app.session.config.indent_spaces = 2;
+    app.modifiers = ModifiersState::empty();
+    app.handle_key_input(
+        &Key::Named(NamedKey::Tab),
+        PhysicalKey::Code(KeyCode::Tab),
+        None,
+    )?;
+    assert_eq!(
+        app.session.model.editor()?.get_content(),
+        "  let a = 1;\n  let b = 2;"
+    );
+    app.modifiers = ModifiersState::SHIFT;
+    app.handle_key_input(
+        &Key::Named(NamedKey::Tab),
+        PhysicalKey::Code(KeyCode::Tab),
+        None,
+    )?;
+    assert_eq!(
+        app.session.model.editor()?.get_content(),
+        "let a = 1;\nlet b = 2;"
+    );
+
+    app.modifiers = primary;
+    app.handle_key_input(
+        &Key::Character("]".into()),
+        PhysicalKey::Code(KeyCode::BracketRight),
+        Some("]"),
+    )?;
+    assert_eq!(
+        app.session.model.editor()?.get_content(),
+        "  let a = 1;\n  let b = 2;"
+    );
+    app.handle_key_input(
+        &Key::Character("[".into()),
+        PhysicalKey::Code(KeyCode::BracketLeft),
+        Some("["),
+    )?;
+    assert_eq!(
+        app.session.model.editor()?.get_content(),
+        "let a = 1;\nlet b = 2;"
+    );
+
+    // 3. Selection wrapping keeps selected text inside delimiters across both notes and tools.
+    app.session.model.select_all()?;
+    app.modifiers = ModifiersState::empty();
+    app.handle_key_input(
+        &Key::Character("(".into()),
+        PhysicalKey::Code(KeyCode::Digit9),
+        Some("("),
+    )?;
+    assert_eq!(
+        app.session.model.editor()?.get_content(),
+        "(let a = 1;\nlet b = 2;)"
+    );
+
+    // Same multi-line indent + selection wrap consistency in Tools workspace.
+    app.apply_ui_action(UiAction::SelectTool(ToolKind::Text))?;
+    app.tools.text.set_input_text("one\ntwo".to_owned());
+    app.modifiers = primary;
+    app.handle_key_input(
+        &Key::Character("a".into()),
+        PhysicalKey::Code(KeyCode::KeyA),
+        Some("a"),
+    )?;
+    app.modifiers = ModifiersState::empty();
+    app.handle_key_input(
+        &Key::Named(NamedKey::Tab),
+        PhysicalKey::Code(KeyCode::Tab),
+        None,
+    )?;
+    assert_eq!(app.tools.text.input_editor.get_content(), "  one\n  two");
+    app.modifiers = ModifiersState::SHIFT;
+    app.handle_key_input(
+        &Key::Named(NamedKey::Tab),
+        PhysicalKey::Code(KeyCode::Tab),
+        None,
+    )?;
+    assert_eq!(app.tools.text.input_editor.get_content(), "one\ntwo");
+    app.modifiers = ModifiersState::empty();
+    app.handle_key_input(
+        &Key::Character("\"".into()),
+        PhysicalKey::Code(KeyCode::Quote),
+        Some("\""),
+    )?;
+    assert_eq!(app.tools.text.input_editor.get_content(), "\"one\ntwo\"");
+
+    Ok(())
+}

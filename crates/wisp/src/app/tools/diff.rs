@@ -320,8 +320,9 @@ impl DiffController {
         if let Some(text) =
             text.filter(|text| !text.is_empty() && !text.chars().any(char::is_control))
         {
-            self.editor_mut(pane).insert(text);
-            self.recompute();
+            if self.editor_mut(pane).insert_typed(text) {
+                self.recompute();
+            }
             outcome.reset_caret = true;
         }
         outcome

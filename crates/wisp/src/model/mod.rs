@@ -1289,9 +1289,38 @@ impl AppModel {
         Ok(changed)
     }
 
+    /// Indent all non-blank lines touched by the cursor or selection.
+    pub fn indent_lines(&mut self, indent_spaces: u8) -> Result<bool> {
+        let changed = self.editor_mut()?.indent_lines(indent_spaces);
+        if changed {
+            self.mark_content_changed()?;
+        }
+        Ok(changed)
+    }
+
     /// Outdent all lines touched by the current selection.
     pub fn outdent_selection(&mut self, indent_spaces: u8) -> Result<bool> {
         let changed = self.editor_mut()?.outdent_selection(indent_spaces);
+        if changed {
+            self.mark_content_changed()?;
+        }
+        Ok(changed)
+    }
+
+    /// Toggle line (or fallback block) comments according to the active block's effective language.
+    pub fn toggle_comment(&mut self) -> Result<bool> {
+        let syntax = {
+            let block = self
+                .workspace
+                .current_document()
+                .and_then(|doc| doc.current_block())
+                .ok_or_else(|| anyhow::anyhow!("no active block"))?;
+            wisp_syntax::comment_syntax_for_hint(self.effective_language(block))
+        };
+        if syntax.is_empty() {
+            return Ok(false);
+        }
+        let changed = self.editor_mut()?.toggle_comment(syntax.line, syntax.block);
         if changed {
             self.mark_content_changed()?;
         }

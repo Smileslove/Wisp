@@ -390,6 +390,17 @@ impl WispApp {
                     Command::DeleteLine => {
                         self.session.model.delete_lines()?;
                     }
+                    Command::ToggleComment => {
+                        self.session.model.toggle_comment()?;
+                    }
+                    Command::IndentLines => {
+                        let indent_spaces = self.session.config.indent_spaces;
+                        self.session.model.indent_lines(indent_spaces)?;
+                    }
+                    Command::OutdentLines => {
+                        let indent_spaces = self.session.config.indent_spaces;
+                        self.session.model.outdent_selection(indent_spaces)?;
+                    }
                     Command::Format => self.start_format()?,
                     _ => {}
                 }

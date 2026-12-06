@@ -18,4 +18,4 @@ pub use detector::{
 pub use highlighter::{
     highlight_line, start_state, LineHighlight, LineState, Token, TokenKind, MAX_LINE_CHARS,
 };
-pub use languages::Language;
+pub use languages::{comment_syntax_for_hint, CommentSyntax, Language};

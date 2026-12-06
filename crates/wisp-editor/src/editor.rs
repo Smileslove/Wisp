@@ -549,11 +549,38 @@ impl Editor {
         self.commit_winc_transaction(tx)
     }
 
-    /// Outdent (Shift+Tab) all lines touched by the current selection.
+    /// Indent every non-blank line touched by the cursor or selection (e.g. `Cmd+]`).
+    pub fn indent_lines(&mut self, indent_spaces: u8) -> bool {
+        let indent_unit = Self::indent_unit_string(indent_spaces);
+        let opts = Self::winc_edit_options(&indent_unit, "\n", indent_spaces);
+        let tx = winc_edit::indent_lines(&self.content, self.winc_selection(), &opts);
+        self.commit_winc_transaction(tx)
+    }
+
+    /// Outdent (Shift+Tab / `Cmd+[`) all lines touched by the current selection.
     pub fn outdent_selection(&mut self, indent_spaces: u8) -> bool {
         let indent_unit = Self::indent_unit_string(indent_spaces);
         let opts = Self::winc_edit_options(&indent_unit, "\n", indent_spaces);
         let Some(tx) = winc_edit::outdent(&self.content, self.winc_selection(), &opts) else {
+            return false;
+        };
+        self.commit_winc_transaction(tx)
+    }
+
+    /// Toggle line comments (or fallback block comments) on the current line or selected lines.
+    pub fn toggle_comment(
+        &mut self,
+        line_comment: Option<&str>,
+        block_comment: Option<(&str, &str)>,
+    ) -> bool {
+        if line_comment.is_none() && block_comment.is_none() {
+            return false;
+        }
+        let mut opts = Self::winc_edit_options("  ", "\n", 2);
+        opts.line_comment = line_comment;
+        opts.block_comment = block_comment;
+        let Some(tx) = winc_edit::toggle_comment(&self.content, self.winc_selection(), &opts)
+        else {
             return false;
         };
         self.commit_winc_transaction(tx)
@@ -1274,5 +1301,59 @@ mod tests {
         assert_eq!(editor.selection_offsets(), CharSelection::new(1, 6));
         assert!(editor.undo());
         assert_eq!(editor.get_content(), "hello");
+    }
+
+    #[test]
+    fn toggle_comment_handles_line_block_multiline_and_undo() {
+        let mut editor = Editor::new();
+        editor.insert("  let a = 1;\n    let b = 2;\n\n  let c = 3;");
+        editor
+            .set_selection_offsets(CharSelection::new(2, 27))
+            .unwrap();
+
+        // Line comment aligns at minimum indentation across non-blank lines and skips blank lines.
+        assert!(editor.toggle_comment(Some("// "), Some(("/*", "*/"))));
+        assert_eq!(
+            editor.get_content(),
+            "  // let a = 1;\n  //   let b = 2;\n\n  let c = 3;"
+        );
+
+        // Toggling again removes the line comments cleanly.
+        assert!(editor.toggle_comment(Some("// "), Some(("/*", "*/"))));
+        assert_eq!(
+            editor.get_content(),
+            "  let a = 1;\n    let b = 2;\n\n  let c = 3;"
+        );
+
+        // Undo restores the commented state in a single step.
+        assert!(editor.undo());
+        assert_eq!(
+            editor.get_content(),
+            "  // let a = 1;\n  //   let b = 2;\n\n  let c = 3;"
+        );
+
+        // Block comment fallback for languages without line comments (e.g. HTML / CSS).
+        let mut html = Editor::new();
+        html.insert("  <div>hi</div>");
+        html.move_cursor_to((0, 5));
+        assert!(html.toggle_comment(None, Some(("<!--", "-->"))));
+        assert_eq!(html.get_content(), "  <!-- <div>hi</div> -->");
+        assert!(html.toggle_comment(None, Some(("<!--", "-->"))));
+        assert_eq!(html.get_content(), "  <div>hi</div>");
+
+        // Plain text (no comment syntax) is a no-op.
+        assert!(!html.toggle_comment(None, None));
+    }
+
+    #[test]
+    fn indent_lines_indents_current_line_regardless_of_cursor_column() {
+        let mut editor = Editor::new();
+        editor.insert("alpha\nbeta");
+        editor.move_cursor_to((0, 3));
+        assert!(editor.indent_lines(2));
+        assert_eq!(editor.get_content(), "  alpha\nbeta");
+        assert_eq!(editor.selection_offsets(), CharSelection::cursor(5));
+        assert!(editor.outdent_selection(2));
+        assert_eq!(editor.get_content(), "alpha\nbeta");
     }
 }

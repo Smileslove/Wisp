@@ -36,6 +36,9 @@ pub(crate) enum Command {
     Cut,
     Paste,
     DeleteLine,
+    ToggleComment,
+    IndentLines,
+    OutdentLines,
     Format,
     ToggleWordWrap,
     Quit,
@@ -107,6 +110,9 @@ bindings! {
     (Cut, KeyX, true, false, false, "编辑", "剪切", "⌘X", "Ctrl+X"),
     (Paste, KeyV, true, false, false, "编辑", "粘贴", "⌘V", "Ctrl+V"),
     (DeleteLine, KeyK, true, true, false, "编辑", "删除当前行", "⌘⇧K", "Ctrl+Shift+K"),
+    (ToggleComment, Slash, true, false, false, "编辑", "切换行注释", "⌘/", "Ctrl+/"),
+    (IndentLines, BracketRight, true, false, false, "编辑", "增加行缩进", "⌘]", "Ctrl+]"),
+    (OutdentLines, BracketLeft, true, false, false, "编辑", "减少行缩进", "⌘[", "Ctrl+["),
     (Format, KeyF, false, true, true, "编辑", "格式化选区 / 当前块", "⇧⌥F", "Shift+Alt+F"),
     (ToggleWordWrap, KeyZ, false, false, true, "编辑", "切换自动换行", "⌥Z", "Alt+Z"),
     (NewBlockAfter, Enter, true, false, false, "块", "在当前块下方新建块", "⌘↵", "Ctrl+Enter"),
@@ -242,6 +248,18 @@ mod tests {
         );
         assert_eq!(resolve(KeyCode::Digit0, primary), Some(Command::ZoomReset));
         assert_eq!(resolve(KeyCode::Numpad0, primary), Some(Command::ZoomReset));
+        assert_eq!(
+            resolve(KeyCode::Slash, primary),
+            Some(Command::ToggleComment)
+        );
+        assert_eq!(
+            resolve(KeyCode::BracketRight, primary),
+            Some(Command::IndentLines)
+        );
+        assert_eq!(
+            resolve(KeyCode::BracketLeft, primary),
+            Some(Command::OutdentLines)
+        );
     }
 
     #[test]

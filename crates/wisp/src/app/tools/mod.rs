@@ -238,6 +238,14 @@ pub(super) fn handle_single_editor_key(
                     outcome.reset_caret = true;
                 }
             }
+            Command::IndentLines => {
+                mutated = editor.indent_lines(ctx.indent_spaces);
+                outcome.reset_caret = true;
+            }
+            Command::OutdentLines => {
+                mutated = editor.outdent_selection(ctx.indent_spaces);
+                outcome.reset_caret = true;
+            }
             _ => {}
         }
         return (outcome, mutated);
@@ -317,14 +325,16 @@ pub(super) fn handle_single_editor_key(
             outcome.reset_caret = true;
         }
         Key::Named(NamedKey::Tab) if !primary => {
-            editor.insert("\t".to_owned());
-            mutated = true;
+            mutated = if shift {
+                editor.outdent_selection(ctx.indent_spaces)
+            } else {
+                editor.indent_selection(ctx.indent_spaces)
+            };
             outcome.reset_caret = true;
         }
         _ if !primary && !ctx.modifiers.alt_key() => {
             if let Some(ch) = text.filter(|t| !t.is_empty() && !t.chars().any(char::is_control)) {
-                editor.insert(ch.to_owned());
-                mutated = true;
+                mutated = editor.insert_typed(ch);
                 outcome.reset_caret = true;
             }
         }

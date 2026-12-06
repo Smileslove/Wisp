@@ -209,6 +209,57 @@ impl Language {
             _ => winc_syntax::find(self.canonical_id()),
         }
     }
+
+    /// Returns the preferred line and/or block comment delimiters for this language.
+    ///
+    /// Line comments include a trailing space where conventional (`"// "`, `"# "`, `"-- "`).
+    /// Plain text and unknown languages return empty delimiters so comment toggling is a no-op.
+    pub fn comment_syntax(self) -> CommentSyntax {
+        let Some(rule) = self.rule() else {
+            return CommentSyntax::NONE;
+        };
+        CommentSyntax {
+            line: rule.comment_prefix(),
+            block: rule.block_comments.first().copied(),
+        }
+    }
+}
+
+/// Comment delimiters used by editor comment-toggling commands.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CommentSyntax {
+    /// Preferred line comment prefix (typically including a trailing space, e.g. `"// "`, `"# "`, `"-- "`).
+    pub line: Option<&'static str>,
+    /// Fallback block comment `(open, close)` delimiters (e.g. `("<!--", "-->")`, `("/*", "*/")`).
+    pub block: Option<(&'static str, &'static str)>,
+}
+
+impl CommentSyntax {
+    /// Empty comment syntax for languages without comments (such as plain text).
+    pub const NONE: Self = Self {
+        line: None,
+        block: None,
+    };
+
+    /// Returns `true` when neither line nor block comments are defined.
+    pub const fn is_empty(self) -> bool {
+        self.line.is_none() && self.block.is_none()
+    }
+}
+
+/// Resolve comment delimiters for a persisted or effective block language hint.
+///
+/// Handles Wisp's built-in `"math"` block mode (`"# "`) in addition to all WinC catalog
+/// languages and compatibility aliases.
+pub fn comment_syntax_for_hint(hint: &str) -> CommentSyntax {
+    let trimmed = hint.trim();
+    if trimmed.eq_ignore_ascii_case("math") {
+        return CommentSyntax {
+            line: Some("# "),
+            block: None,
+        };
+    }
+    Language::from_hint(trimmed).comment_syntax()
 }
 
 impl std::fmt::Display for Language {
@@ -350,5 +401,28 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn comment_syntax_matches_common_languages_and_math_blocks() {
+        assert_eq!(Language::Rust.comment_syntax().line, Some("// "));
+        assert_eq!(Language::JavaScript.comment_syntax().line, Some("// "));
+        assert_eq!(Language::Python.comment_syntax().line, Some("# "));
+        assert_eq!(Language::Bash.comment_syntax().line, Some("# "));
+        assert_eq!(Language::Yaml.comment_syntax().line, Some("# "));
+        assert_eq!(Language::Sql.comment_syntax().line, Some("-- "));
+        assert_eq!(Language::Html.comment_syntax().line, None);
+        assert_eq!(Language::Html.comment_syntax().block, Some(("<!--", "-->")));
+        assert_eq!(Language::Css.comment_syntax().line, None);
+        assert_eq!(Language::Css.comment_syntax().block, Some(("/*", "*/")));
+        assert_eq!(
+            Language::Markdown.comment_syntax().block,
+            Some(("<!--", "-->"))
+        );
+        assert!(Language::Text.comment_syntax().is_empty());
+        assert!(Language::Unknown.comment_syntax().is_empty());
+        assert_eq!(comment_syntax_for_hint("math").line, Some("# "));
+        assert_eq!(comment_syntax_for_hint("py").line, Some("# "));
+        assert_eq!(comment_syntax_for_hint("sql").line, Some("-- "));
     }
 }
