@@ -420,6 +420,42 @@ impl UiModel for AppView<'_> {
         lines.get(line_index)?.as_ref().map(|r| r.display.as_str())
     }
 
+    fn todo_block_view(
+        &self,
+        document_index: usize,
+        block_index: usize,
+    ) -> Option<wisp_ui::TodoBlockView> {
+        let list = self
+            .model
+            .todo_list_for_block(document_index, block_index)?;
+        let (today_label, yesterday_label) = wisp_core::TodoList::today_and_yesterday_labels();
+        let groups = list.grouped_indices_today();
+        let mut items = Vec::with_capacity(list.items.len());
+        for (bucket_idx, indices) in groups.into_iter().enumerate() {
+            let bucket = match bucket_idx {
+                0 => wisp_ui::TodoBucket::Today,
+                1 => wisp_ui::TodoBucket::Yesterday,
+                _ => wisp_ui::TodoBucket::Earlier,
+            };
+            for item_index in indices {
+                if let Some(item) = list.items.get(item_index) {
+                    items.push(wisp_ui::TodoItemView {
+                        item_index,
+                        text: item.text.clone(),
+                        done: item.done,
+                        bucket,
+                        time_label: list.item_time_label_today(item_index),
+                    });
+                }
+            }
+        }
+        Some(wisp_ui::TodoBlockView {
+            today_label,
+            yesterday_label,
+            items,
+        })
+    }
+
     fn diff_summary(&self) -> DiffSummaryView {
         let Some(result) = self.diff_result else {
             return DiffSummaryView {

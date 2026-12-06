@@ -393,6 +393,131 @@ pub enum BlockTransformAction {
     LinesTrim,
 }
 
+/// Time-bucket filter for a structured todo block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum TodoFilter {
+    /// Show all creation-date buckets.
+    #[default]
+    All,
+    /// Show only items created today.
+    Today,
+    /// Show only items created yesterday.
+    Yesterday,
+    /// Show only items created before yesterday.
+    Earlier,
+}
+
+impl TodoFilter {
+    /// All filter tabs in display order.
+    pub const ALL: [Self; 4] = [Self::All, Self::Today, Self::Yesterday, Self::Earlier];
+
+    /// Localized Chinese tab label.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::All => "全部",
+            Self::Today => "今天",
+            Self::Yesterday => "昨天",
+            Self::Earlier => "更早",
+        }
+    }
+}
+
+/// Creation-date bucket shown inside a structured todo block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TodoBucket {
+    /// Created today.
+    Today,
+    /// Created yesterday.
+    Yesterday,
+    /// Created before yesterday.
+    Earlier,
+}
+
+impl TodoBucket {
+    /// All buckets in display order.
+    pub const ALL: [Self; 3] = [Self::Today, Self::Yesterday, Self::Earlier];
+
+    /// Localized Chinese bucket heading.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Today => "今天",
+            Self::Yesterday => "昨天",
+            Self::Earlier => "更早",
+        }
+    }
+}
+
+/// Interactive action emitted by a structured todo block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TodoAction {
+    /// Focus the fixed top "+ 添加待办..." input field of a todo block.
+    FocusInput {
+        /// Block index within the active document.
+        block_index: usize,
+    },
+    /// Change the active time-bucket filter tab for a todo block.
+    SetFilter {
+        /// Block index within the active document.
+        block_index: usize,
+        /// Selected filter tab.
+        filter: TodoFilter,
+    },
+    /// Collapse or expand a creation-date bucket in a todo block.
+    ToggleBucket {
+        /// Block index within the active document.
+        block_index: usize,
+        /// Target bucket.
+        bucket: TodoBucket,
+    },
+    /// Toggle completion state for one todo item (completed items sink to the bottom).
+    ToggleItem {
+        /// Block index within the active document.
+        block_index: usize,
+        /// Backing item index in the block's todo list.
+        item_index: usize,
+    },
+    /// Begin inline editing of an existing todo item.
+    StartEditItem {
+        /// Block index within the active document.
+        block_index: usize,
+        /// Backing item index in the block's todo list.
+        item_index: usize,
+    },
+    /// Request inline confirmation before deleting a todo item.
+    RequestDeleteItem {
+        /// Block index within the active document.
+        block_index: usize,
+        /// Backing item index in the block's todo list.
+        item_index: usize,
+    },
+    /// Confirm and execute deletion of a todo item.
+    ConfirmDeleteItem {
+        /// Block index within the active document.
+        block_index: usize,
+        /// Backing item index in the block's todo list.
+        item_index: usize,
+    },
+    /// Move a yesterday/earlier todo item into today's bucket.
+    MoveToToday {
+        /// Block index within the active document.
+        block_index: usize,
+        /// Backing item index in the block's todo list.
+        item_index: usize,
+    },
+    /// Request inline confirmation before clearing all completed items in a todo block.
+    RequestClearCompleted {
+        /// Block index within the active document.
+        block_index: usize,
+    },
+    /// Confirm and remove all completed items in a todo block.
+    ConfirmClearCompleted {
+        /// Block index within the active document.
+        block_index: usize,
+    },
+    /// Cancel any pending todo delete or clear confirmation.
+    CancelDelete,
+}
+
 /// Application or shell action associated with a hit region.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UiAction {
@@ -630,6 +755,10 @@ pub enum UiAction {
         /// Zero-based logical line index.
         line: usize,
     },
+    /// Append a new structured todo block at the end of the active document.
+    NewTodoBlock,
+    /// Structured todo block interaction.
+    Todo(TodoAction),
 }
 
 /// Compatibility name for existing shell integrations.

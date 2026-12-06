@@ -2273,3 +2273,168 @@ fn toggle_comment_multiline_indent_and_selection_wrap_work_end_to_end() -> Resul
 
     Ok(())
 }
+
+#[test]
+fn structured_todo_block_end_to_end_workflow() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut app = offscreen_app(dir.path())?;
+
+    // 1. Append a structured todo block and verify its top add input is focused automatically.
+    app.apply_ui_action(UiAction::NewTodoBlock)?;
+    assert!(app.shell.todo_input_is_active());
+    let todo_block_index = app
+        .session
+        .model
+        .workspace()
+        .current_document()
+        .expect("active doc")
+        .current_block_index;
+
+    // 2. Add two items via IME commit + Enter (input stays focused and clears after each Enter).
+    app.handle_ime_commit("修复主题交互".to_owned())?;
+    app.handle_key_input(
+        &Key::Named(NamedKey::Enter),
+        PhysicalKey::Code(KeyCode::Enter),
+        None,
+    )?;
+    assert!(app.shell.todo_input_is_active());
+    assert_eq!(
+        app.shell
+            .todo_input_state()
+            .expect("input still focused")
+            .text,
+        ""
+    );
+
+    app.handle_ime_commit("检查设置分类".to_owned())?;
+    app.handle_key_input(
+        &Key::Named(NamedKey::Enter),
+        PhysicalKey::Code(KeyCode::Enter),
+        None,
+    )?;
+
+    let doc_index = app.session.model.workspace().current_document_index;
+    let list = app
+        .session
+        .model
+        .todo_list_for_block(doc_index, todo_block_index)
+        .expect("todo list");
+    assert_eq!(list.items.len(), 2);
+
+    // 3. Toggle the newest item done and verify it sinks to the bottom of Today's bucket.
+    let newest_idx = list
+        .items
+        .iter()
+        .position(|item| item.text == "检查设置分类")
+        .expect("newest item");
+    app.apply_ui_action(UiAction::Todo(wisp_ui::TodoAction::ToggleItem {
+        block_index: todo_block_index,
+        item_index: newest_idx,
+    }))?;
+    let view = AppView::new(&app.session.model, 4)?
+        .todo_block_view(doc_index, todo_block_index)
+        .expect("todo view");
+    assert_eq!(view.items.len(), 2);
+    assert!(!view.items[0].done);
+    assert_eq!(view.items[0].text, "修复主题交互");
+    assert!(view.items[1].done);
+    assert_eq!(view.items[1].text, "检查设置分类");
+
+    // 4. Inline edit the open item and commit via Enter.
+    let open_idx = view.items[0].item_index;
+    app.apply_ui_action(UiAction::Todo(wisp_ui::TodoAction::StartEditItem {
+        block_index: todo_block_index,
+        item_index: open_idx,
+    }))?;
+    app.handle_ime_commit("（已验证）".to_owned())?;
+    app.handle_key_input(
+        &Key::Named(NamedKey::Enter),
+        PhysicalKey::Code(KeyCode::Enter),
+        None,
+    )?;
+    let list = app
+        .session
+        .model
+        .todo_list_for_block(doc_index, todo_block_index)
+        .expect("todo list");
+    assert_eq!(list.items[open_idx].text, "修复主题交互（已验证）");
+
+    // 5. Workspace search matches task text and never matches serialized JSON keys.
+    app.session.model.refresh_search("已验证")?;
+    assert_eq!(app.session.model.search_results().len(), 1);
+    app.session.model.refresh_search("created_at")?;
+    assert!(app.session.model.search_results().is_empty());
+
+    // 6. Paint a frame and verify todo controls and the "+ 待办块" shortcut are hittable.
+    assert!(
+        painted_action_count(
+            &mut app,
+            UiAction::Todo(wisp_ui::TodoAction::FocusInput {
+                block_index: todo_block_index,
+            }),
+        )? > 0
+    );
+    assert!(
+        painted_action_count(
+            &mut app,
+            UiAction::Todo(wisp_ui::TodoAction::RequestClearCompleted {
+                block_index: todo_block_index,
+            }),
+        )? > 0
+    );
+    assert!(painted_action_count(&mut app, UiAction::NewTodoBlock)? > 0);
+
+    // 7. Clear completed requires inline confirmation before removing done items.
+    click_painted_action(
+        &mut app,
+        UiAction::Todo(wisp_ui::TodoAction::RequestClearCompleted {
+            block_index: todo_block_index,
+        }),
+    )?;
+    assert_eq!(
+        app.session
+            .model
+            .todo_list_for_block(doc_index, todo_block_index)
+            .expect("todo list")
+            .items
+            .len(),
+        2
+    );
+    click_painted_action(
+        &mut app,
+        UiAction::Todo(wisp_ui::TodoAction::ConfirmClearCompleted {
+            block_index: todo_block_index,
+        }),
+    )?;
+    let list = app
+        .session
+        .model
+        .todo_list_for_block(doc_index, todo_block_index)
+        .expect("todo list");
+    assert_eq!(list.items.len(), 1);
+    assert!(!list.items[0].done);
+
+    // 8. Typing while the todo block is active but blurred auto-focuses the top add field
+    //    instead of corrupting the backing JSON payload.
+    app.shell.todo_input_cancel();
+    assert!(!app.shell.todo_input_is_active());
+    app.handle_key_input(
+        &Key::Character("x".into()),
+        PhysicalKey::Code(KeyCode::KeyX),
+        Some("x"),
+    )?;
+    assert!(app.shell.todo_input_is_active());
+    assert_eq!(
+        app.shell.todo_input_state().expect("auto focused").text,
+        "x"
+    );
+    app.shell.todo_input_cancel();
+
+    // 9. Switching away from todo (including to Auto) migrates content to clean Markdown.
+    app.apply_ui_action(UiAction::SetLanguage("auto"))?;
+    let migrated = app.session.model.editor()?.get_content();
+    assert!(migrated.contains("- [ ] 修复主题交互（已验证）"));
+    assert!(!migrated.contains("\"version\""));
+
+    Ok(())
+}

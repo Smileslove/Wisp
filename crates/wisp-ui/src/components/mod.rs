@@ -18,6 +18,7 @@ mod settings;
 mod sidebar;
 mod status;
 mod tabs;
+mod todo_block;
 mod tools;
 
 use editor::draw_blocks;

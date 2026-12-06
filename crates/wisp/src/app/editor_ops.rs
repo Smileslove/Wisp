@@ -439,11 +439,23 @@ impl WispApp {
     }
 
     pub(super) fn copy_full_block(&mut self, block_index: usize) -> Result<()> {
+        let is_todo = self
+            .session
+            .model
+            .workspace()
+            .current_document()
+            .and_then(|doc| doc.blocks.get(block_index))
+            .is_some_and(|block| wisp_core::is_todo_language(&block.language));
         let Some(text) = self.session.model.block_text(block_index)? else {
             return Ok(());
         };
+        let exported = if is_todo {
+            wisp_core::TodoList::from_storage_str(&text).to_markdown_today()
+        } else {
+            text
+        };
         if let Ok(cb) = self.clipboard_mut() {
-            let _ = cb.set_text(text);
+            let _ = cb.set_text(exported);
         }
         Ok(())
     }

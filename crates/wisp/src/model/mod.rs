@@ -302,6 +302,91 @@ impl AppModel {
         self.insert_block_at(len, Block::new_auto())
     }
 
+    /// Add and select a new structured todo block at the end of the active note.
+    pub fn new_todo_block(&mut self) -> Result<usize> {
+        let len = self
+            .workspace
+            .current_document()
+            .context("workspace has no active note")?
+            .blocks
+            .len();
+        self.insert_block_at(len, Block::new(wisp_core::TODO_LANGUAGE_HINT))
+    }
+
+    /// Parse a structured todo list for `(document_index, block_index)` if that block uses
+    /// the `"todo"` language mode.
+    pub fn todo_list_for_block(
+        &self,
+        document_index: usize,
+        block_index: usize,
+    ) -> Option<wisp_core::TodoList> {
+        let document = self.workspace.documents.get(document_index)?;
+        let block = document.blocks.get(block_index)?;
+        if !wisp_core::is_todo_language(&block.language) {
+            return None;
+        }
+        let is_active = self.workspace.current_document_index == document_index
+            && document.current_block_index == block_index;
+        if is_active && self.active_unsynced {
+            if let Ok(editor) = self.editor() {
+                return Some(wisp_core::TodoList::from_storage_str(&editor.get_content()));
+            }
+        }
+        Some(wisp_core::TodoList::from_storage_str(&block.content))
+    }
+
+    /// Mutate a structured todo block in the active document and mark it dirty for incremental save.
+    pub fn mutate_todo_block<F>(&mut self, block_index: usize, mutate: F) -> Result<bool>
+    where
+        F: FnOnce(&mut wisp_core::TodoList) -> bool,
+    {
+        let current_block_index = self
+            .workspace
+            .current_document()
+            .context("workspace has no active note")?
+            .current_block_index;
+        if current_block_index == block_index {
+            self.sync_active_block()?;
+        }
+        let (block_id, raw_content) = {
+            let block = self
+                .workspace
+                .current_document()
+                .and_then(|doc| doc.blocks.get(block_index))
+                .context("todo block index out of range")?;
+            if !wisp_core::is_todo_language(&block.language) {
+                return Ok(false);
+            }
+            (block.id.clone(), block.content.clone())
+        };
+        let mut list = wisp_core::TodoList::from_storage_str(&raw_content);
+        if !mutate(&mut list) {
+            return Ok(false);
+        }
+        let serialized = list.to_storage_string();
+        let updated_editor = if let Some(block) = self
+            .workspace
+            .current_document_mut()
+            .and_then(|doc| doc.blocks.get_mut(block_index))
+        {
+            block.set_content(&serialized);
+            (current_block_index == block_index).then(|| Editor::from_block(block))
+        } else {
+            None
+        };
+        if let Some(editor) = updated_editor {
+            self.editors.insert(block_id.clone(), editor);
+            self.active_unsynced = false;
+        } else {
+            self.editors.remove(&block_id);
+        }
+        self.mark_metadata_changed();
+        self.content_revision += 1;
+        self.block_revisions.insert(block_id.clone(), self.revision);
+        self.dirty_blocks.insert(block_id, self.revision);
+        Ok(true)
+    }
+
     /// Split the active block at the current cursor position. Content before the cursor
     /// stays in the original block; content after the cursor moves into a newly inserted
     /// block immediately below (inheriting language settings), with cursor at `(0, 0)`.

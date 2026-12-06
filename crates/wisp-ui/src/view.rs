@@ -546,6 +546,32 @@ pub struct RegexToolView<'a> {
     pub input_selection: DiffPaneSelection,
 }
 
+/// Read-only projection of a single item inside a structured todo block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TodoItemView {
+    /// Backing index in the block's todo list.
+    pub item_index: usize,
+    /// Task text.
+    pub text: String,
+    /// Whether this item is completed.
+    pub done: bool,
+    /// Creation-date bucket (`Today`, `Yesterday`, `Earlier`).
+    pub bucket: crate::TodoBucket,
+    /// Compact right-aligned time label (`HH:MM` for today/yesterday, `MM-DD` for earlier).
+    pub time_label: String,
+}
+
+/// Read-only projection of a structured todo block (`language == "todo"`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TodoBlockView {
+    /// Local calendar date label for Today (`MM-DD`).
+    pub today_label: String,
+    /// Local calendar date label for Yesterday (`MM-DD`).
+    pub yesterday_label: String,
+    /// Items already sorted per bucket (open newest-first, completed sunk to bottom).
+    pub items: Vec<TodoItemView>,
+}
+
 /// Object-safe read-only UI projection implemented by the executable.
 ///
 /// Document and block IDs remain stable for their lifetime. Corresponding
@@ -725,6 +751,14 @@ pub trait UiModel {
     }
     /// Borrow one output line of the Regex Tester tool by zero-based index.
     fn regex_tool_output_line(&self, _index: usize) -> Option<&str> {
+        None
+    }
+    /// Read-only structured todo projection for a block whose language is `"todo"`.
+    fn todo_block_view(
+        &self,
+        _document_index: usize,
+        _block_index: usize,
+    ) -> Option<TodoBlockView> {
         None
     }
 }

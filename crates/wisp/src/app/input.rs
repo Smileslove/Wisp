@@ -12,7 +12,9 @@ use std::time::{Duration, Instant};
 use winit::event::{ElementState, KeyEvent};
 use winit::keyboard::{Key, NamedKey, PhysicalKey};
 use winit::window::CursorIcon;
-use wisp_ui::{CursorKind, Layout, SidebarView, UiAction};
+use wisp_ui::{
+    CursorKind, Layout, PendingTodoDelete, SidebarView, TodoAction, TodoInputTarget, UiAction,
+};
 
 impl WispApp {
     pub(super) fn logical_pointer(&self, physical_x: f64, physical_y: f64) -> Option<(f32, f32)> {
@@ -55,11 +57,21 @@ impl WispApp {
                     self.apply_ui_action(UiAction::CommitRenameDocument(index))?;
                 }
             }
+            if !matches!(action, UiAction::Todo(_)) {
+                self.commit_active_todo_edit()?;
+                self.shell.todo_input_cancel();
+                self.shell.clear_pending_todo_delete();
+            }
             self.apply_ui_action(action)?;
         } else if self.shell.is_renaming_document() {
             if let Some(index) = self.shell.renaming_document_index() {
                 self.apply_ui_action(UiAction::CommitRenameDocument(index))?;
             }
+        } else if self.shell.pending_todo_delete().is_some() {
+            self.shell.clear_pending_todo_delete();
+        } else if self.shell.todo_input_is_active() {
+            self.commit_active_todo_edit()?;
+            self.shell.todo_input_cancel();
         } else if self.shell.pending_delete_document().is_some() {
             self.shell.clear_pending_delete();
         }
@@ -123,6 +135,33 @@ impl WispApp {
         if self.shell.find_is_focused() {
             return self.handle_find_key(logical_key, command, text);
         }
+        if self.shell.pending_todo_delete().is_some()
+            && matches!(logical_key, Key::Named(NamedKey::Enter))
+        {
+            if let Some(pending) = self.shell.pending_todo_delete().cloned() {
+                match pending {
+                    PendingTodoDelete::Item {
+                        block_index,
+                        item_index,
+                        ..
+                    } => {
+                        self.apply_ui_action(UiAction::Todo(TodoAction::ConfirmDeleteItem {
+                            block_index,
+                            item_index,
+                        }))?;
+                    }
+                    PendingTodoDelete::ClearCompleted { block_index, .. } => {
+                        self.apply_ui_action(UiAction::Todo(TodoAction::ConfirmClearCompleted {
+                            block_index,
+                        }))?;
+                    }
+                }
+            }
+            return Ok(());
+        }
+        if self.shell.todo_input_is_active() {
+            return self.handle_todo_input_key(logical_key, command, text);
+        }
         if self.shell.pending_delete_document().is_some()
             && matches!(logical_key, Key::Named(NamedKey::Enter))
         {
@@ -183,6 +222,24 @@ impl WispApp {
             return Ok(());
         }
         if !self.shell.editor_focused || !self.session.model.has_open_documents() {
+            return Ok(());
+        }
+        // Protect structured todo blocks from raw text/JSON mutations when the active block
+        // is a todo block without an active inline input: printable input auto-focuses the
+        // fixed top add field instead of corrupting the backing JSON payload.
+        if let Some((block_id, block_index)) = self.active_todo_block_info() {
+            if !shortcuts::primary_pressed(self.modifiers) && !self.modifiers.alt_key() {
+                if let Some(inserted) =
+                    text.filter(|t| !t.is_empty() && !t.chars().all(char::is_control))
+                {
+                    self.shell.todo_input_focus_add(block_id, block_index);
+                    self.shell.todo_input_insert(inserted);
+                    self.reset_caret();
+                } else if matches!(logical_key, Key::Named(NamedKey::Enter)) {
+                    self.shell.todo_input_focus_add(block_id, block_index);
+                    self.reset_caret();
+                }
+            }
             return Ok(());
         }
         let primary = shortcuts::primary_pressed(self.modifiers);
@@ -742,6 +799,113 @@ impl WispApp {
         Ok(())
     }
 
+    fn handle_todo_input_key(
+        &mut self,
+        logical_key: &Key,
+        command: Option<Command>,
+        text: Option<&str>,
+    ) -> Result<()> {
+        if let Some(cmd) = command {
+            match cmd {
+                Command::SelectAll => {
+                    self.shell.todo_input_select_all();
+                    self.reset_caret();
+                    return Ok(());
+                }
+                Command::Copy => {
+                    if let Some(input) = self.shell.todo_input_state() {
+                        let copied = input.text.clone();
+                        if !copied.is_empty() {
+                            if let Ok(cb) = self.clipboard_mut() {
+                                let _ = cb.set_text(copied);
+                            }
+                        }
+                    }
+                    return Ok(());
+                }
+                Command::Cut => {
+                    if let Some(input) = self.shell.todo_input_state() {
+                        let copied = input.text.clone();
+                        if !copied.is_empty() {
+                            if let Ok(cb) = self.clipboard_mut() {
+                                let _ = cb.set_text(copied);
+                            }
+                            self.shell.todo_input_clear_text();
+                            self.reset_caret();
+                        }
+                    }
+                    return Ok(());
+                }
+                Command::Paste => {
+                    if let Ok(cb) = self.clipboard_mut() {
+                        if let Ok(pasted) = cb.get_text() {
+                            self.shell.todo_input_insert(&pasted);
+                            self.reset_caret();
+                        }
+                    }
+                    return Ok(());
+                }
+                Command::Save => {
+                    self.commit_active_todo_edit()?;
+                    self.run_command(Command::Save)?;
+                    return Ok(());
+                }
+                _ => {
+                    self.commit_active_todo_edit()?;
+                    self.shell.todo_input_cancel();
+                    self.run_command(cmd)?;
+                    self.reset_caret();
+                    return Ok(());
+                }
+            }
+        }
+        if shortcuts::primary_pressed(self.modifiers) || self.shell.preedit.is_some() {
+            return Ok(());
+        }
+        match logical_key {
+            Key::Named(NamedKey::Enter) => {
+                if let Some(input) = self.shell.todo_input_state().cloned() {
+                    match input.target {
+                        TodoInputTarget::Add { block_index, .. } => {
+                            let added =
+                                self.session.model.mutate_todo_block(block_index, |list| {
+                                    list.add_item_now(&input.text).is_some()
+                                })?;
+                            if added {
+                                self.shell.todo_input_clear_text();
+                            }
+                        }
+                        TodoInputTarget::Edit { .. } => {
+                            self.commit_active_todo_edit()?;
+                        }
+                    }
+                }
+            }
+            Key::Named(NamedKey::Backspace) => {
+                self.shell.todo_input_backspace();
+            }
+            Key::Named(NamedKey::Space) => {
+                self.shell.todo_input_insert(" ");
+            }
+            _ => {
+                if let Some(inserted) = text {
+                    if !inserted.chars().all(char::is_control) {
+                        self.shell.todo_input_insert(inserted);
+                    }
+                }
+            }
+        }
+        self.reset_caret();
+        Ok(())
+    }
+
+    fn active_todo_block_info(&self) -> Option<(String, usize)> {
+        let doc = self.session.model.workspace().current_document()?;
+        let index = doc.current_block_index;
+        let block = doc.blocks.get(index)?;
+        wisp_core::is_todo_language(&block.language).then(|| (block.id.clone(), index))
+    }
+
     pub(super) fn handle_ime_commit(&mut self, text: String) -> Result<()> {
         self.shell.clear_preedit();
         if self.shell.settings_is_open() {
@@ -760,9 +924,17 @@ impl WispApp {
             }
         } else if self.shell.sidebar_view == SidebarView::Tools {
             self.tools.handle_ime_commit(&self.shell, text);
+        } else if self.shell.todo_input_is_active() {
+            self.shell.todo_input_insert(&text);
         } else if self.shell.search_focused {
             self.shell.search_insert(&text);
         } else if self.shell.editor_focused && self.session.model.has_open_documents() {
+            if let Some((block_id, block_index)) = self.active_todo_block_info() {
+                self.shell.todo_input_focus_add(block_id, block_index);
+                self.shell.todo_input_insert(&text);
+                self.reset_caret();
+                return Ok(());
+            }
             if self.shell.all_blocks_selected {
                 self.shell.all_blocks_selected = false;
                 self.session.model.clear_all_blocks()?;

@@ -70,7 +70,21 @@ impl AppModel {
     }
 
     /// Select an explicit syntax language without changing or rewriting block text.
+    ///
+    /// When converting into or out of the structured `"todo"` block mode, existing content is
+    /// seamlessly migrated between plain/Markdown text and structured todo storage.
     pub fn set_language(&mut self, language: &str) -> Result<()> {
+        let was_todo = self
+            .workspace
+            .current_document()
+            .and_then(Document::current_block)
+            .is_some_and(|block| wisp_core::is_todo_language(&block.language));
+        let will_be_todo = wisp_core::is_todo_language(language);
+        if was_todo != will_be_todo {
+            self.sync_active_block()?;
+        }
+
+        let mut content_migrated = false;
         let changed_block = {
             let block = self
                 .workspace
@@ -80,37 +94,91 @@ impl AppModel {
             if block.language == language && block.language_mode == LanguageMode::Manual {
                 None
             } else {
+                if !was_todo && will_be_todo && !block.content.trim().is_empty() {
+                    let converted =
+                        wisp_core::TodoList::from_storage_str(&block.content).to_storage_string();
+                    block.set_content(converted);
+                    content_migrated = true;
+                } else if was_todo && !will_be_todo && !block.content.trim().is_empty() {
+                    let markdown =
+                        wisp_core::TodoList::from_storage_str(&block.content).to_markdown_today();
+                    block.set_content(markdown);
+                    content_migrated = true;
+                }
                 block.set_language(language);
-                Some(block.id.clone())
+                let updated_editor =
+                    content_migrated.then(|| wisp_editor::Editor::from_block(block));
+                Some((block.id.clone(), updated_editor))
             }
         };
-        if let Some(block_id) = changed_block {
+        if let Some((block_id, updated_editor)) = changed_block {
+            if let Some(editor) = updated_editor {
+                self.editors.insert(block_id.clone(), editor);
+                self.active_unsynced = false;
+                self.content_revision += 1;
+            }
             self.detected_languages.remove(&block_id);
             self.pending_language_detections.remove(&block_id);
             self.mark_metadata_changed();
-            self.block_revisions.insert(block_id, self.revision);
+            self.block_revisions.insert(block_id.clone(), self.revision);
+            if content_migrated {
+                self.dirty_blocks.insert(block_id, self.revision);
+            }
         }
         Ok(())
     }
 
     /// Enable automatic content-language detection for the active block.
+    ///
+    /// When leaving structured `"todo"` mode, migrates the stored payload to clean Markdown
+    /// and resets the persisted language hint to `"text"` before queueing detection.
     pub fn set_language_auto(&mut self) -> Result<()> {
+        let was_todo = self
+            .workspace
+            .current_document()
+            .and_then(Document::current_block)
+            .is_some_and(|block| wisp_core::is_todo_language(&block.language));
+        if was_todo {
+            self.sync_active_block()?;
+        }
+
+        let mut content_migrated = false;
         let changed_block = {
             let block = self
                 .workspace
                 .current_document_mut()
                 .and_then(Document::current_block_mut)
                 .context("no active block")?;
-            if block.language_mode == LanguageMode::Auto {
+            if block.language_mode == LanguageMode::Auto && !was_todo {
                 None
             } else {
+                if was_todo {
+                    if !block.content.trim().is_empty() {
+                        let markdown = wisp_core::TodoList::from_storage_str(&block.content)
+                            .to_markdown_today();
+                        block.set_content(markdown);
+                        content_migrated = true;
+                    }
+                    block.language = "text".to_owned();
+                }
                 block.enable_auto_language();
-                Some(block.id.clone())
+                let updated_editor =
+                    content_migrated.then(|| wisp_editor::Editor::from_block(block));
+                Some((block.id.clone(), updated_editor))
             }
         };
-        if let Some(block_id) = changed_block {
+        if let Some((block_id, updated_editor)) = changed_block {
+            if let Some(editor) = updated_editor {
+                self.editors.insert(block_id.clone(), editor);
+                self.active_unsynced = false;
+                self.content_revision += 1;
+            }
+            self.detected_languages.remove(&block_id);
             self.mark_metadata_changed();
             self.block_revisions.insert(block_id.clone(), self.revision);
+            if content_migrated {
+                self.dirty_blocks.insert(block_id.clone(), self.revision);
+            }
             self.pending_language_detections.insert(block_id);
         } else {
             self.queue_active_language_detection();

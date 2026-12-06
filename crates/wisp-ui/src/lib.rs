@@ -25,18 +25,21 @@ pub use actions::{
     BlockTransformAction, CodecToolAction, CodecToolKind, DiffPane, DiffViewMode, HitTarget,
     JwtToolAction, RegexToolAction, RegexToolFocus, RegexToolMode, SettingsChoice, SettingsPage,
     TextCaseKind, TextJoinKind, TextSortKind, TextToolAction, TimeToolAction, TimeToolMode,
-    ToolKind, UiAction, UrlToolAction, UrlToolMode,
+    TodoAction, TodoBucket, TodoFilter, ToolKind, UiAction, UrlToolAction, UrlToolMode,
 };
 pub use backend::{font_catalog, load_font_catalog, FontFamily, ImageView, UiRenderer};
 pub use geometry::{HitRegion, Rect};
 pub use layout::{Layout, ShellMetrics};
-pub use state::{CursorKind, Preedit, ShellState, SidebarView};
+pub use state::{
+    CursorKind, PendingTodoDelete, Preedit, ShellState, SidebarView, TodoInputState,
+    TodoInputTarget,
+};
 pub use theme::{AppearanceMode, ThemeMode};
 pub use view::{
     BlockView, CodecToolView, DiffPaneSelection, DiffRowKind, DiffRowView, DiffSummaryView,
     DocumentView, EditorOptions, EditorView, IndentStyle, JwtToolView, LineEnding,
     RegexHighlightView, RegexToolView, SearchResultView, SelectionView, ShortcutView, SyntaxLine,
-    TextLines, TextPosition, TextToolView, TimeToolView, TypographyOptions, UiModel, UrlToolView,
-    WindowOptions,
+    TextLines, TextPosition, TextToolView, TimeToolView, TodoBlockView, TodoItemView,
+    TypographyOptions, UiModel, UrlToolView, WindowOptions,
 };
 pub use window::{configure_accessory_app, Window};

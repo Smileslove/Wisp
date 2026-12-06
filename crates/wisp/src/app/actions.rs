@@ -5,7 +5,7 @@ use crate::platform::{autostart, hotkey};
 use crate::ui_bridge::{model_indent, model_line_ending};
 use anyhow::{Context, Result};
 use std::time::Instant;
-use wisp_ui::{DiffPane, UiAction};
+use wisp_ui::{DiffPane, TodoAction, TodoBucket, TodoInputTarget, UiAction};
 
 impl WispApp {
     pub(super) fn apply_ui_action(&mut self, action: UiAction) -> Result<()> {
@@ -19,6 +19,8 @@ impl WispApp {
             UiAction::ToggleSidebar => self.toggle_sidebar(),
             UiAction::NewDocument => {
                 self.shell.all_blocks_selected = false;
+                self.shell.todo_input_cancel();
+                self.shell.clear_pending_todo_delete();
                 self.cancel_ime_composition();
                 self.session.model.new_document()?;
                 self.shell.scroll_y = 0.0;
@@ -27,6 +29,8 @@ impl WispApp {
             }
             UiAction::SelectDocument(index) => {
                 self.shell.all_blocks_selected = false;
+                self.shell.todo_input_cancel();
+                self.shell.clear_pending_todo_delete();
                 self.cancel_ime_composition();
                 if self.session.model.select_document(index)? {
                     self.shell.scroll_y = 0.0;
@@ -57,8 +61,34 @@ impl WispApp {
                 self.shell.editor_focused = true;
                 self.shell.request_reveal_caret();
             }
+            UiAction::NewTodoBlock => {
+                self.shell.all_blocks_selected = false;
+                self.cancel_ime_composition();
+                let block_index = self.session.model.new_todo_block()?;
+                if let Some(block_id) = self
+                    .session
+                    .model
+                    .workspace()
+                    .current_document()
+                    .and_then(|doc| doc.blocks.get(block_index))
+                    .map(|b| b.id.clone())
+                {
+                    self.shell.expand_block(&block_id);
+                    self.shell.todo_input_focus_add(block_id, block_index);
+                }
+                self.shell.editor_focused = true;
+                self.reset_caret();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::Todo(todo_action) => {
+                self.apply_todo_action(todo_action)?;
+                return Ok(());
+            }
             UiAction::DeleteBlock(index) => {
                 self.shell.all_blocks_selected = false;
+                self.shell.todo_input_cancel();
+                self.shell.clear_pending_todo_delete();
                 self.cancel_ime_composition();
                 if let Some(block_id) = self
                     .session
@@ -99,6 +129,8 @@ impl WispApp {
             }
             UiAction::MoveBlockUp(index) => {
                 if index > 0 {
+                    self.shell.todo_input_cancel();
+                    self.shell.clear_pending_todo_delete();
                     self.cancel_ime_composition();
                     self.session.model.move_block(index, index - 1)?;
                     self.shell.request_reveal_caret();
@@ -112,6 +144,8 @@ impl WispApp {
                     .current_document()
                     .map_or(0, |doc| doc.blocks.len());
                 if index + 1 < count {
+                    self.shell.todo_input_cancel();
+                    self.shell.clear_pending_todo_delete();
                     self.cancel_ime_composition();
                     self.session.model.move_block(index, index + 1)?;
                     self.shell.request_reveal_caret();
@@ -238,7 +272,29 @@ impl WispApp {
                 self.session.model.set_language_auto()?;
                 self.language_detection_due = Some(Instant::now());
             }
-            UiAction::SetLanguage(language) => self.session.model.set_language(language)?,
+            UiAction::SetLanguage(language) => {
+                self.session.model.set_language(language)?;
+                if wisp_core::is_todo_language(language) {
+                    if let Some((block_index, block_id)) = self
+                        .session
+                        .model
+                        .workspace()
+                        .current_document()
+                        .and_then(|doc| {
+                            doc.blocks
+                                .get(doc.current_block_index)
+                                .map(|b| (doc.current_block_index, b.id.clone()))
+                        })
+                    {
+                        self.shell.dismiss_overlays();
+                        self.shell.todo_input_focus_add(block_id, block_index);
+                        self.shell.editor_focused = true;
+                        self.reset_caret();
+                        self.request_redraw();
+                        return Ok(());
+                    }
+                }
+            }
             UiAction::SetLineEnding(ending) => {
                 self.session
                     .model
@@ -690,6 +746,197 @@ impl WispApp {
         Ok(())
     }
 
+    fn apply_todo_action(&mut self, action: TodoAction) -> Result<()> {
+        self.shell.all_blocks_selected = false;
+        self.shell.editor_focused = true;
+        if !matches!(
+            action,
+            TodoAction::RequestDeleteItem { .. }
+                | TodoAction::ConfirmDeleteItem { .. }
+                | TodoAction::RequestClearCompleted { .. }
+                | TodoAction::ConfirmClearCompleted { .. }
+                | TodoAction::CancelDelete
+        ) {
+            self.shell.clear_pending_todo_delete();
+        }
+        match action {
+            TodoAction::FocusInput { block_index } => {
+                self.commit_active_todo_edit()?;
+                self.cancel_ime_composition();
+                self.session.model.select_block(block_index)?;
+                if let Some(block_id) = self.current_doc_block_id(block_index) {
+                    self.shell.todo_input_focus_add(block_id, block_index);
+                }
+            }
+            TodoAction::SetFilter {
+                block_index,
+                filter,
+            } => {
+                self.commit_active_todo_edit()?;
+                if let Some(block_id) = self.current_doc_block_id(block_index) {
+                    self.shell.set_todo_filter(&block_id, filter);
+                }
+            }
+            TodoAction::ToggleBucket {
+                block_index,
+                bucket,
+            } => {
+                self.commit_active_todo_edit()?;
+                if let Some(block_id) = self.current_doc_block_id(block_index) {
+                    let doc_index = self.session.model.workspace().current_document_index;
+                    let has_open = self
+                        .session
+                        .model
+                        .todo_list_for_block(doc_index, block_index)
+                        .is_some_and(|list| {
+                            list.bucket_has_open_today(todo_bucket_to_core(bucket))
+                        });
+                    self.shell.toggle_todo_bucket(&block_id, bucket, has_open);
+                }
+            }
+            TodoAction::ToggleItem {
+                block_index,
+                item_index,
+            } => {
+                self.commit_active_todo_edit()?;
+                let _ = self.session.model.mutate_todo_block(block_index, |list| {
+                    let Some(id) = list.items.get(item_index).map(|item| item.id.clone()) else {
+                        return false;
+                    };
+                    list.toggle_item_now(&id)
+                })?;
+            }
+            TodoAction::StartEditItem {
+                block_index,
+                item_index,
+            } => {
+                self.commit_active_todo_edit()?;
+                self.cancel_ime_composition();
+                self.session.model.select_block(block_index)?;
+                let doc_index = self.session.model.workspace().current_document_index;
+                if let (Some(block_id), Some(initial_text)) = (
+                    self.current_doc_block_id(block_index),
+                    self.session
+                        .model
+                        .todo_list_for_block(doc_index, block_index)
+                        .and_then(|list| list.items.get(item_index).map(|i| i.text.clone())),
+                ) {
+                    self.shell.todo_input_start_edit(
+                        block_id,
+                        block_index,
+                        item_index,
+                        initial_text,
+                    );
+                }
+            }
+            TodoAction::RequestDeleteItem {
+                block_index,
+                item_index,
+            } => {
+                self.commit_active_todo_edit()?;
+                if let Some(block_id) = self.current_doc_block_id(block_index) {
+                    self.shell
+                        .request_delete_todo_item(block_id, block_index, item_index);
+                }
+            }
+            TodoAction::ConfirmDeleteItem {
+                block_index,
+                item_index,
+            } => {
+                self.shell.clear_pending_todo_delete();
+                self.cancel_active_todo_edit_if_matching(block_index, item_index);
+                let _ = self.session.model.mutate_todo_block(block_index, |list| {
+                    let Some(id) = list.items.get(item_index).map(|item| item.id.clone()) else {
+                        return false;
+                    };
+                    list.delete_item(&id)
+                })?;
+            }
+            TodoAction::MoveToToday {
+                block_index,
+                item_index,
+            } => {
+                self.commit_active_todo_edit()?;
+                let _ = self.session.model.mutate_todo_block(block_index, |list| {
+                    let Some(id) = list.items.get(item_index).map(|item| item.id.clone()) else {
+                        return false;
+                    };
+                    list.move_to_today_now(&id)
+                })?;
+            }
+            TodoAction::RequestClearCompleted { block_index } => {
+                self.commit_active_todo_edit()?;
+                if let Some(block_id) = self.current_doc_block_id(block_index) {
+                    self.shell
+                        .request_clear_todo_completed(block_id, block_index);
+                }
+            }
+            TodoAction::ConfirmClearCompleted { block_index } => {
+                self.shell.clear_pending_todo_delete();
+                self.commit_active_todo_edit()?;
+                let _ = self
+                    .session
+                    .model
+                    .mutate_todo_block(block_index, |list| list.clear_completed() > 0)?;
+            }
+            TodoAction::CancelDelete => {
+                self.shell.clear_pending_todo_delete();
+            }
+        }
+        self.reset_caret();
+        self.request_redraw();
+        Ok(())
+    }
+
+    pub(super) fn commit_active_todo_edit(&mut self) -> Result<()> {
+        let Some(input) = self.shell.todo_input_state().cloned() else {
+            return Ok(());
+        };
+        if let TodoInputTarget::Edit {
+            block_id,
+            block_index,
+            item_index,
+        } = input.target
+        {
+            self.shell.todo_input_cancel();
+            if self.current_doc_block_id(block_index).as_deref() != Some(block_id.as_str()) {
+                return Ok(());
+            }
+            let _ = self.session.model.mutate_todo_block(block_index, |list| {
+                let Some(id) = list.items.get(item_index).map(|item| item.id.clone()) else {
+                    return false;
+                };
+                list.update_item_text(&id, &input.text)
+            })?;
+        }
+        Ok(())
+    }
+
+    fn cancel_active_todo_edit_if_matching(&mut self, block_index: usize, item_index: usize) {
+        let matches = self.shell.todo_input_state().is_some_and(|input| {
+            matches!(
+                input.target,
+                TodoInputTarget::Edit {
+                    block_index: b,
+                    item_index: i,
+                    ..
+                } if b == block_index && i == item_index
+            )
+        });
+        if matches {
+            self.shell.todo_input_cancel();
+        }
+    }
+
+    fn current_doc_block_id(&self, block_index: usize) -> Option<String> {
+        self.session
+            .model
+            .workspace()
+            .current_document()
+            .and_then(|doc| doc.blocks.get(block_index))
+            .map(|b| b.id.clone())
+    }
+
     fn apply_tool_outcome(&mut self, outcome: super::tools::ToolKeyOutcome) {
         if let Some(copy_text) = outcome.copy_to_clipboard {
             if let Ok(cb) = self.clipboard_mut() {
@@ -708,5 +955,13 @@ impl WispApp {
             wisp_ui::ToolKind::Jwt => self.tools.jwt.recompute(),
             _ => {}
         }
+    }
+}
+
+fn todo_bucket_to_core(bucket: TodoBucket) -> wisp_core::TodoTimeBucket {
+    match bucket {
+        TodoBucket::Today => wisp_core::TodoTimeBucket::Today,
+        TodoBucket::Yesterday => wisp_core::TodoTimeBucket::Yesterday,
+        TodoBucket::Earlier => wisp_core::TodoTimeBucket::Earlier,
     }
 }

@@ -27,9 +27,10 @@ use super::common::{
     centered_baseline, draw_elided, draw_hover, draw_outline, hovered, push_clipped_hit,
 };
 use super::tabs::document_is_open;
+use super::todo_block::{draw_todo_block, todo_block_height};
 use super::DrawOutput;
 
-const BLOCK_SIDE_PAD: f32 = 14.0;
+pub(super) const BLOCK_SIDE_PAD: f32 = 14.0;
 const GUTTER_LEFT_PAD: f32 = 8.0;
 const NUMBER_TEXT_GAP: f32 = 11.0;
 const DIGITS: [&str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
@@ -101,16 +102,16 @@ fn wrapped_row_count(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct EditorColumns {
-    number_right: f32,
-    text_left: f32,
+pub(super) struct EditorColumns {
+    pub(super) number_right: f32,
+    pub(super) text_left: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct EditorMetrics {
-    font_size: f32,
-    line_height: f32,
-    number_font_size: f32,
+    pub(super) font_size: f32,
+    pub(super) line_height: f32,
+    pub(super) number_font_size: f32,
 }
 
 impl EditorMetrics {
@@ -211,7 +212,7 @@ fn block_fill(palette: &Palette, block_index: usize) -> Color {
     }
 }
 
-fn block_gutter_rects(
+pub(super) fn block_gutter_rects(
     block: Rect,
     columns: EditorColumns,
     show_line_numbers: bool,
@@ -537,34 +538,54 @@ pub(super) fn draw_blocks(
     let wrap_width = (text_clip.w - BLOCK_SIDE_PAD).max(1.0);
 
     let mut block_layouts = Vec::with_capacity(line_counts.len());
+    let mut todo_views = Vec::with_capacity(line_counts.len());
+    let mut block_heights = Vec::with_capacity(line_counts.len());
     for (block_index, &line_count) in line_counts.iter().enumerate() {
         let active = block_index == document.current_block_index;
-        let wrap_layout = if let Some(block) = model.block(document_index, block_index) {
-            if state.is_block_collapsed(block.id) {
-                BlockWrapLayout {
-                    visual_rows: 1,
-                    row_offsets: None,
+        let block_opt = model.block(document_index, block_index);
+        let collapsed = block_opt.is_some_and(|block| state.is_block_collapsed(block.id));
+        let todo_view = if !collapsed {
+            block_opt.and_then(|block| {
+                if block
+                    .language
+                    .trim()
+                    .eq_ignore_ascii_case(crate::state::TODO_LANGUAGE_HINT)
+                {
+                    model.todo_block_view(document_index, block_index)
+                } else {
+                    None
                 }
-            } else {
-                compute_block_wrap_layout(
-                    frame, block, active, line_count, editor, state, options, metrics, wrap_width,
-                )
+            })
+        } else {
+            None
+        };
+        let wrap_layout = if todo_view.is_some() || collapsed {
+            BlockWrapLayout {
+                visual_rows: 1,
+                row_offsets: None,
             }
+        } else if let Some(block) = block_opt {
+            compute_block_wrap_layout(
+                frame, block, active, line_count, editor, state, options, metrics, wrap_width,
+            )
         } else {
             BlockWrapLayout {
                 visual_rows: line_count.max(1),
                 row_offsets: None,
             }
         };
+        let height = if let (Some(block), Some(view)) = (block_opt, todo_view.as_ref()) {
+            todo_block_height(block.id, view, metrics, state)
+        } else {
+            block_height(wrap_layout.visual_rows, metrics)
+        };
         block_layouts.push(wrap_layout);
+        todo_views.push(todo_view);
+        block_heights.push(height);
     }
 
     let new_block_height = new_block_height(metrics);
-    let content_height = block_layouts
-        .iter()
-        .map(|wrap| block_height(wrap.visual_rows, metrics))
-        .sum::<f32>()
-        + new_block_height;
+    let content_height = block_heights.iter().copied().sum::<f32>() + new_block_height;
     output.max_scroll_y = (content_height - viewport.h).max(0.0);
     let scroll = state.scroll_y.min(output.max_scroll_y).max(0.0);
     let scroll_x = if options.word_wrap {
@@ -586,11 +607,15 @@ pub(super) fn draw_blocks(
             };
             let active = block_index == document.current_block_index;
             let collapsed = state.is_block_collapsed(block.id);
-            let block_height = block_height(wrap_layout.visual_rows, metrics);
+            let todo_view = todo_views.get(block_index).and_then(Option::as_ref);
+            let block_height = block_heights
+                .get(block_index)
+                .copied()
+                .unwrap_or_else(|| block_height(wrap_layout.visual_rows, metrics));
             let block_rect = Rect::new(viewport.x, block_y, viewport.w, block_height);
 
             // Compute exact active caret content Y even if currently scrolled offscreen.
-            if active && !collapsed {
+            if active && !collapsed && todo_view.is_none() {
                 if let Some(editor) = editor {
                     let caret_line = editor.selection.end.line.min(line_count.saturating_sub(1));
                     let base_visual_row = wrap_layout
@@ -646,6 +671,8 @@ pub(super) fn draw_blocks(
                     draw_collapsed_block_summary(
                         frame,
                         layout,
+                        model,
+                        document_index,
                         block,
                         block_index,
                         active,
@@ -657,6 +684,30 @@ pub(super) fn draw_blocks(
                         palette,
                         viewport,
                         &mut output.hits,
+                    );
+                } else if let Some(todo_view) = todo_view {
+                    push_clipped_hit(
+                        &mut output.hits,
+                        block_rect,
+                        viewport,
+                        HitTarget::SelectBlock(block_index),
+                    );
+                    draw_todo_block(
+                        frame,
+                        layout,
+                        block,
+                        block_index,
+                        todo_view,
+                        block_rect,
+                        columns,
+                        metrics,
+                        options.show_line_numbers,
+                        block_background,
+                        palette,
+                        viewport,
+                        state,
+                        &mut output.hits,
+                        &mut output.caret_rect,
                     );
                 } else {
                     push_clipped_hit(
@@ -732,9 +783,25 @@ pub(super) fn draw_blocks(
 
         let new_block = Rect::new(viewport.x, block_y, viewport.w, new_block_height);
         if new_block.bottom() > viewport.y && new_block.y < viewport.bottom() {
-            draw_hover(frame, new_block, state, palette, 0.0);
             let plus_size = (metrics.font_size * 0.62).clamp(8.0, 12.0);
             let label_font_size = layout.metrics.ui_font_small.min(metrics.font_size);
+            let todo_label = "+ 待办块";
+            let todo_btn_w = frame.measure(FontKind::Ui, label_font_size, todo_label) + 16.0;
+            let todo_btn = if viewport.w > todo_btn_w + 180.0 {
+                let btn_h = (new_block.h - 4.0).max(18.0);
+                Some(Rect::new(
+                    new_block.right() - BLOCK_SIDE_PAD - todo_btn_w,
+                    new_block.y + (new_block.h - btn_h) / 2.0,
+                    todo_btn_w,
+                    btn_h,
+                ))
+            } else {
+                None
+            };
+            let todo_btn_hovered = todo_btn.is_some_and(|rect| hovered(state, rect));
+            if !todo_btn_hovered {
+                draw_hover(frame, new_block, state, palette, 0.0);
+            }
             let (plus_x, label_x) = if let Some((gutter, _)) =
                 block_gutter_rects(new_block, columns, options.show_line_numbers)
             {
@@ -780,6 +847,26 @@ pub(super) fn draw_blocks(
                 viewport,
             );
             push_clipped_hit(&mut output.hits, new_block, viewport, HitTarget::NewBlock);
+            if let Some(btn) = todo_btn {
+                if todo_btn_hovered {
+                    frame.rect_clipped(btn, palette.hover, RADIUS_ROW, viewport);
+                }
+                let todo_baseline = centered_baseline(frame, FontKind::Ui, label_font_size, btn);
+                frame.text(
+                    FontKind::Ui,
+                    label_font_size,
+                    btn.x + 8.0,
+                    todo_baseline,
+                    todo_label,
+                    if todo_btn_hovered {
+                        palette.accent
+                    } else {
+                        palette.text_dim
+                    },
+                    viewport,
+                );
+                push_clipped_hit(&mut output.hits, btn, viewport, HitTarget::NewTodoBlock);
+            }
         }
     });
 
@@ -793,6 +880,8 @@ pub(super) fn draw_blocks(
 fn draw_collapsed_block_summary(
     frame: &mut Painter<'_, '_>,
     layout: &Layout,
+    model: &dyn UiModel,
+    document_index: usize,
     block: BlockView<'_>,
     block_index: usize,
     active: bool,
@@ -845,8 +934,25 @@ fn draw_collapsed_block_summary(
     );
     x = badge.right() + layout.metrics.scale(8.0);
 
-    // Line count indicator
-    let count_label = format!("{line_count} 行");
+    let todo_view = block
+        .language
+        .trim()
+        .eq_ignore_ascii_case(crate::state::TODO_LANGUAGE_HINT)
+        .then(|| model.todo_block_view(document_index, block_index))
+        .flatten();
+
+    // Count indicator (todo progress or line count)
+    let count_label = if let Some(view) = &todo_view {
+        let total = view.items.len();
+        if total == 0 {
+            "暂无待办".to_owned()
+        } else {
+            let done = view.items.iter().filter(|item| item.done).count();
+            format!("已完成 {done}/{total}")
+        }
+    } else {
+        format!("{line_count} 行")
+    };
     let count_w = frame.measure(FontKind::Ui, badge_font, &count_label);
     let count_base = centered_baseline(frame, FontKind::Ui, badge_font, row);
     frame.text(
@@ -860,8 +966,17 @@ fn draw_collapsed_block_summary(
     );
     x += count_w + layout.metrics.scale(10.0);
 
-    // First non-empty line preview
-    let preview = collapsed_preview_line(block, active, editor);
+    // First non-empty line or first open todo preview
+    let preview = if let Some(view) = &todo_view {
+        view.items
+            .iter()
+            .find(|item| !item.done)
+            .or_else(|| view.items.first())
+            .map(|item| item.text.clone())
+            .unwrap_or_default()
+    } else {
+        collapsed_preview_line(block, active, editor)
+    };
     if !preview.is_empty() && x < row.right() {
         let preview_base = centered_baseline(frame, FontKind::Mono, metrics.font_size, row);
         draw_elided(
@@ -2120,6 +2235,31 @@ fn draw_empty_editor(
     }
 }
 
+fn block_rendered_height(
+    model: &dyn UiModel,
+    document_index: usize,
+    block_index: usize,
+    lines: usize,
+    metrics: EditorMetrics,
+    state: &ShellState,
+) -> f32 {
+    if let Some(block) = model.block(document_index, block_index) {
+        if state.is_block_collapsed(block.id) {
+            return block_height(1, metrics);
+        }
+        if block
+            .language
+            .trim()
+            .eq_ignore_ascii_case(crate::state::TODO_LANGUAGE_HINT)
+        {
+            if let Some(view) = model.todo_block_view(document_index, block_index) {
+                return todo_block_height(block.id, &view, metrics, state);
+            }
+        }
+    }
+    block_height(lines, metrics)
+}
+
 pub(crate) fn document_content_height(model: &dyn UiModel, state: &ShellState) -> f32 {
     let metrics = EditorMetrics::new(model.options());
     let Some(document_index) = model.active_document_index() else {
@@ -2136,7 +2276,10 @@ pub(crate) fn document_content_height(model: &dyn UiModel, state: &ShellState) -
         state,
     )
     .into_iter()
-    .map(|lines| block_height(lines, metrics))
+    .enumerate()
+    .map(|(block_index, lines)| {
+        block_rendered_height(model, document_index, block_index, lines, metrics, state)
+    })
     .sum::<f32>()
         + new_block_height(metrics)
 }
@@ -2151,8 +2294,11 @@ pub(crate) fn active_caret_content_rect(model: &dyn UiModel, state: &ShellState)
     let metrics = EditorMetrics::new(model.options());
     let preceding = block_line_counts(model, document_index, document, Some(editor), state)
         .into_iter()
+        .enumerate()
         .take(active)
-        .map(|lines| block_height(lines, metrics))
+        .map(|(block_index, lines)| {
+            block_rendered_height(model, document_index, block_index, lines, metrics, state)
+        })
         .sum::<f32>();
     let line = editor
         .selection
@@ -2191,6 +2337,13 @@ fn block_line_counts(
 pub(super) fn language_label(block: BlockView<'_>) -> Cow<'_, str> {
     if block.language.trim().eq_ignore_ascii_case("math") {
         return Cow::Borrowed("Math");
+    }
+    if block
+        .language
+        .trim()
+        .eq_ignore_ascii_case(crate::state::TODO_LANGUAGE_HINT)
+    {
+        return Cow::Borrowed("Todo");
     }
     let detected = Language::from_hint(block.language);
     let effective = if detected == Language::Unknown && !block.language.trim().is_empty() {

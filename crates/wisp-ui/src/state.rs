@@ -3,7 +3,7 @@
 //! Retained interaction state for the shell.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 use crate::layout::{Layout, ShellMetrics, DEFAULT_SIDEBAR_WIDTH};
@@ -13,7 +13,8 @@ use crate::renderer::{
 use crate::theme::{AppearanceMode, ThemeMode};
 use crate::{
     font_catalog, DiffPane, EditorOptions, HitRegion, HitTarget, IndentStyle, Rect, SettingsChoice,
-    SettingsPage, ThemeMode as PublicThemeMode, ToolKind, UiModel, UiRenderer, WindowOptions,
+    SettingsPage, ThemeMode as PublicThemeMode, TodoAction, TodoBucket, TodoFilter, ToolKind,
+    UiModel, UiRenderer, WindowOptions,
 };
 
 /// Mouse pointer cursor shape suggested by the shell for a window coordinate.
@@ -39,6 +40,59 @@ pub enum SidebarView {
     Search,
     /// Unified developer tools hub (e.g. dual-pane Text Diff).
     Tools,
+}
+
+/// Which input field inside a structured todo block currently owns keyboard focus.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TodoInputTarget {
+    /// Fixed top "+ 添加待办..." input bar of a todo block.
+    Add {
+        /// Stable block ID.
+        block_id: String,
+        /// Block index within the active document.
+        block_index: usize,
+    },
+    /// Inline editing field for an existing todo item.
+    Edit {
+        /// Stable block ID.
+        block_id: String,
+        /// Block index within the active document.
+        block_index: usize,
+        /// Backing item index in the block's todo list.
+        item_index: usize,
+    },
+}
+
+/// Pending inline delete confirmation inside a structured todo block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PendingTodoDelete {
+    /// Waiting for confirmation to delete a single item.
+    Item {
+        /// Stable block ID.
+        block_id: String,
+        /// Block index within the active document.
+        block_index: usize,
+        /// Backing item index in the block's todo list.
+        item_index: usize,
+    },
+    /// Waiting for confirmation to clear all completed items in a block.
+    ClearCompleted {
+        /// Stable block ID.
+        block_id: String,
+        /// Block index within the active document.
+        block_index: usize,
+    },
+}
+
+/// Active inline input state for a structured todo block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TodoInputState {
+    /// Target input (top add field or inline item edit).
+    pub target: TodoInputTarget,
+    /// Current draft text.
+    pub text: String,
+    /// Whether the entire draft text is selected.
+    pub all_selected: bool,
 }
 
 /// Active inline note rename state in the sidebar.
@@ -1071,12 +1125,13 @@ pub(crate) struct LanguageChoice {
 
 pub(crate) const AUTO_LANGUAGE_HINT: &str = "auto";
 pub(crate) const MATH_LANGUAGE_HINT: &str = "math";
+pub(crate) const TODO_LANGUAGE_HINT: &str = "todo";
 
-/// Auto, plain text, Math, and the complete pinned WinC language catalog.
+/// Auto, plain text, Math, Todo, and the complete pinned WinC language catalog.
 pub(crate) fn language_choices() -> &'static [LanguageChoice] {
     static CHOICES: OnceLock<Vec<LanguageChoice>> = OnceLock::new();
     CHOICES.get_or_init(|| {
-        let mut choices = Vec::with_capacity(wisp_syntax::Language::supported().len() + 3);
+        let mut choices = Vec::with_capacity(wisp_syntax::Language::supported().len() + 4);
         choices.push(LanguageChoice {
             label: "Auto",
             hint: AUTO_LANGUAGE_HINT,
@@ -1090,6 +1145,11 @@ pub(crate) fn language_choices() -> &'static [LanguageChoice] {
         choices.push(LanguageChoice {
             label: "Math",
             hint: MATH_LANGUAGE_HINT,
+            language: None,
+        });
+        choices.push(LanguageChoice {
+            label: "Todo",
+            hint: TODO_LANGUAGE_HINT,
             language: None,
         });
         choices.extend(
@@ -1112,6 +1172,11 @@ pub(crate) fn language_hint_matches(active: &str, candidate: &str) -> bool {
     {
         return true;
     }
+    if active.trim().eq_ignore_ascii_case(TODO_LANGUAGE_HINT)
+        && candidate.trim().eq_ignore_ascii_case(TODO_LANGUAGE_HINT)
+    {
+        return true;
+    }
     let active_language = wisp_syntax::Language::from_hint(active);
     active_language != wisp_syntax::Language::Unknown
         && wisp_syntax::Language::from_hint(candidate) == active_language
@@ -1131,6 +1196,10 @@ pub(crate) fn filtered_language_choices(query: &str) -> Vec<LanguageChoice> {
                 || choice.hint.to_ascii_lowercase().contains(&normalized_query)
                 || (choice.hint == MATH_LANGUAGE_HINT
                     && ["calc", "calculator", "计算", "算术"]
+                        .iter()
+                        .any(|alias| alias.contains(&normalized_query)))
+                || (choice.hint == TODO_LANGUAGE_HINT
+                    && ["todo", "task", "tasks", "checklist", "待办", "清单"]
                         .iter()
                         .any(|alias| alias.contains(&normalized_query)))
                 || choice.language.is_some_and(|language| {
@@ -1255,6 +1324,10 @@ pub struct ShellState {
     pub(crate) settings: SettingsState,
     pub(crate) find: FindState,
     collapsed_blocks: HashSet<String>,
+    todo_filters: HashMap<String, TodoFilter>,
+    todo_bucket_overrides: HashMap<(String, TodoBucket), bool>,
+    pub(crate) todo_input: Option<TodoInputState>,
+    pub(crate) pending_todo_delete: Option<PendingTodoDelete>,
 }
 
 impl ShellState {
@@ -1316,6 +1389,10 @@ impl ShellState {
             settings: SettingsState::default(),
             find: FindState::default(),
             collapsed_blocks: HashSet::new(),
+            todo_filters: HashMap::new(),
+            todo_bucket_overrides: HashMap::new(),
+            todo_input: None,
+            pending_todo_delete: None,
         }
     }
 
@@ -2308,6 +2385,15 @@ impl ShellState {
             self.pending_delete_document = None;
             return true;
         }
+        if self.pending_todo_delete.is_some() {
+            self.pending_todo_delete = None;
+            return true;
+        }
+        if self.todo_input.is_some() {
+            self.todo_input = None;
+            self.clear_preedit();
+            return true;
+        }
         false
     }
 
@@ -2545,6 +2631,218 @@ impl ShellState {
                 self.collapsed_blocks.insert(id.clone());
             }
         }
+    }
+
+    /// Active time-bucket filter for a structured todo block.
+    pub fn todo_filter(&self, block_id: &str) -> TodoFilter {
+        self.todo_filters
+            .get(block_id)
+            .copied()
+            .unwrap_or(TodoFilter::All)
+    }
+
+    /// Set the active time-bucket filter for a structured todo block.
+    pub fn set_todo_filter(&mut self, block_id: &str, filter: TodoFilter) {
+        if filter == TodoFilter::All {
+            self.todo_filters.remove(block_id);
+        } else {
+            self.todo_filters.insert(block_id.to_owned(), filter);
+        }
+    }
+
+    /// Whether a creation-date bucket is expanded in a structured todo block.
+    ///
+    /// Without an explicit user override: `Today` and `Yesterday` default to expanded,
+    /// while `Earlier` defaults to expanded only when it contains open items (and collapsed
+    /// when every item in `Earlier` is already completed).
+    pub fn todo_bucket_expanded(
+        &self,
+        block_id: &str,
+        bucket: TodoBucket,
+        has_open_items: bool,
+    ) -> bool {
+        if let Some(&expanded) = self
+            .todo_bucket_overrides
+            .get(&(block_id.to_owned(), bucket))
+        {
+            return expanded;
+        }
+        match bucket {
+            TodoBucket::Today | TodoBucket::Yesterday => true,
+            TodoBucket::Earlier => has_open_items,
+        }
+    }
+
+    /// Toggle expansion for a creation-date bucket in a structured todo block.
+    pub fn toggle_todo_bucket(
+        &mut self,
+        block_id: &str,
+        bucket: TodoBucket,
+        has_open_items: bool,
+    ) -> bool {
+        let next = !self.todo_bucket_expanded(block_id, bucket, has_open_items);
+        self.todo_bucket_overrides
+            .insert((block_id.to_owned(), bucket), next);
+        next
+    }
+
+    /// Whether any todo block input (top add field or inline item edit) is currently focused.
+    pub fn todo_input_is_active(&self) -> bool {
+        self.todo_input.is_some()
+    }
+
+    /// Borrow the active todo block input state, if any.
+    pub fn todo_input_state(&self) -> Option<&TodoInputState> {
+        self.todo_input.as_ref()
+    }
+
+    /// Focus the fixed top "+ 添加待办..." input field of a todo block.
+    pub fn todo_input_focus_add(&mut self, block_id: impl Into<String>, block_index: usize) {
+        let block_id = block_id.into();
+        if let Some(existing) = &mut self.todo_input {
+            if let TodoInputTarget::Add {
+                block_id: existing_id,
+                block_index: existing_index,
+            } = &mut existing.target
+            {
+                if *existing_id == block_id {
+                    *existing_index = block_index;
+                    existing.all_selected = false;
+                    return;
+                }
+            }
+        }
+        self.todo_input = Some(TodoInputState {
+            target: TodoInputTarget::Add {
+                block_id,
+                block_index,
+            },
+            text: String::new(),
+            all_selected: false,
+        });
+        self.search_focused = false;
+        self.find.focused = false;
+        self.clear_preedit();
+    }
+
+    /// Begin inline editing of an existing todo item.
+    pub fn todo_input_start_edit(
+        &mut self,
+        block_id: impl Into<String>,
+        block_index: usize,
+        item_index: usize,
+        initial_text: impl Into<String>,
+    ) {
+        self.todo_input = Some(TodoInputState {
+            target: TodoInputTarget::Edit {
+                block_id: block_id.into(),
+                block_index,
+                item_index,
+            },
+            text: initial_text.into(),
+            all_selected: false,
+        });
+        self.search_focused = false;
+        self.find.focused = false;
+        self.clear_preedit();
+    }
+
+    /// Insert text into the active todo input field.
+    pub fn todo_input_insert(&mut self, text: &str) -> bool {
+        let Some(input) = &mut self.todo_input else {
+            return false;
+        };
+        let sanitized: String = text
+            .chars()
+            .filter(|ch| *ch != '\r' && *ch != '\n')
+            .collect();
+        if sanitized.is_empty() {
+            return false;
+        }
+        if input.all_selected {
+            input.text.clear();
+            input.all_selected = false;
+        }
+        input.text.push_str(&sanitized);
+        true
+    }
+
+    /// Delete one character (or the full selection) from the active todo input field.
+    pub fn todo_input_backspace(&mut self) -> bool {
+        let Some(input) = &mut self.todo_input else {
+            return false;
+        };
+        if input.all_selected {
+            input.text.clear();
+            input.all_selected = false;
+            return true;
+        }
+        input.text.pop().is_some()
+    }
+
+    /// Select all text in the active todo input field.
+    pub fn todo_input_select_all(&mut self) -> bool {
+        let Some(input) = &mut self.todo_input else {
+            return false;
+        };
+        if input.text.is_empty() {
+            return false;
+        }
+        input.all_selected = true;
+        true
+    }
+
+    /// Cancel and clear the active todo input focus.
+    pub fn todo_input_cancel(&mut self) -> bool {
+        let had = self.todo_input.take().is_some();
+        if had {
+            self.clear_preedit();
+        }
+        had
+    }
+
+    /// Clear draft text while keeping the top add field focused for rapid multi-item entry.
+    pub fn todo_input_clear_text(&mut self) {
+        if let Some(input) = &mut self.todo_input {
+            input.text.clear();
+            input.all_selected = false;
+        }
+    }
+
+    /// Active pending delete/clear confirmation inside a todo block, if any.
+    pub fn pending_todo_delete(&self) -> Option<&PendingTodoDelete> {
+        self.pending_todo_delete.as_ref()
+    }
+
+    /// Enter inline confirmation state for deleting one todo item.
+    pub fn request_delete_todo_item(
+        &mut self,
+        block_id: impl Into<String>,
+        block_index: usize,
+        item_index: usize,
+    ) {
+        self.pending_todo_delete = Some(PendingTodoDelete::Item {
+            block_id: block_id.into(),
+            block_index,
+            item_index,
+        });
+    }
+
+    /// Enter inline confirmation state for clearing completed items in a todo block.
+    pub fn request_clear_todo_completed(
+        &mut self,
+        block_id: impl Into<String>,
+        block_index: usize,
+    ) {
+        self.pending_todo_delete = Some(PendingTodoDelete::ClearCompleted {
+            block_id: block_id.into(),
+            block_index,
+        });
+    }
+
+    /// Clear any pending todo delete/clear confirmation.
+    pub fn clear_pending_todo_delete(&mut self) -> bool {
+        self.pending_todo_delete.take().is_some()
     }
 
     /// Whether the floating in-block find/replace bar is visible.
@@ -3138,7 +3436,9 @@ impl ShellState {
                 | HitTarget::FocusSettingsSearch
                 | HitTarget::FocusLanguageSearch
                 | HitTarget::FindFocusQuery
-                | HitTarget::FindFocusReplace,
+                | HitTarget::FindFocusReplace
+                | HitTarget::Todo(TodoAction::FocusInput { .. })
+                | HitTarget::Todo(TodoAction::StartEditItem { .. }),
             ) => CursorKind::Text,
             Some(HitTarget::EditorGutter { .. }) => CursorKind::Default,
             Some(_) => CursorKind::Pointer,
@@ -3213,6 +3513,7 @@ fn is_editor_action(action: HitTarget) -> bool {
         HitTarget::SelectDocument(_)
             | HitTarget::SelectBlock(_)
             | HitTarget::NewBlock
+            | HitTarget::NewTodoBlock
             | HitTarget::EditorPosition { .. }
             | HitTarget::EditorGutter { .. }
             | HitTarget::SelectSearchResult(_)
@@ -3245,10 +3546,11 @@ mod tests {
     #[test]
     fn language_choices_cover_all_71_unique_rules_after_auto_and_text() {
         let choices = language_choices();
-        assert_eq!(choices.len(), 74);
+        assert_eq!(choices.len(), 75);
         assert_eq!(choices[0].hint, AUTO_LANGUAGE_HINT);
         assert_eq!(choices[1].hint, Language::Text.canonical_id());
         assert_eq!(choices[2].hint, MATH_LANGUAGE_HINT);
+        assert_eq!(choices[3].hint, TODO_LANGUAGE_HINT);
         assert_eq!(Language::supported().len(), 71);
         assert_eq!(
             choices
@@ -3256,10 +3558,10 @@ mod tests {
                 .map(|choice| choice.hint)
                 .collect::<HashSet<_>>()
                 .len(),
-            74
+            75
         );
         assert_eq!(
-            choices[3..]
+            choices[4..]
                 .iter()
                 .map(|choice| choice.hint)
                 .collect::<Vec<_>>(),

@@ -16,6 +16,7 @@ pub mod config;
 pub mod document;
 pub mod error;
 pub mod storage;
+pub mod todo;
 pub mod workspace;
 
 pub use block::{Block, LanguageMode};
@@ -23,4 +24,5 @@ pub use config::Config;
 pub use document::Document;
 pub use error::{Error, Result};
 pub use storage::{SaveStats, Storage, WorkspaceSave};
+pub use todo::{is_todo_language, TodoItem, TodoList, TodoTimeBucket, TODO_LANGUAGE_HINT};
 pub use workspace::Workspace;

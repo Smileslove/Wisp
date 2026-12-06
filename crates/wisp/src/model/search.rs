@@ -153,6 +153,28 @@ impl AppModel {
                 self.workspace.documents.iter().enumerate()
             {
                 for (block_index, block) in document.blocks.iter().enumerate() {
+                    if wisp_core::is_todo_language(&block.language) {
+                        let raw = if block.id == active_id && self.active_unsynced {
+                            self.editor()?.get_content()
+                        } else {
+                            block.content.clone()
+                        };
+                        let todo = wisp_core::TodoList::from_storage_str(&raw);
+                        for (line, text) in todo.searchable_lines().into_iter().enumerate() {
+                            search_line(
+                                &mut results,
+                                query,
+                                document_index,
+                                block_index,
+                                line,
+                                text,
+                            );
+                            if results.len() == 100 {
+                                break 'documents;
+                            }
+                        }
+                        continue;
+                    }
                     if block.id == active_id {
                         for (line, text) in self.editor()?.content.lines().enumerate() {
                             search_line(
