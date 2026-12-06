@@ -23,7 +23,7 @@
 
 **Wisp** is a local-first, keyboard-first native desktop workbench built for developers. It lives quietly in your menu bar / system tray and appears instantly over any desktop or fullscreen Space with a global shortcut; once you're done jotting or copying, clicking away dismisses it automatically — or click the top-right pin to keep it always on top.
 
-Unlike traditional note-taking apps, Wisp is designed around fragmented developer workflows: **multi-language code blocks inside a single note, live inline Math blocks, built-in zero-dependency offline code formatting across 15 languages, command-palette text transforms, 6 curated themes, and a Pro-grade Split / Unified text diff workbench** — all rendered natively in pure Rust with zero Electron, fast startup, and minimal memory footprint.
+Unlike traditional note-taking apps, Wisp is designed around fragmented developer workflows: **multi-language code blocks inside a single note, structured time-grouped Todo blocks, live inline Math blocks, built-in zero-dependency offline code formatting across 15 languages, 6 curated themes with Follow System mode, and a 7-utility Developer Toolbox (Pro Text Diff, Text Processing, Codec & Hash, Time & Cron, JWT, URL, Regex)** — all rendered natively in pure Rust with zero Electron, fast startup, and minimal memory footprint.
 
 ---
 
@@ -35,19 +35,25 @@ Unlike traditional note-taking apps, Wisp is designed around fragmented develope
   <img src="assets/screenshots/workspace-dark.png" alt="Wisp Dark Workspace" width="100%" />
 </p>
 
-### Developer Toolbox · Pro-Grade Live Text Diff (Split / Unified)
+### Structured Todo Block · Automatic Today / Yesterday / Earlier Grouping
 
 <p align="center">
-  <img src="assets/screenshots/tools-diff-light.png" alt="Wisp Text Diff Tool" width="100%" />
+  <img src="assets/screenshots/todo-block-dark.png" alt="Wisp Structured Todo Block" width="100%" />
 </p>
 
-### Command Palette (`⌘K`) & Light Theme
+### Developer Toolbox · Pro-Grade Live Text Diff & 7 Built-In Utilities
+
+<p align="center">
+  <img src="assets/screenshots/tools-diff-light.png" alt="Wisp Developer Toolbox" width="100%" />
+</p>
+
+### Appearance Settings & Light Theme
 
 <table>
   <tr>
     <td width="50%">
-      <img src="assets/screenshots/command-palette-dark.png" alt="Wisp Command Palette" width="100%" />
-      <p align="center"><sub>Command Palette: fuzzy search, live timestamp preview, and text transforms</sub></p>
+      <img src="assets/screenshots/settings-appearance-dark.png" alt="Wisp Appearance Settings" width="100%" />
+      <p align="center"><sub>Appearance Settings: Follow System / Light / Dark mode with 6 live theme preview cards</sub></p>
     </td>
     <td width="50%">
       <img src="assets/screenshots/workspace-light.png" alt="Wisp Light Workspace" width="100%" />
@@ -67,7 +73,11 @@ Unlike traditional note-taking apps, Wisp is designed around fragmented develope
 
 * **Multi-Block Mixed-Language Notes**
   * Each note is composed of seamless vertical blocks — assign a language per block or leave it on `Auto` for automatic detection (**31 languages** detected via a three-stage funnel engine, plus **70+ languages** for syntax highlighting).
-  * Compact zero-gap block layout with customizable editor line height, block folding, reordering, one-click copy, quick delete, cross-block navigation, two-stage Select All (current block first, then all blocks), adaptive line numbers, and word wrap.
+  * Compact zero-gap block layout with rainbow brackets, matching bracket highlight, same-word selection highlight, language-aware commenting (`⌘/` / `Ctrl+/`), selection auto-wrapping, font zoom, block context menus, folding, one-click copy, quick delete, cross-block navigation, two-stage Select All, adaptive line numbers, and word wrap.
+
+* **Structured Time-Grouped Todo Blocks (`Todo`)**
+  * Create a dedicated todo block via `+ 待办块` or switch any block to `Todo` — tasks are automatically grouped by creation date into **Today / Yesterday / Earlier** with completed items sinking to the bottom.
+  * Features a pinned top add bar with full IME support, inline editing, bucket filtering, **"Move to Today"** for earlier open tasks, two-step confirmation for deleting items or clearing completed tasks, and seamless Markdown bidirectional migration.
 
 * **Built-In Pure-Rust Offline Code Formatting (`⇧⌥F` / `Shift+Alt+F`)**
   * Supports full-block and **selection-scoped** formatting with zero external CLIs, no network calls, and no heavy runtime dependencies across **15 languages**:
@@ -77,18 +87,20 @@ Unlike traditional note-taking apps, Wisp is designed around fragmented develope
     * **Markup**: XML, HTML, SVG
     * **Stylesheets**: CSS, SCSS, Less
 
-* **6 Curated Built-In Themes**
-  * Token-derived theme architecture shipping **3 Light themes** (`Light`, `Paper`, `Mist`) and **3 Dark themes** (`Dark`, `Charcoal`, `Slate`), switchable live from Settings.
+* **6 Curated Themes & Follow System Appearance**
+  * Token-derived theme architecture shipping **3 Light themes** (`Light`, `Paper`, `Mist`) and **3 Dark themes** (`Dark`, `Charcoal`, `Slate`), with **Follow System / Light / Dark** appearance modes and live mini window preview cards in Settings.
 
 * **Pure-Rust Live Math Blocks**
   * Switch any block to `Math` to evaluate line-by-line expressions with variable bindings, unit conversions (bytes / time), radix literals, and common math functions — with live inline results on the right.
 
-* **Developer Toolbox · Pro-Grade Text Diff**
-  * Dedicated toolbox view powered by a **Myers line-level + word-level** diff engine with live dual-pane editing, caret navigation, selections, IME input, and undo / redo.
-  * Supports **Split / Unified** view switching, 3px status gutters, tinted line-number columns, `+/-` indicators, 45° diagonal filler stripes, collapsible unchanged context, diff hunk jumping (`F7` / `⌥↓`), syntax highlighting, and a clickable 12px overview minimap.
-
-* **Command Palette & Quick Transforms (`⌘K` / `Ctrl+K`)**
-  * Run frequent developer transforms on the active selection or block: JSON pretty / minify / escape, Base64 / URL encode & decode, live Unix timestamp ↔ local date preview, sort / dedupe / reverse lines, UUID generation, and more — all single-step undoable.
+* **Developer Toolbox (7 Built-In Pure-Rust Utilities)**
+  * **Pro Text Diff**: Myers line-level + word-level diff engine with Split / Unified views, live dual-pane editing, IME support, undo/redo, collapsible context, hunk jumping (`F7` / `⌥↓`), syntax highlighting, and a clickable overview minimap.
+  * **Text Processing**: Deduplicate, sort, clean, and join lines for SQL / JSON.
+  * **Codec & Hash**: Base64, URL, Unicode, Hex encoding/decoding and cryptographic hashes.
+  * **Time & Cron**: Unix timestamp ↔ local date conversion and Cron schedule trigger preview.
+  * **JWT Inspector**: Offline Header / Payload decoding and expiration inspection.
+  * **URL Parser**: Interactive path and query parameter breakdown (with JSON view).
+  * **Regex Tester**: Live match highlighting, capture group inspection, and replacement preview.
 
 * **Local-First & Atomic Persistence**
   * All notes and settings live in your local application data directory, written atomically per block on a background thread. No accounts, no cloud lock-in.
@@ -108,7 +120,7 @@ Unlike traditional note-taking apps, Wisp is designed around fragmented develope
 
 ### Prebuilt Releases & Automated Packaging
 
-Pushing a semantic version tag matching `Cargo.toml` (e.g. `git tag v0.1.0 && git push origin v0.1.0`) triggers GitHub Actions [release.yml](.github/workflows/release.yml) to build and publish three-platform archives with `SHA256SUMS.txt`:
+Pushing a semantic version tag matching `Cargo.toml` (e.g. `git tag v0.2.0 && git push origin v0.2.0`) triggers GitHub Actions [release.yml](.github/workflows/release.yml) to build and publish three-platform archives with `SHA256SUMS.txt`:
 
 * **macOS (Apple Silicon / Intel)**: `Wisp-v<ver>-macos-arm64.dmg` / `.zip`, `Wisp-v<ver>-macos-x86_64.dmg` / `.zip`
 * **Windows (x64)**: `Wisp-v<ver>-windows-x86_64.zip` (includes `Wisp.exe`)
@@ -143,8 +155,9 @@ Built-in 2× Retina offscreen screenshot mode using the real native renderer wit
 ```sh
 cargo run -p wisp -- --preview target/preview-dark.png
 cargo run -p wisp -- --preview target/preview-light.png --light
+cargo run -p wisp -- --preview target/preview-todo.png --scene todo
 cargo run -p wisp -- --preview target/preview-diff.png --scene tools-diff --light
-cargo run -p wisp -- --preview target/preview-palette.png --scene palette
+cargo run -p wisp -- --preview target/preview-appearance.png --scene settings-appearance
 ```
 
 ---
@@ -154,10 +167,11 @@ cargo run -p wisp -- --preview target/preview-palette.png --scene palette
 | Action | macOS | Windows / Linux |
 | :--- | :--- | :--- |
 | Toggle floating window | Configurable in Settings (e.g. `⌥Space`) | Configurable in Settings |
-| Open Command Palette | `⌘K` | `Ctrl+K` |
 | New note | `⌘N` | `Ctrl+N` |
-| New block | `⌘⇧N` | `Ctrl+Shift+N` |
+| New block | `⌘↵` / `⌘⇧N` | `Ctrl+Enter` / `Ctrl+Shift+N` |
+| Toggle line comment | `⌘/` | `Ctrl+/` |
 | Format current block / selection | `⇧⌥F` | `Shift+Alt+F` |
+| Zoom editor font in / out / reset | `⌘=` / `⌘-` / `⌘0` | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |
 | Search all notes | `⌘F` | `Ctrl+F` |
 | Toggle sidebar | `⌘B` | `Ctrl+B` |
 | Undo / Redo | `⌘Z` / `⌘⇧Z` | `Ctrl+Z` / `Ctrl+Shift+Z` |
@@ -185,12 +199,12 @@ Wisp is organized as a modular Cargo workspace with static verification scripts 
 
 ```text
 crates/
-├── wisp/           Desktop entry point, event loop, tray, global hotkeys, Diff/Math/Palette integration
-├── wisp-core/      Block / Document / Workspace models, atomic persistence, and configuration
+├── wisp/           Desktop entry point, event loop, tray, global hotkeys, Diff/Math/Todo/Toolbox integration
+├── wisp-core/      Block / Document / Todo / Workspace models, atomic persistence, and configuration
 ├── wisp-editor/    Ropey-based editing engine, selection, undo stack, and narrow diff adapter
 ├── wisp-syntax/    70+ language definitions, 31-language three-stage Auto detection, semantic tokens
 ├── wisp-format/    Pure-Rust offline formatter registry (JSON/JSONC, SQL, Brace, Markup, CSS — 15 languages)
-├── wisp-tools/     Pure domain developer tools (Myers Diff, Math Block, Command Palette transforms)
+├── wisp-tools/     Pure domain developer tools (Diff, Math, Text, Codec/Hash, Time/Cron, JWT, URL, Regex)
 └── wisp-ui/        Native CPU renderer shell, dual-island layout, 6-theme token system, widgets & toolbox
 assets/             Pure SVG 1.1 vector icon sources, 1024px PNG, macOS .icns, and preview screenshots
 scripts/            Icon generation, macOS/release packaging, upstream verification & UI boundary checks

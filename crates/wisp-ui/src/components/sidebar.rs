@@ -716,23 +716,5 @@ fn draw_tools_sidebar(
             }
             y += row_h + metrics.scale(4.0);
         }
-
-        let upcoming = Rect::new(
-            layout.tree.x + metrics.scale(10.0),
-            y + metrics.scale(8.0),
-            (layout.tree.w - metrics.scale(20.0)).max(0.0),
-            metrics.scale(20.0),
-        );
-        draw_elided(
-            frame,
-            FontKind::Ui,
-            metrics.ui_font_small,
-            upcoming.x,
-            centered_baseline(frame, FontKind::Ui, metrics.ui_font_small, upcoming),
-            "后续扩展：正则 · JWT · Cron",
-            upcoming.w,
-            palette.text_dim,
-            layout.tree,
-        );
     });
 }

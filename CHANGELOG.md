@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-06
+
+### Added
+- **Structured Time-Grouped Todo Blocks (`Todo`)**: New block mode (`+ 待办块` or language `Todo`) that automatically groups items by creation date into **Today / Yesterday / Earlier**, sinks completed items to the bottom of each bucket, pins a top add bar with full IME support, supports inline editing, bucket filtering, **"Move to Today"** for earlier open items, two-step confirmation for item deletion and clearing completed items, clean Markdown bidirectional migration, and search indexing limited to task text.
+- **Expanded Developer Toolbox (7 Built-In Utilities)**: Added **Text Processing** (dedupe, sort, clean, SQL/JSON join), **Codec & Hash** (Base64, URL, Unicode, Hex, hashes), **Time & Cron** (timestamp conversion & Cron trigger preview), **JWT Inspector**, **URL Parser**, and **Regex Tester** alongside Pro Text Diff.
+- **Editor Highlighting & Coding Ergonomics**: Added rainbow brackets, matching bracket highlighting, same-word selection highlighting, language-aware line comment toggling (`⌘/` / `Ctrl+/`), unified indentation & selection auto-wrapping, and keyboard / wheel / pinch editor font zoom.
+- **Appearance Mode & Theme Preview Cards**: Added **Follow System / Light / Dark** appearance mode with live mini window preview cards for all 6 themes, plus a new **General** settings category organizing window and startup controls.
+
+### Changed
+- **Streamlined Block & Shell Interactions**: Replaced the Command Palette modal with a focused per-block context menu, removed floating up/down block reorder buttons and persistent bottom-left status notices, and enabled Backspace to remove empty blocks.
+- **Toolbox Sidebar Cleanup**: Removed the outdated upcoming-tools footnote now that Regex, JWT, and Cron are built in.
+
+### Fixed
+- **Selection, Alignment & Formatting Polish**: Eliminated the left selection gap between text and the line-number gutter, rendered multi-line and Select All highlights as seamless full-width bands, unified line-number and editor baseline alignment, aligned `+ New block` geometry with single-line blocks, preserved the active appearance mode when picking a theme card, and improved SQL comment detection and `CREATE TABLE` multi-column formatting.
+
 ## [0.1.0] - 2026-12-05
 
 Initial public release of **Wisp** — a local-first, keyboard-first pure-Rust native developer scratchpad & workbench for macOS, Windows, and Linux.

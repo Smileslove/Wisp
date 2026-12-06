@@ -11,6 +11,8 @@ pub enum PreviewScene {
     /// Normal notes layout.
     #[default]
     Notes,
+    /// Structured time-grouped todo block.
+    Todo,
     /// Search input and matching rows.
     Search,
     /// Language menu.
@@ -147,6 +149,7 @@ impl CliOptions {
                     scene_requested = true;
                     scene = match next_value(&mut args, "--scene")?.to_str() {
                         Some("notes") => PreviewScene::Notes,
+                        Some("todo") => PreviewScene::Todo,
                         Some("search") => PreviewScene::Search,
                         Some("language-menu") => PreviewScene::LanguageMenu,
                         Some("line-ending-menu") => PreviewScene::LineEndingMenu,
@@ -207,7 +210,7 @@ Options:\n\
   --data-dir PATH  Use an isolated note store (desktop mode only)\n\
   --preview PNG    Render the real shell offscreen without opening note storage\n\
   --light          Use the day theme for the preview\n\
-  --scene NAME     notes, search, tools-diff, language-menu, line-ending-menu,\n\
+  --scene NAME     notes, todo, search, tools-diff, language-menu, line-ending-menu,\n\
                    indent-menu, settings-appearance, settings-editor, settings-shortcuts,\n\
                    settings-search, settings-fonts, closed-tabs\n\
   --editor-font NAME  Preview editor font family\n\

@@ -8,7 +8,7 @@ use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
-use wisp_core::{Block, Config, Document, Workspace};
+use wisp_core::{Block, Config, Document, TodoList, Workspace, TODO_LANGUAGE_HINT};
 use wisp_tools::diff::{compute_diff, DiffOptions};
 use wisp_tools::math::{evaluate_math_block, MathBlockCache};
 use wisp_ui::{
@@ -39,6 +39,9 @@ pub fn render_preview(options: &PreviewOptions) -> Result<()> {
     }
     match options.scene {
         PreviewScene::Notes => {}
+        PreviewScene::Todo => {
+            model.select_document(2)?;
+        }
         PreviewScene::Search => {
             shell.focus_search();
             shell.search_insert("notes");
@@ -57,6 +60,7 @@ pub fn render_preview(options: &PreviewOptions) -> Result<()> {
         }
         PreviewScene::SettingsMenu => {
             shell.apply_local(UiAction::ToggleSettingsMenu);
+            shell.apply_local(UiAction::SelectSettingsPage(SettingsPage::Appearance));
         }
         PreviewScene::SettingsEditor => {
             shell.apply_local(UiAction::ToggleSettingsMenu);
@@ -166,7 +170,7 @@ fn preview_model() -> Result<AppModel> {
     let mut inbox = Document::new("Wisp 工作台");
     inbox.add_block(text_block(
         "markdown",
-        "## Wisp · 随叫随到的开发者浮窗\n\n快捷键一键呼出，点击其他应用自动隐去；右上角图钉可随时固定置顶。\n• 多块混合语言笔记 · 70+ 语言原生语法高亮\n• 离线格式化 (JSON / JS / TS / Markdown / TOML)",
+        "## Wisp v0.2 · 随叫随到的开发者浮窗\n\n快捷键一键呼出，点击其他应用自动隐去；右上角图钉可随时固定置顶。\n• 多块混合语言笔记 · 70+ 语言原生语法高亮 · 彩虹括号与同词高亮\n• 15 语言零依赖离线格式化 · 结构化时间分组待办块 · 开发者工具箱",
     ));
     inbox.add_block(text_block(
         "math",
@@ -174,7 +178,7 @@ fn preview_model() -> Result<AppModel> {
     ));
     inbox.add_block(text_block(
         "json",
-        "{\n  \"app\": \"Wisp\",\n  \"author\": \"smileslove\",\n  \"local_first\": true,\n  \"hotkey\": \"Option+Space\"\n}",
+        "{\n  \"app\": \"Wisp\",\n  \"version\": \"0.2.0\",\n  \"local_first\": true,\n  \"hotkey\": \"Option+Space\"\n}",
     ));
 
     let mut snippets = Document::new("Rust 片段");
@@ -188,10 +192,14 @@ fn preview_model() -> Result<AppModel> {
     ));
 
     let mut today = Document::new("今日待办");
-    today.add_block(text_block(
-        "text",
-        "09:30  接口字段对比与联调\n14:00  性能压测与内存采样\n17:30  打包发布 Wisp.app",
-    ));
+    let mut todos = TodoList::default();
+    todos.add_item_at_local_offset("接口字段对比与联调（订单回调签名校验）", 0, 9, 30, false);
+    todos.add_item_at_local_offset("性能压测与内存采样，确认大文件流畅度", 0, 14, 15, false);
+    todos.add_item_at_local_offset("更新 v0.2.0 变更日志与双语文档", 0, 11, 20, true);
+    todos.add_item_at_local_offset("排查 Cron 表达式在月末日期的边界展示", 1, 16, 40, false);
+    todos.add_item_at_local_offset("核对 SQL 建表多列对齐格式化用例", 1, 10, 5, true);
+    todos.add_item_at_local_offset("整理三端自动发包 SHA256 校验脚本", 4, 15, 0, true);
+    today.add_block(text_block(TODO_LANGUAGE_HINT, &todos.to_storage_string()));
 
     workspace.add_document(inbox);
     workspace.add_document(snippets);

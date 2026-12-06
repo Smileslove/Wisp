@@ -250,6 +250,37 @@ impl TodoList {
         true
     }
 
+    /// Append a new item with a local calendar offset (used by deterministic previews/tests).
+    pub fn add_item_at_local_offset(
+        &mut self,
+        text: impl Into<String>,
+        days_ago: i64,
+        hour: u32,
+        minute: u32,
+        done: bool,
+    ) -> Option<String> {
+        let text = normalize_item_text(&text.into());
+        if text.is_empty() {
+            return None;
+        }
+        let today = Local::now().date_naive();
+        let date = today - chrono::Duration::days(days_ago);
+        let naive = date.and_hms_opt(hour.min(23), minute.min(59), 0)?;
+        let created_at = Local
+            .from_local_datetime(&naive)
+            .earliest()
+            .map(|dt| dt.with_timezone(&Utc))
+            .unwrap_or_else(Utc::now);
+        let mut item = TodoItem::new(text, created_at);
+        if done {
+            item.done = true;
+            item.completed_at = Some(created_at);
+        }
+        let id = item.id.clone();
+        self.items.push(item);
+        Some(id)
+    }
+
     /// Remove all completed items and return how many were removed.
     pub fn clear_completed(&mut self) -> usize {
         let before = self.items.len();
