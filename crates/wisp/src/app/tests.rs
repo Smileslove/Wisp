@@ -741,6 +741,50 @@ fn settings_changes_stay_open_and_reach_rendered_model_and_storage() -> Result<(
 }
 
 #[test]
+fn appearance_mode_follows_system_and_remembers_light_dark_preferences() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut app = offscreen_app(directory.path())?;
+    assert_eq!(app.shell.appearance_mode, wisp_ui::AppearanceMode::System);
+    assert_eq!(app.shell.light_theme, ThemeMode::Light);
+    assert_eq!(app.shell.dark_theme, ThemeMode::Dark);
+    assert_eq!(app.shell.theme, ThemeMode::Dark);
+
+    // OS switching to light updates effective theme automatically in System mode.
+    app.set_system_dark(false);
+    assert_eq!(app.shell.theme, ThemeMode::Light);
+
+    // Selecting Paper updates preferred light theme and applies immediately.
+    click_painted_action(&mut app, UiAction::ToggleSettingsMenu)?;
+    click_painted_action(&mut app, UiAction::SetTheme(ThemeMode::Paper))?;
+    assert_eq!(app.shell.light_theme, ThemeMode::Paper);
+    assert_eq!(app.shell.theme, ThemeMode::Paper);
+
+    // Selecting Charcoal applies immediately (switching to Dark mode since current is light).
+    click_painted_action(&mut app, UiAction::SetTheme(ThemeMode::Charcoal))?;
+    assert_eq!(app.shell.dark_theme, ThemeMode::Charcoal);
+    assert_eq!(app.shell.appearance_mode, wisp_ui::AppearanceMode::Dark);
+    assert_eq!(app.shell.theme, ThemeMode::Charcoal);
+
+    // Switching back to System mode uses the remembered light/dark preferences.
+    click_painted_action(
+        &mut app,
+        UiAction::SetAppearanceMode(wisp_ui::AppearanceMode::System),
+    )?;
+    assert_eq!(app.shell.appearance_mode, wisp_ui::AppearanceMode::System);
+    assert_eq!(app.shell.theme, ThemeMode::Paper);
+
+    app.set_system_dark(true);
+    assert_eq!(app.shell.theme, ThemeMode::Charcoal);
+
+    app.session.save()?;
+    let reloaded = PersistentSession::load(Some(directory.path()))?;
+    assert_eq!(reloaded.config.appearance_mode, "system");
+    assert_eq!(reloaded.config.light_theme, "paper");
+    assert_eq!(reloaded.config.dark_theme, "charcoal");
+    Ok(())
+}
+
+#[test]
 fn font_picker_keeps_input_modal_and_persists_independent_typography() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let mut app = offscreen_app(directory.path())?;
@@ -778,6 +822,11 @@ fn font_picker_keeps_input_modal_and_persists_independent_typography() -> Result
         &mut app,
         UiAction::SelectSettingsPage(SettingsPage::Appearance),
     )?;
+    // Scroll the Appearance page down so the UI font controls below the theme preview cards are visible.
+    app.redraw()?;
+    let layout = app.shell.layout(1100.0, 740.0);
+    app.shell.pointer = Some((layout.window.w / 2.0, layout.window.h / 2.0));
+    let _ = app.shell.wheel(-400.0);
     click_painted_action(&mut app, UiAction::SetUiFontSize(15))?;
     click_painted_action(
         &mut app,

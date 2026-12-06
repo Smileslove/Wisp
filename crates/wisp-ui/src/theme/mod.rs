@@ -285,6 +285,80 @@ impl Palette {
     }
 }
 
+/// High-level appearance mode controlling how Wisp picks light vs dark themes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum AppearanceMode {
+    /// Follow the operating system's light/dark appearance automatically.
+    #[default]
+    System,
+    /// Always use the user's preferred light theme.
+    Light,
+    /// Always use the user's preferred dark theme.
+    Dark,
+}
+
+impl AppearanceMode {
+    /// Ordered list of appearance modes for settings UI controls.
+    pub const ALL: &'static [Self] = &[Self::System, Self::Light, Self::Dark];
+
+    /// Stable lowercase identifier persisted in `config.toml`.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+
+    /// Parse a persisted appearance mode identifier, falling back to [`Self::System`].
+    pub fn from_id(id: &str) -> Self {
+        match id.trim().to_ascii_lowercase().as_str() {
+            "light" => Self::Light,
+            "dark" => Self::Dark,
+            _ => Self::System,
+        }
+    }
+
+    /// Short user-facing mode label.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::System => "跟随系统",
+            Self::Light => "浅色",
+            Self::Dark => "深色",
+        }
+    }
+
+    /// Resolve the active [`ThemeMode`] from mode, OS polarity, and preferred light/dark themes.
+    pub const fn resolve(
+        self,
+        system_dark: bool,
+        light_theme: ThemeMode,
+        dark_theme: ThemeMode,
+    ) -> ThemeMode {
+        let light = if light_theme.is_dark() {
+            ThemeMode::Light
+        } else {
+            light_theme
+        };
+        let dark = if dark_theme.is_dark() {
+            dark_theme
+        } else {
+            ThemeMode::Dark
+        };
+        match self {
+            Self::System => {
+                if system_dark {
+                    dark
+                } else {
+                    light
+                }
+            }
+            Self::Light => light,
+            Self::Dark => dark,
+        }
+    }
+}
+
 /// User-selectable built-in Wisp themes (3 light, 3 dark).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ThemeMode {
@@ -313,6 +387,32 @@ impl ThemeMode {
         Self::Charcoal,
         Self::Slate,
     ];
+
+    /// Built-in light themes shown in the Light group.
+    pub const LIGHT_THEMES: &'static [Self] = &[Self::Light, Self::Paper, Self::Mist];
+
+    /// Built-in dark themes shown in the Dark group.
+    pub const DARK_THEMES: &'static [Self] = &[Self::Dark, Self::Charcoal, Self::Slate];
+
+    /// Parse a persisted light theme identifier, falling back to [`Self::Light`].
+    pub fn light_from_id(id: &str) -> Self {
+        let parsed = Self::from_id(id);
+        if parsed.is_dark() {
+            Self::Light
+        } else {
+            parsed
+        }
+    }
+
+    /// Parse a persisted dark theme identifier, falling back to [`Self::Dark`].
+    pub fn dark_from_id(id: &str) -> Self {
+        let parsed = Self::from_id(id);
+        if parsed.is_dark() {
+            parsed
+        } else {
+            Self::Dark
+        }
+    }
 
     /// Default dark-mode constructor.
     pub const fn dark() -> Self {
@@ -519,6 +619,35 @@ mod tests {
             assert_ne!(p.text, p.editor_bg, "{mode:?} text contrast");
             assert_ne!(p.syntax[1], p.syntax[3], "{mode:?} keyword vs string");
             assert_ne!(p.syntax[5], p.text, "{mode:?} comment vs text");
+        }
+    }
+
+    #[test]
+    fn appearance_mode_resolves_light_dark_and_system_preferences() {
+        assert_eq!(AppearanceMode::default(), AppearanceMode::System);
+        assert_eq!(ThemeMode::LIGHT_THEMES.len(), 3);
+        assert_eq!(ThemeMode::DARK_THEMES.len(), 3);
+        assert!(ThemeMode::LIGHT_THEMES.iter().all(|t| !t.is_dark()));
+        assert!(ThemeMode::DARK_THEMES.iter().all(|t| t.is_dark()));
+
+        assert_eq!(
+            AppearanceMode::System.resolve(false, ThemeMode::Paper, ThemeMode::Charcoal),
+            ThemeMode::Paper
+        );
+        assert_eq!(
+            AppearanceMode::System.resolve(true, ThemeMode::Paper, ThemeMode::Charcoal),
+            ThemeMode::Charcoal
+        );
+        assert_eq!(
+            AppearanceMode::Light.resolve(true, ThemeMode::Mist, ThemeMode::Slate),
+            ThemeMode::Mist
+        );
+        assert_eq!(
+            AppearanceMode::Dark.resolve(false, ThemeMode::Mist, ThemeMode::Slate),
+            ThemeMode::Slate
+        );
+        for &mode in AppearanceMode::ALL {
+            assert_eq!(AppearanceMode::from_id(mode.id()), mode);
         }
     }
 }

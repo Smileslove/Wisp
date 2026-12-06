@@ -8,8 +8,20 @@ use std::path::Path;
 /// Application-wide configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
-    /// UI theme: "dark" or "light"
+    /// UI theme: effective theme id ("dark", "light", "paper", etc.), kept for compatibility
     pub theme: String,
+
+    /// Appearance mode: "system", "light", or "dark" (empty in legacy configs triggers migration)
+    #[serde(default)]
+    pub appearance_mode: String,
+
+    /// Preferred light theme id ("light", "paper", "mist")
+    #[serde(default = "default_light_theme")]
+    pub light_theme: String,
+
+    /// Preferred dark theme id ("dark", "charcoal", "slate")
+    #[serde(default = "default_dark_theme")]
+    pub dark_theme: String,
 
     /// Editor font size in logical pixels (clamped to 10-32 when loaded or set)
     pub font_size: u32,
@@ -104,6 +116,9 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             theme: "dark".to_string(),
+            appearance_mode: "system".to_string(),
+            light_theme: default_light_theme(),
+            dark_theme: default_dark_theme(),
             font_size: 14,
             line_height_percent: default_line_height_percent(),
             editor_font_family: String::new(),
@@ -146,10 +161,38 @@ impl Config {
     pub fn load_from_file(path: impl AsRef<Path>) -> Result<Self> {
         let content = std::fs::read_to_string(path)?;
         let mut config: Self = toml::from_str(&content)?;
+        config.migrate_legacy_theme_fields();
         config.set_font_size(config.font_size);
         config.set_line_height_percent(config.line_height_percent);
         config.set_ui_font_size(config.ui_font_size);
         Ok(config)
+    }
+
+    fn migrate_legacy_theme_fields(&mut self) {
+        if self.appearance_mode.trim().is_empty() {
+            let legacy = self.theme.trim().to_ascii_lowercase();
+            match legacy.as_str() {
+                "light" | "day" | "paper" | "mist" => {
+                    self.appearance_mode = "light".to_string();
+                    self.light_theme = if legacy == "day" {
+                        "light".to_string()
+                    } else {
+                        legacy
+                    };
+                }
+                "charcoal" | "umber" | "slate" | "nord" | "dark" => {
+                    self.appearance_mode = "dark".to_string();
+                    self.dark_theme = match legacy.as_str() {
+                        "umber" => "charcoal".to_string(),
+                        "nord" => "slate".to_string(),
+                        other => other.to_string(),
+                    };
+                }
+                _ => {
+                    self.appearance_mode = "system".to_string();
+                }
+            }
+        }
     }
 
     /// Save config to a TOML file
@@ -161,6 +204,21 @@ impl Config {
     /// Set the theme
     pub fn set_theme(&mut self, theme: impl Into<String>) {
         self.theme = theme.into();
+    }
+
+    /// Set the appearance mode ("system", "light", or "dark")
+    pub fn set_appearance_mode(&mut self, mode: impl Into<String>) {
+        self.appearance_mode = mode.into();
+    }
+
+    /// Set the preferred light theme id
+    pub fn set_light_theme(&mut self, theme: impl Into<String>) {
+        self.light_theme = theme.into();
+    }
+
+    /// Set the preferred dark theme id
+    pub fn set_dark_theme(&mut self, theme: impl Into<String>) {
+        self.dark_theme = theme.into();
     }
 
     /// Set the font size
@@ -196,6 +254,14 @@ impl Config {
     pub fn set_last_workspace(&mut self, workspace_id: impl Into<String>) {
         self.last_workspace_id = Some(workspace_id.into());
     }
+}
+
+fn default_light_theme() -> String {
+    "light".to_string()
+}
+
+fn default_dark_theme() -> String {
+    "dark".to_string()
 }
 
 fn default_indent_spaces() -> u8 {
@@ -319,6 +385,34 @@ remember_window_position = false
         .save_to_file(&path)?;
         let loaded = Config::load_from_file(&path)?;
         assert_eq!((loaded.font_size, loaded.ui_font_size), (32, 24));
+        Ok(())
+    }
+
+    #[test]
+    fn test_default_appearance_is_system_and_legacy_config_migrates() -> Result<()> {
+        let defaults = Config::default();
+        assert_eq!(defaults.appearance_mode, "system");
+        assert_eq!(defaults.light_theme, "light");
+        assert_eq!(defaults.dark_theme, "dark");
+
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("legacy.toml");
+        std::fs::write(
+            &path,
+            r#"
+theme = "paper"
+font_size = 14
+window_width = 900
+window_height = 700
+hotkey_toggle = "Cmd+Shift+D"
+auto_save_ms = 300
+remember_window_position = true
+"#,
+        )?;
+        let loaded = Config::load_from_file(&path)?;
+        assert_eq!(loaded.appearance_mode, "light");
+        assert_eq!(loaded.light_theme, "paper");
+        assert_eq!(loaded.dark_theme, "dark");
         Ok(())
     }
 }

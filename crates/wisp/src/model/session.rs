@@ -182,6 +182,36 @@ impl PersistentSession {
         }
     }
 
+    /// Store the appearance mode and preferred/effective theme ids for the next launch.
+    pub fn set_appearance(
+        &mut self,
+        mode: &str,
+        light_theme: &str,
+        dark_theme: &str,
+        effective_theme: &str,
+    ) {
+        let mut changed = false;
+        if self.config.appearance_mode != mode {
+            self.config.set_appearance_mode(mode);
+            changed = true;
+        }
+        if self.config.light_theme != light_theme {
+            self.config.set_light_theme(light_theme);
+            changed = true;
+        }
+        if self.config.dark_theme != dark_theme {
+            self.config.set_dark_theme(dark_theme);
+            changed = true;
+        }
+        if self.config.theme != effective_theme {
+            self.config.set_theme(effective_theme);
+            changed = true;
+        }
+        if changed {
+            self.config_revision += 1;
+        }
+    }
+
     /// Store the editor font size for the next launch.
     pub fn set_editor_font_size(&mut self, size: u32) {
         let previous = self.config.font_size;

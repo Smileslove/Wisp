@@ -36,7 +36,9 @@ use winit::keyboard::ModifiersState;
 use winit::window::WindowId;
 use wisp_core::Storage;
 use wisp_tools::math::MathBlockCache;
-use wisp_ui::{CursorKind, DiffPane, ShellState, SidebarView, ThemeMode, UiRenderer, Window};
+use wisp_ui::{
+    AppearanceMode, CursorKind, DiffPane, ShellState, SidebarView, ThemeMode, UiRenderer, Window,
+};
 
 const CARET_BLINK: Duration = Duration::from_millis(530);
 const BLUR_HIDE_GRACE: Duration = Duration::from_millis(400);
@@ -169,6 +171,7 @@ struct WispApp {
     window_visible: bool,
     save_requested: bool,
     shell: ShellState,
+    system_dark: bool,
     window: Option<Window>,
     renderer: Option<UiRenderer>,
     event_proxy: Option<EventLoopProxy<AppEvent>>,
@@ -204,8 +207,15 @@ struct WispApp {
 
 impl WispApp {
     fn new(session: PersistentSession, worker: SaveWorker, format_worker: FormatWorker) -> Self {
-        let theme = theme_from_config(&session.config.theme);
+        let appearance_mode = AppearanceMode::from_id(&session.config.appearance_mode);
+        let light_theme = ThemeMode::light_from_id(&session.config.light_theme);
+        let dark_theme = ThemeMode::dark_from_id(&session.config.dark_theme);
+        let system_dark = true;
+        let theme = appearance_mode.resolve(system_dark, light_theme, dark_theme);
         let mut shell = ShellState::new(theme);
+        shell.appearance_mode = appearance_mode;
+        shell.light_theme = light_theme;
+        shell.dark_theme = dark_theme;
         shell.sidebar_visible = session.config.sidebar_visible;
         shell.restore_collapsed_blocks(&session.config.collapsed_block_ids);
         let now = Instant::now();
@@ -225,6 +235,7 @@ impl WispApp {
             window_visible: true,
             save_requested: false,
             shell,
+            system_dark,
             window: None,
             renderer: None,
             event_proxy: None,
@@ -453,6 +464,10 @@ impl ApplicationHandler<AppEvent> for WispApp {
         };
         window.inner().set_ime_allowed(true);
         window.set_always_on_top(self.session.config.always_on_top);
+        if let Some(os_theme) = window.inner().theme() {
+            self.system_dark = matches!(os_theme, winit::window::Theme::Dark);
+            self.apply_resolved_theme(false);
+        }
         let mut renderer = match UiRenderer::new(&window, self.shell.theme) {
             Ok(renderer) => renderer,
             Err(error) => {
@@ -540,6 +555,10 @@ impl ApplicationHandler<AppEvent> for WispApp {
                 } else {
                     self.begin_quit(event_loop);
                 }
+                Ok(())
+            }
+            WindowEvent::ThemeChanged(os_theme) => {
+                self.set_system_dark(matches!(os_theme, winit::window::Theme::Dark));
                 Ok(())
             }
             WindowEvent::Moved(position) => {
@@ -885,6 +904,7 @@ impl ApplicationHandler<AppEvent> for WispApp {
     }
 }
 
+#[cfg(test)]
 fn theme_from_config(theme: &str) -> ThemeMode {
     ThemeMode::from_id(theme)
 }

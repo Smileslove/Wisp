@@ -10,7 +10,7 @@ use anyhow::{Context, Result};
 use arboard::Clipboard;
 use std::time::Instant;
 use winit::event_loop::ActiveEventLoop;
-use wisp_ui::{ThemeMode, UiAction};
+use wisp_ui::{AppearanceMode, ThemeMode, UiAction};
 
 impl WispApp {
     pub(super) fn request_redraw(&self) {
@@ -293,14 +293,60 @@ impl WispApp {
     }
 
     pub(super) fn toggle_theme(&mut self) {
-        let mut theme = self.shell.theme;
-        theme.toggle();
-        self.set_theme(theme);
+        self.shell.appearance_mode = if self.shell.theme.is_dark() {
+            AppearanceMode::Light
+        } else {
+            AppearanceMode::Dark
+        };
+        self.apply_resolved_theme(true);
+    }
+
+    pub(super) fn set_appearance_mode(&mut self, mode: AppearanceMode) {
+        self.shell.appearance_mode = mode;
+        self.apply_resolved_theme(true);
     }
 
     pub(super) fn set_theme(&mut self, theme: ThemeMode) {
-        self.shell.theme = theme;
-        self.session.set_theme(theme.id());
+        if theme.is_dark() {
+            self.shell.dark_theme = theme;
+            if !self.shell.theme.is_dark() {
+                self.shell.appearance_mode = AppearanceMode::Dark;
+            }
+        } else {
+            self.shell.light_theme = theme;
+            if self.shell.theme.is_dark() {
+                self.shell.appearance_mode = AppearanceMode::Light;
+            }
+        }
+        self.apply_resolved_theme(true);
+    }
+
+    pub(super) fn set_system_dark(&mut self, system_dark: bool) {
+        if self.system_dark == system_dark {
+            return;
+        }
+        self.system_dark = system_dark;
+        if self.shell.appearance_mode == AppearanceMode::System {
+            self.apply_resolved_theme(false);
+            self.request_redraw();
+        }
+    }
+
+    pub(super) fn apply_resolved_theme(&mut self, persist: bool) {
+        let resolved = self.shell.appearance_mode.resolve(
+            self.system_dark,
+            self.shell.light_theme,
+            self.shell.dark_theme,
+        );
+        self.shell.theme = resolved;
+        if persist {
+            self.session.set_appearance(
+                self.shell.appearance_mode.id(),
+                self.shell.light_theme.id(),
+                self.shell.dark_theme.id(),
+                resolved.id(),
+            );
+        }
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.set_theme(self.shell.theme);
         }

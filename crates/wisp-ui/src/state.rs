@@ -10,7 +10,7 @@ use crate::layout::{Layout, ShellMetrics, DEFAULT_SIDEBAR_WIDTH};
 use crate::renderer::{
     active_caret_content_rect, document_content_height, draw_shell, DrawOutput, RenderCaches,
 };
-use crate::theme::ThemeMode;
+use crate::theme::{AppearanceMode, ThemeMode};
 use crate::{
     font_catalog, DiffPane, EditorOptions, HitRegion, HitTarget, IndentStyle, Rect, SettingsChoice,
     SettingsPage, ThemeMode as PublicThemeMode, ToolKind, UiModel, UiRenderer, WindowOptions,
@@ -126,8 +126,25 @@ pub(crate) fn setting_matches_query(setting: SettingKind, query: &str) -> bool {
     }
     let fields: &[&str] = match setting {
         SettingKind::Theme => &[
-            "外观", "主题", "浅色", "深色", "暖纸", "薄雾", "暖炭", "深蓝", "light", "dark",
-            "paper", "mist", "charcoal", "slate", "theme",
+            "外观",
+            "主题",
+            "模式",
+            "跟随系统",
+            "浅色",
+            "深色",
+            "暖纸",
+            "薄雾",
+            "暖炭",
+            "深蓝",
+            "system",
+            "mode",
+            "light",
+            "dark",
+            "paper",
+            "mist",
+            "charcoal",
+            "slate",
+            "theme",
         ],
         SettingKind::Sidebar => &["外观", "侧栏", "显示侧栏", "sidebar"],
         SettingKind::AlwaysOnTop => &[
@@ -293,6 +310,7 @@ pub(crate) fn font_picker_visible_rows(card_height: f32, ui_font_size: u32) -> u
 pub(crate) enum SettingsFocus {
     Search,
     Page(SettingsPage),
+    AppearanceMode(AppearanceMode),
     Theme(PublicThemeMode),
     Sidebar,
     AlwaysOnTop,
@@ -631,6 +649,12 @@ impl SettingsState {
         };
         if visible(SettingKind::Theme) {
             values.extend(
+                AppearanceMode::ALL
+                    .iter()
+                    .copied()
+                    .map(SettingsFocus::AppearanceMode),
+            );
+            values.extend(
                 PublicThemeMode::ALL
                     .iter()
                     .copied()
@@ -693,6 +717,7 @@ impl SettingsState {
         Some(match self.focused {
             SettingsFocus::Search => HitTarget::FocusSettingsSearch,
             SettingsFocus::Page(page) => HitTarget::SelectSettingsPage(page),
+            SettingsFocus::AppearanceMode(mode) => HitTarget::SetAppearanceMode(mode),
             SettingsFocus::Theme(theme) => HitTarget::SetTheme(theme),
             SettingsFocus::Sidebar => HitTarget::ToggleSidebar,
             SettingsFocus::AlwaysOnTop => {
@@ -792,6 +817,7 @@ impl SettingsState {
                 SettingsFocus::Search
             }
             HitTarget::SelectSettingsPage(page) => SettingsFocus::Page(page),
+            HitTarget::SetAppearanceMode(mode) => SettingsFocus::AppearanceMode(mode),
             HitTarget::SetTheme(theme) => SettingsFocus::Theme(theme),
             HitTarget::ToggleSidebar => SettingsFocus::Sidebar,
             HitTarget::SetAlwaysOnTop(_) => SettingsFocus::AlwaysOnTop,
@@ -836,7 +862,7 @@ impl SettingsState {
 
     fn focused_setting(&self) -> Option<SettingKind> {
         match self.focused {
-            SettingsFocus::Theme(_) => Some(SettingKind::Theme),
+            SettingsFocus::AppearanceMode(_) | SettingsFocus::Theme(_) => Some(SettingKind::Theme),
             SettingsFocus::Sidebar => Some(SettingKind::Sidebar),
             SettingsFocus::AlwaysOnTop => Some(SettingKind::AlwaysOnTop),
             SettingsFocus::FollowCursorScreen => Some(SettingKind::FollowCursorScreen),
@@ -911,6 +937,21 @@ impl SettingsState {
             for setting in visible {
                 let height = setting_row_height(setting, self.ui_font_size);
                 if setting == target {
+                    if setting == SettingKind::Theme {
+                        let tm = ThemeRowMetrics::new(self.ui_font_size);
+                        let group_h = tm.group_title_h + tm.card_height();
+                        return Some(match self.focused {
+                            SettingsFocus::AppearanceMode(_) => (y, tm.mode_row_h),
+                            SettingsFocus::Theme(theme) if !theme.is_dark() => {
+                                (y + tm.mode_row_h + tm.group_gap_top, group_h)
+                            }
+                            SettingsFocus::Theme(_) => (
+                                y + tm.mode_row_h + tm.group_gap_top + group_h + tm.group_gap_mid,
+                                group_h,
+                            ),
+                            _ => (y, height),
+                        });
+                    }
                     return Some((y, height));
                 }
                 y += height;
@@ -951,17 +992,54 @@ impl SettingsState {
 
 pub(crate) const THEME_GRID_COLS: usize = 3;
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ThemeRowMetrics {
+    pub mode_row_h: f32,
+    pub group_gap_top: f32,
+    pub group_gap_mid: f32,
+    pub group_title_h: f32,
+    pub card_preview_h: f32,
+    pub card_label_gap: f32,
+    pub card_label_h: f32,
+    pub bottom_pad: f32,
+}
+
+impl ThemeRowMetrics {
+    pub(crate) fn new(ui_font_size: u32) -> Self {
+        let metrics = ShellMetrics::new(ui_font_size);
+        Self {
+            mode_row_h: settings_grow(ui_font_size, 42.0),
+            group_gap_top: metrics.scale(10.0),
+            group_gap_mid: metrics.scale(12.0),
+            group_title_h: settings_grow(ui_font_size, 22.0),
+            card_preview_h: settings_grow(ui_font_size, 64.0),
+            card_label_gap: metrics.scale(5.0),
+            card_label_h: settings_grow(ui_font_size, 18.0),
+            bottom_pad: metrics.scale(10.0),
+        }
+    }
+
+    pub(crate) fn card_height(self) -> f32 {
+        self.card_preview_h + self.card_label_gap + self.card_label_h
+    }
+
+    pub(crate) fn total_height(self) -> f32 {
+        let card_h = self.card_height();
+        self.mode_row_h
+            + self.group_gap_top
+            + self.group_title_h
+            + card_h
+            + self.group_gap_mid
+            + self.group_title_h
+            + card_h
+            + self.bottom_pad
+    }
+}
+
 /// Shared logical row height for both the settings painter and keyboard scroll reveal.
 pub(crate) fn setting_row_height(setting: SettingKind, ui_font_size: u32) -> f32 {
     match setting {
-        SettingKind::Theme => {
-            let metrics = ShellMetrics::new(ui_font_size);
-            let rows = PublicThemeMode::ALL.len().div_ceil(THEME_GRID_COLS).max(1) as f32;
-            let header = settings_grow(ui_font_size, 44.0);
-            let cell_h = settings_grow(ui_font_size, 30.0);
-            let gap = metrics.scale(6.0);
-            header + rows * cell_h + (rows - 1.0) * gap + metrics.scale(10.0)
-        }
+        SettingKind::Theme => ThemeRowMetrics::new(ui_font_size).total_height(),
         _ => settings_grow(ui_font_size, 54.0),
     }
 }
@@ -1102,8 +1180,14 @@ pub struct Preedit {
 /// Retained UI state independent of the native event loop.
 #[derive(Debug, Clone)]
 pub struct ShellState {
-    /// Current Winc theme.
+    /// Current resolved theme rendered by the shell.
     pub theme: ThemeMode,
+    /// User-selected appearance mode (follow system, light, or dark).
+    pub appearance_mode: AppearanceMode,
+    /// User's preferred light theme used in Light mode or when OS is light.
+    pub light_theme: ThemeMode,
+    /// User's preferred dark theme used in Dark mode or when OS is dark.
+    pub dark_theme: ThemeMode,
     /// Whether the complete sidebar island is visible.
     pub sidebar_visible: bool,
     /// Requested logical sidebar width.
@@ -1167,8 +1251,21 @@ pub struct ShellState {
 impl ShellState {
     /// Construct initialized UI state without exposing internal hit caches.
     pub fn new(theme: ThemeMode) -> Self {
+        let light_theme = if theme.is_dark() {
+            ThemeMode::Light
+        } else {
+            theme
+        };
+        let dark_theme = if theme.is_dark() {
+            theme
+        } else {
+            ThemeMode::Dark
+        };
         Self {
             theme,
+            appearance_mode: AppearanceMode::System,
+            light_theme,
+            dark_theme,
             sidebar_visible: true,
             sidebar_width: DEFAULT_SIDEBAR_WIDTH,
             pointer: None,
@@ -3642,7 +3739,7 @@ mod tests {
         assert!(state.settings_focus_next(false));
         assert_eq!(
             state.settings.focused,
-            SettingsFocus::Theme(ThemeMode::Light)
+            SettingsFocus::AppearanceMode(AppearanceMode::System)
         );
         assert!(state.settings.scroll_y < old_scroll);
     }

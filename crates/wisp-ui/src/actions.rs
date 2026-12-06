@@ -2,7 +2,7 @@
 
 //! Semantic actions emitted by shell hit testing.
 
-use crate::{IndentStyle, LineEnding, ThemeMode};
+use crate::{AppearanceMode, IndentStyle, LineEnding, ThemeMode};
 
 /// Top-level page in the modal settings panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -443,6 +443,8 @@ pub enum UiAction {
     CancelDeleteDocument,
     /// Switch between light and dark themes locally.
     ToggleTheme,
+    /// Select the high-level appearance mode (follow system, light, or dark).
+    SetAppearanceMode(AppearanceMode),
     /// Select an explicit light or dark theme from settings.
     SetTheme(ThemeMode),
     /// Switch the sidebar to its notes segment locally.

@@ -163,6 +163,7 @@ impl WispApp {
                 return Ok(());
             }
             UiAction::ToggleTheme => self.toggle_theme(),
+            UiAction::SetAppearanceMode(mode) => self.set_appearance_mode(mode),
             UiAction::SetTheme(theme) => self.set_theme(theme),
             UiAction::SetEditorFontSize(size) => self.session.set_editor_font_size(size),
             UiAction::SetEditorLineHeight(percent) => {

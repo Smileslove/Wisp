@@ -31,7 +31,7 @@ pub use backend::{font_catalog, load_font_catalog, FontFamily, ImageView, UiRend
 pub use geometry::{HitRegion, Rect};
 pub use layout::{Layout, ShellMetrics};
 pub use state::{CursorKind, Preedit, ShellState, SidebarView};
-pub use theme::ThemeMode;
+pub use theme::{AppearanceMode, ThemeMode};
 pub use view::{
     BlockView, CodecToolView, DiffPaneSelection, DiffRowKind, DiffRowView, DiffSummaryView,
     DocumentView, EditorOptions, EditorView, IndentStyle, JwtToolView, LineEnding,
