@@ -211,7 +211,7 @@ impl Editor {
     pub fn select_word_at(&mut self, pos: (usize, usize)) -> (usize, usize) {
         self.goal_cell = None;
         let offset = self.clamped_pos_to_offset(pos);
-        let (from, to) = winc_movement::word_at(&self.content, offset);
+        let (from, to) = crate::word::word_range(&self.content, offset);
         self.set_selection_offsets_unchecked(CharSelection::new(from, to));
         (from, to)
     }
@@ -219,7 +219,7 @@ impl Editor {
     /// Return the `(start, end)` character offsets of the word run at `pos`.
     pub fn word_range_at(&self, pos: (usize, usize)) -> (usize, usize) {
         let offset = self.clamped_pos_to_offset(pos);
-        winc_movement::word_at(&self.content, offset)
+        crate::word::word_range(&self.content, offset)
     }
 
     /// Select an entire logical line (including its line ending if present) and return
@@ -294,7 +294,7 @@ impl Editor {
             WincSelection::point(sel.from())
         } else {
             let target = if word {
-                winc_movement::prev_word(&self.content, sel.head)
+                crate::word::prev_word(&self.content, sel.head)
             } else {
                 winc_movement::prev_grapheme(&self.content, sel.head)
             };
@@ -316,7 +316,7 @@ impl Editor {
             WincSelection::point(sel.to())
         } else {
             let target = if word {
-                winc_movement::next_word(&self.content, sel.head)
+                crate::word::next_word(&self.content, sel.head)
             } else {
                 winc_movement::next_grapheme(&self.content, sel.head)
             };
@@ -512,24 +512,53 @@ impl Editor {
         self.commit_winc_transaction(tx)
     }
 
-    /// Delete the selection or the previous word before the cursor.
-    pub fn backspace_word(&mut self, indent_spaces: u8) -> bool {
-        let indent_unit = Self::indent_unit_string(indent_spaces);
-        let opts = Self::winc_edit_options(&indent_unit, "\n", indent_spaces);
-        let sel = self.winc_selection();
-        let Some(tx) = winc_edit::backspace(&self.content, sel, true, &opts) else {
-            return false;
+    fn replace_range(
+        &mut self,
+        start: usize,
+        end: usize,
+        inserted: String,
+        after: CharSelection,
+    ) -> bool {
+        let before = self.selection_offsets();
+        let removed = self.content.slice(start..end).to_string();
+        let batch = EditBatch {
+            edits: vec![TextEdit::new(start..end, removed, inserted)],
+            before,
+            after,
         };
-        self.commit_winc_transaction(tx)
+        self.apply_batch(batch).is_ok()
+    }
+
+    /// Delete the selection or the previous word before the cursor.
+    pub fn backspace_word(&mut self, _indent_spaces: u8) -> bool {
+        let sel = self.selection_offsets();
+        let (start, end) = if !sel.is_cursor() {
+            let range = sel.range();
+            (range.start, range.end)
+        } else {
+            let target = crate::word::prev_word(&self.content, sel.head);
+            if target == sel.head {
+                return false;
+            }
+            (target, sel.head)
+        };
+        self.replace_range(start, end, String::new(), CharSelection::cursor(start))
     }
 
     /// Delete the selection or the next word after the cursor.
     pub fn delete_word(&mut self) -> bool {
-        let sel = self.winc_selection();
-        let Some(tx) = winc_edit::delete_forward(&self.content, sel, true) else {
-            return false;
+        let sel = self.selection_offsets();
+        let (start, end) = if !sel.is_cursor() {
+            let range = sel.range();
+            (range.start, range.end)
+        } else {
+            let target = crate::word::next_word(&self.content, sel.head);
+            if target == sel.head {
+                return false;
+            }
+            (sel.head, target)
         };
-        self.commit_winc_transaction(tx)
+        self.replace_range(start, end, String::new(), CharSelection::cursor(start))
     }
 
     /// Delete from the cursor to the start of the current line (or delete active selection).
@@ -596,11 +625,94 @@ impl Editor {
         let mut opts = Self::winc_edit_options("  ", "\n", 2);
         opts.line_comment = line_comment;
         opts.block_comment = block_comment;
-        let Some(tx) = winc_edit::toggle_comment(&self.content, self.winc_selection(), &opts)
-        else {
+        if let Some(tx) = winc_edit::toggle_comment(&self.content, self.winc_selection(), &opts) {
+            return self.commit_winc_transaction(tx);
+        }
+
+        // Allow toggling a line comment on a single empty/whitespace-only line
+        // so users can press Cmd+/ on a blank line and start typing a comment.
+        let Some(prefix) = line_comment else {
             return false;
         };
-        self.commit_winc_transaction(tx)
+        let sel = self.selection_offsets();
+        if !sel.is_cursor() {
+            return false;
+        }
+        let line_idx = self.content.char_to_line(sel.head);
+        let line_text = self.content.line(line_idx).to_string();
+        let trimmed = line_text.trim_end_matches(['\r', '\n']);
+        if !trimmed.trim().is_empty() {
+            return false;
+        }
+        let insert_at = self.content.line_to_char(line_idx) + trimmed.chars().count();
+        let after = insert_at + prefix.chars().count();
+        self.replace_range(
+            insert_at,
+            insert_at,
+            prefix.to_owned(),
+            CharSelection::cursor(after),
+        )
+    }
+
+    /// Toggle a block comment (`open` ... `close`) around the current selection,
+    /// or insert an empty block comment at the cursor and place the caret inside.
+    pub fn toggle_block_comment(&mut self, open: &str, close: &str) -> bool {
+        if open.is_empty() || close.is_empty() {
+            return false;
+        }
+        let range = self.selection_offsets().range();
+        let (start, end) = (range.start, range.end);
+        let open_chars = open.chars().count();
+        let close_chars = close.chars().count();
+
+        if start == end {
+            let inserted = format!("{open}  {close}");
+            let caret = start + open_chars + 1;
+            return self.replace_range(start, end, inserted, CharSelection::cursor(caret));
+        }
+
+        let selected = self.content.slice(start..end).to_string();
+        // Case 1: selection itself starts with `open` and ends with `close`.
+        if selected.starts_with(open)
+            && selected.ends_with(close)
+            && selected.len() >= open.len() + close.len()
+        {
+            let inner = &selected[open.len()..selected.len() - close.len()];
+            let unwrapped = inner
+                .strip_prefix(' ')
+                .and_then(|rest| rest.strip_suffix(' '))
+                .unwrap_or(inner);
+            let after_end = start + unwrapped.chars().count();
+            return self.replace_range(
+                start,
+                end,
+                unwrapped.to_owned(),
+                CharSelection::new(start, after_end),
+            );
+        }
+
+        // Case 2: delimiters sit immediately outside the selection.
+        let total_chars = self.content.len_chars();
+        if start >= open_chars && end + close_chars <= total_chars {
+            let before_matches = self.content.slice(start - open_chars..start) == open;
+            let after_matches = self.content.slice(end..end + close_chars) == close;
+            if before_matches && after_matches {
+                let outer_start = start - open_chars;
+                let outer_end = end + close_chars;
+                let after_end = outer_start + selected.chars().count();
+                return self.replace_range(
+                    outer_start,
+                    outer_end,
+                    selected,
+                    CharSelection::new(outer_start, after_end),
+                );
+            }
+        }
+
+        // Case 3: wrap the selection with `open` and `close`.
+        let wrapped = format!("{open} {selected} {close}");
+        let after_end = start + wrapped.chars().count();
+        self.replace_range(start, end, wrapped, CharSelection::new(start, after_end))
     }
 
     /// Delete the current line or all lines covered by the selection.
@@ -1203,17 +1315,17 @@ mod tests {
         editor.move_left_ext(false, false);
         assert_eq!(editor.selection_offsets(), CharSelection::cursor(6));
 
-        // Shift+Word right selects next word.
+        // Shift+Word right stops at the end of the current word ("beta").
         editor.move_right_ext(true, true);
-        assert_eq!(editor.selection_offsets(), CharSelection::new(6, 11));
+        assert_eq!(editor.selection_offsets(), CharSelection::new(6, 10));
 
         // Right arrow without Shift collapses to selection end.
         editor.move_right_ext(false, false);
-        assert_eq!(editor.selection_offsets(), CharSelection::cursor(11));
+        assert_eq!(editor.selection_offsets(), CharSelection::cursor(10));
 
-        // Shift+Word left extends backward.
+        // Shift+Word left extends backward to word start.
         editor.move_left_ext(true, true);
-        assert_eq!(editor.selection_offsets(), CharSelection::new(11, 6));
+        assert_eq!(editor.selection_offsets(), CharSelection::new(10, 6));
     }
 
     #[test]
@@ -1400,5 +1512,53 @@ mod tests {
         // Non-bracket position returns None.
         editor.move_cursor_to((0, 1));
         assert_eq!(editor.matching_bracket(), None);
+    }
+
+    #[test]
+    fn toggle_comment_supports_empty_lines_and_block_comment_wraps_unwraps() {
+        let mut blank = Editor::new();
+        blank.insert("  ");
+        blank.move_cursor_to((0, 2));
+        assert!(blank.toggle_comment(Some("// "), Some(("/*", "*/"))));
+        assert_eq!(blank.get_content(), "  // ");
+        assert_eq!(blank.selection_offsets(), CharSelection::cursor(5));
+        assert!(blank.undo());
+        assert_eq!(blank.get_content(), "  ");
+
+        let mut block = Editor::new();
+        block.insert("let x = 1;");
+        block
+            .set_selection_offsets(CharSelection::new(4, 9))
+            .unwrap();
+        assert!(block.toggle_block_comment("/*", "*/"));
+        assert_eq!(block.get_content(), "let /* x = 1 */;");
+        // Calling again unwraps the selected block comment.
+        assert!(block.toggle_block_comment("/*", "*/"));
+        assert_eq!(block.get_content(), "let x = 1;");
+        assert!(block.undo());
+        assert_eq!(block.get_content(), "let /* x = 1 */;");
+
+        // Empty caret inserts an empty block comment with caret centered inside.
+        let mut empty = Editor::new();
+        assert!(empty.toggle_block_comment("/*", "*/"));
+        assert_eq!(empty.get_content(), "/*  */");
+        assert_eq!(empty.selection_offsets(), CharSelection::cursor(3));
+    }
+
+    #[test]
+    fn word_navigation_and_deletion_split_cjk_and_latin() {
+        let mut editor = Editor::new();
+        editor.insert("修复Bug问题");
+        editor.move_cursor_to((0, 0));
+
+        editor.move_right_ext(true, false);
+        assert_eq!(editor.selection_offsets(), CharSelection::cursor(2));
+        editor.move_right_ext(true, false);
+        assert_eq!(editor.selection_offsets(), CharSelection::cursor(5));
+
+        assert!(editor.backspace_word(2));
+        assert_eq!(editor.get_content(), "修复问题");
+        assert!(editor.delete_word());
+        assert_eq!(editor.get_content(), "修复");
     }
 }

@@ -1412,6 +1412,26 @@ impl AppModel {
         Ok(changed)
     }
 
+    /// Toggle block comments (`/* ... */`, `<!-- ... -->`, etc.) around the selection or caret.
+    pub fn toggle_block_comment(&mut self) -> Result<bool> {
+        let block_delimiters = {
+            let block = self
+                .workspace
+                .current_document()
+                .and_then(|doc| doc.current_block())
+                .ok_or_else(|| anyhow::anyhow!("no active block"))?;
+            wisp_syntax::comment_syntax_for_hint(self.effective_language(block)).block
+        };
+        let Some((open, close)) = block_delimiters else {
+            return Ok(false);
+        };
+        let changed = self.editor_mut()?.toggle_block_comment(open, close);
+        if changed {
+            self.mark_content_changed()?;
+        }
+        Ok(changed)
+    }
+
     /// Delete the current line or all lines covered by the selection.
     pub fn delete_lines(&mut self) -> Result<bool> {
         let changed = self.editor_mut()?.delete_lines();

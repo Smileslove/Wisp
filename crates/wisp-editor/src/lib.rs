@@ -16,6 +16,7 @@ pub mod operations;
 pub mod selection;
 pub mod transaction;
 pub mod undo;
+mod word;
 
 pub use editor::Editor;
 pub use operations::EditOperation;
