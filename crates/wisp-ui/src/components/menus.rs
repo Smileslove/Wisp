@@ -626,7 +626,8 @@ fn draw_find_input(
         }
         return;
     }
-    let text_w = frame.measure(FontKind::Ui, metrics.ui_font_small, text);
+    let display = display_find_text(text);
+    let text_w = frame.measure(FontKind::Ui, metrics.ui_font_small, display.as_ref());
     let preedit_w = preedit.map_or(0.0, |p| {
         frame.measure(
             FontKind::Ui,
@@ -637,7 +638,7 @@ fn draw_find_input(
     let total_w = text_w + preedit_w;
     let scroll = (total_w - inner.w + 4.0).max(0.0);
     let start_x = inner.x - scroll;
-    if focused && all_selected && !text.is_empty() {
+    if focused && all_selected && !display.is_empty() {
         frame.rect_clipped(
             Rect::new(start_x, rect.y + 4.0, text_w, (rect.h - 8.0).max(1.0)),
             palette.selection,
@@ -645,13 +646,13 @@ fn draw_find_input(
             inner,
         );
     }
-    if !text.is_empty() {
+    if !display.is_empty() {
         frame.text(
             FontKind::Ui,
             metrics.ui_font_small,
             start_x,
             baseline,
-            text,
+            display.as_ref(),
             palette.text,
             inner,
         );
@@ -678,6 +679,21 @@ fn draw_find_input(
         frame.rect_clipped(caret, palette.caret, 0.0, inner);
         *caret_rect = Some(caret);
     }
+}
+
+fn display_find_text(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains(['\n', '\t']) {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut rendered = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '\n' => rendered.push('↵'),
+            '\t' => rendered.push('⇥'),
+            other => rendered.push(other),
+        }
+    }
+    std::borrow::Cow::Owned(rendered)
 }
 
 #[allow(clippy::too_many_arguments)]

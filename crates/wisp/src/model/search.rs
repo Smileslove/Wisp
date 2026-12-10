@@ -319,3 +319,18 @@ fn search_line(
         });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn find_char_matches_supports_multiline_and_tabs() {
+        let text = "key:\tval\nnext\nkey:\tval\nnext";
+        let matches = find_char_matches(text, "key:\tval\nnext", true);
+        assert_eq!(matches, vec![(0, 13), (14, 27)]);
+
+        let ci_matches = find_char_matches(text, "KEY:\tVAL\nNEXT", false);
+        assert_eq!(ci_matches, vec![(0, 13), (14, 27)]);
+    }
+}

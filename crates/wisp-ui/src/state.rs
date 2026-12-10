@@ -3018,10 +3018,11 @@ impl ShellState {
         self.find.current_match = current;
     }
 
-    /// Insert text into the focused find/replace input.
+    /// Insert text into the focused find/replace input, preserving newlines
+    /// (normalized to `\n`) and tab characters for multiline find/replace.
     pub fn find_insert(&mut self, text: &str) {
-        let filtered: String = text.chars().filter(|c| !matches!(c, '\n' | '\r')).collect();
-        if filtered.is_empty() {
+        let normalized = normalize_find_text(text);
+        if normalized.is_empty() {
             return;
         }
         match self.find.focus {
@@ -3030,14 +3031,14 @@ impl ShellState {
                     self.find.query.clear();
                     self.find.query_all_selected = false;
                 }
-                self.find.query.push_str(&filtered);
+                self.find.query.push_str(&normalized);
             }
             FindFocus::Replace => {
                 if self.find.replace_all_selected {
                     self.find.replacement.clear();
                     self.find.replace_all_selected = false;
                 }
-                self.find.replacement.push_str(&filtered);
+                self.find.replacement.push_str(&normalized);
             }
         }
     }
@@ -3600,6 +3601,25 @@ fn is_editor_action(action: HitTarget) -> bool {
     )
 }
 
+fn normalize_find_text(text: &str) -> String {
+    let mut normalized = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                normalized.push('\n');
+            }
+            '\n' | '\t' => normalized.push(ch),
+            c if c.is_control() => {}
+            other => normalized.push(other),
+        }
+    }
+    normalized
+}
+
 impl Default for ShellState {
     fn default() -> Self {
         Self::new(ThemeMode::Dark)
@@ -3615,6 +3635,18 @@ mod tests {
     use super::*;
     use crate::test_support::{MockModel, MockText};
     use crate::ShortcutView;
+
+    #[test]
+    fn find_insert_preserves_multiline_and_tabs() {
+        let mut state = ShellState::new(ThemeMode::Dark);
+        state.open_find(true, None);
+        state.find_insert("a\tb\r\nc\rd\0e");
+        assert_eq!(state.find_query(), "a\tb\nc\nde");
+
+        state.find_set_focus(true);
+        state.find_insert("x\ty\nz");
+        assert_eq!(state.find_replacement(), "x\ty\nz");
+    }
 
     const TEST_SHORTCUT: ShortcutView<'static> = ShortcutView {
         category: "Editor",

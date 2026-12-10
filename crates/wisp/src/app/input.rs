@@ -491,7 +491,13 @@ impl WispApp {
                 }
             }
             Key::Named(NamedKey::Enter) => {
-                if self.shell.find_focus_is_replace() {
+                if self.modifiers.alt_key() {
+                    let is_query = !self.shell.find_focus_is_replace();
+                    self.shell.find_insert("\n");
+                    if is_query {
+                        self.run_find_step(true, true)?;
+                    }
+                } else if self.shell.find_focus_is_replace() {
                     self.apply_ui_action(UiAction::FindReplaceOne)?;
                 } else {
                     self.run_find_step(!self.modifiers.shift_key(), false)?;
