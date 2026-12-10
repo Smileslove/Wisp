@@ -391,6 +391,34 @@ impl Editor {
         self.set_winc_selection(sel.moved_to(end, extend));
     }
 
+    /// Move backward to the start of the current or previous paragraph,
+    /// optionally extending the selection.
+    pub fn move_paragraph_up(&mut self, extend: bool) {
+        self.goal_cell = None;
+        let sel = self.selection_offsets();
+        let target = crate::word::prev_paragraph(&self.content, sel.head);
+        let next = if extend {
+            CharSelection::new(sel.anchor, target)
+        } else {
+            CharSelection::cursor(target)
+        };
+        self.set_selection_offsets_unchecked(next);
+    }
+
+    /// Move forward past the current paragraph to the following blank line
+    /// (or end of block), optionally extending the selection.
+    pub fn move_paragraph_down(&mut self, extend: bool) {
+        self.goal_cell = None;
+        let sel = self.selection_offsets();
+        let target = crate::word::next_paragraph(&self.content, sel.head);
+        let next = if extend {
+            CharSelection::new(sel.anchor, target)
+        } else {
+            CharSelection::cursor(target)
+        };
+        self.set_selection_offsets_unchecked(next);
+    }
+
     /// Return the `(open, close)` `(line, column)` positions of the bracket pair adjacent to
     /// the caret when there is no active selection, or `None` if no matching pair exists within
     /// the bounded scan budget.
@@ -469,7 +497,9 @@ impl Editor {
                 c.is_whitespace() || matches!(c, ')' | ']' | '}' | ',' | ';' | ':' | '.')
             });
             let is_quote = open == close;
-            let left_ok = !is_quote || prev_char.is_none_or(|c| !c.is_alphanumeric() && c != '_');
+            let left_ok = !is_quote
+                || prev_char.is_none_or(|c| !c.is_alphanumeric() && c != '_')
+                || (matches!(open, '"' | '\'') && is_string_literal_prefix(&self.content, offset));
             if right_ok && left_ok {
                 let mut inserted = String::with_capacity(2);
                 inserted.push(open);
@@ -1024,6 +1054,40 @@ impl Default for Editor {
     }
 }
 
+/// Returns `true` when `offset` is immediately preceded by a standalone 1- or
+/// 2-character string literal prefix such as Python `f`, `r`, `b`, `u`, `rb`,
+/// `br`, `rf`, `fr` (case-insensitive).
+fn is_string_literal_prefix(rope: &Rope, offset: usize) -> bool {
+    if offset == 0 {
+        return false;
+    }
+    let last = rope.char(offset - 1).to_ascii_lowercase();
+    let is_prefix_char = |c: char| matches!(c, 'f' | 'r' | 'b' | 'u');
+    if !is_prefix_char(last) {
+        return false;
+    }
+    let boundary_ok = |idx: usize| {
+        idx == 0 || {
+            let before = rope.char(idx - 1);
+            !before.is_alphanumeric() && before != '_'
+        }
+    };
+    if boundary_ok(offset - 1) {
+        return true;
+    }
+    if offset >= 2 {
+        let prev = rope.char(offset - 2).to_ascii_lowercase();
+        let valid_pair = matches!(
+            (prev, last),
+            ('r', 'f') | ('f', 'r') | ('r', 'b') | ('b', 'r')
+        );
+        if valid_pair && boundary_ok(offset - 2) {
+            return true;
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1560,5 +1624,45 @@ mod tests {
         assert_eq!(editor.get_content(), "修复问题");
         assert!(editor.delete_word());
         assert_eq!(editor.get_content(), "修复");
+    }
+
+    #[test]
+    fn quote_autopair_supports_string_prefixes_and_avoids_contractions() {
+        let mut editor = Editor::new();
+        editor.insert("x = f");
+        assert!(editor.insert_typed("\""));
+        assert_eq!(editor.get_content(), "x = f\"\"");
+        assert_eq!(editor.selection_offsets(), CharSelection::cursor(6));
+
+        let mut raw_bytes = Editor::new();
+        raw_bytes.insert("rb");
+        assert!(raw_bytes.insert_typed("'"));
+        assert_eq!(raw_bytes.get_content(), "rb''");
+        assert_eq!(raw_bytes.selection_offsets(), CharSelection::cursor(3));
+
+        let mut contraction = Editor::new();
+        contraction.insert("don");
+        assert!(contraction.insert_typed("'"));
+        assert_eq!(contraction.get_content(), "don'");
+    }
+
+    #[test]
+    fn paragraph_motion_moves_and_extends_selection() {
+        let mut editor = Editor::new();
+        editor.insert("first\nline\n\nsecond\nblock");
+        editor.move_cursor_to((0, 0));
+
+        editor.move_paragraph_down(true);
+        let range = editor.selection_offsets().range();
+        assert_eq!(editor.content.slice(range).to_string(), "first\nline\n");
+
+        editor.move_paragraph_down(false);
+        assert_eq!(
+            editor.selection_offsets(),
+            CharSelection::cursor(editor.get_content().chars().count())
+        );
+
+        editor.move_paragraph_up(false);
+        assert_eq!(editor.selection.end, (3, 0));
     }
 }

@@ -1157,6 +1157,18 @@ impl AppModel {
         Ok(())
     }
 
+    /// Move to the start of the current or previous paragraph.
+    pub fn move_paragraph_up(&mut self, extend: bool) -> Result<()> {
+        self.editor_mut()?.move_paragraph_up(extend);
+        Ok(())
+    }
+
+    /// Move past the current paragraph to the next blank line or block end.
+    pub fn move_paragraph_down(&mut self, extend: bool) -> Result<()> {
+        self.editor_mut()?.move_paragraph_down(extend);
+        Ok(())
+    }
+
     /// Move to the start of the active block.
     pub fn move_doc_start(&mut self, extend: bool) -> Result<()> {
         self.editor_mut()?.move_doc_start(extend);

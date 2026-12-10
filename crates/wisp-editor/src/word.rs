@@ -70,8 +70,20 @@ pub(crate) fn prev_word(rope: &Rope, pos: usize) -> usize {
     if target_class == CharClass::Newline {
         return index;
     }
+    let run_end = index;
     while index > 0 && classify(rope.char(index - 1)) == target_class {
         index -= 1;
+    }
+    // Move across a single connecting punctuation mark (e.g. `foo.bar`, `foo-bar`)
+    // together with the adjacent word run, while keeping multi-char operators
+    // (`::`, `->`, `===`) as their own stops.
+    if target_class == CharClass::Punct && run_end - index == 1 && index > 0 {
+        let prev_class = classify(rope.char(index - 1));
+        if matches!(prev_class, CharClass::Word | CharClass::Cjk) {
+            while index > 0 && classify(rope.char(index - 1)) == prev_class {
+                index -= 1;
+            }
+        }
     }
     index
 }
@@ -106,10 +118,76 @@ pub(crate) fn next_word(rope: &Rope, pos: usize) -> usize {
     if target_class == CharClass::Newline {
         return index;
     }
+    let run_start = index;
     while index < len && classify(rope.char(index)) == target_class {
         index += 1;
     }
+    if target_class == CharClass::Punct && index - run_start == 1 && index < len {
+        let next_class = classify(rope.char(index));
+        if matches!(next_class, CharClass::Word | CharClass::Cjk) {
+            while index < len && classify(rope.char(index)) == next_class {
+                index += 1;
+            }
+        }
+    }
     index
+}
+
+fn is_blank_line(rope: &Rope, line: usize) -> bool {
+    rope.line(line)
+        .chars()
+        .all(|c| c.is_whitespace() || c == '\n' || c == '\r')
+}
+
+/// Move backward to the start of the current or previous non-blank paragraph.
+pub(crate) fn prev_paragraph(rope: &Rope, pos: usize) -> usize {
+    let len = rope.len_chars();
+    let offset = pos.min(len);
+    if offset == 0 {
+        return 0;
+    }
+    let mut line = rope.char_to_line(offset);
+    let line_start = rope.line_to_char(line);
+    if offset > line_start && !is_blank_line(rope, line) {
+        while line > 0 && !is_blank_line(rope, line - 1) {
+            line -= 1;
+        }
+        return rope.line_to_char(line);
+    }
+    if line == 0 {
+        return 0;
+    }
+    line -= 1;
+    while line > 0 && is_blank_line(rope, line) {
+        line -= 1;
+    }
+    while line > 0 && !is_blank_line(rope, line - 1) {
+        line -= 1;
+    }
+    rope.line_to_char(line)
+}
+
+/// Move forward past the current non-blank paragraph to the following blank
+/// line (or end of buffer).
+pub(crate) fn next_paragraph(rope: &Rope, pos: usize) -> usize {
+    let len = rope.len_chars();
+    let offset = pos.min(len);
+    if offset >= len {
+        return len;
+    }
+    let line_count = rope.len_lines();
+    let mut line = rope.char_to_line(offset);
+    while line < line_count && is_blank_line(rope, line) {
+        line += 1;
+    }
+    while line < line_count && !is_blank_line(rope, line) {
+        line += 1;
+    }
+    if line >= line_count {
+        len
+    } else {
+        rope.line_to_char(line)
+    }
 }
 
 /// Return the `(start, end)` character offsets of the word/run around `pos`.
@@ -177,5 +255,30 @@ mod tests {
         assert_eq!(prev_word(&rope, 7), 6);
         assert_eq!(prev_word(&rope, 6), 5);
         assert_eq!(prev_word(&rope, 5), 0);
+    }
+
+    #[test]
+    fn crosses_single_punctuation_with_adjacent_word_but_stops_on_multi_punct() {
+        let dotted = Rope::from_str("foo.bar-baz");
+        assert_eq!(next_word(&dotted, 0), 3);
+        assert_eq!(next_word(&dotted, 3), 7); // `.bar`
+        assert_eq!(next_word(&dotted, 7), 11); // `-baz`
+        assert_eq!(prev_word(&dotted, 11), 8); // `baz`
+        assert_eq!(prev_word(&dotted, 8), 4); // `bar-`
+        assert_eq!(prev_word(&dotted, 4), 0); // `foo.`
+
+        let operator = Rope::from_str("std::vec");
+        assert_eq!(next_word(&operator, 0), 3);
+        assert_eq!(next_word(&operator, 3), 5); // `::` stops before `vec`
+        assert_eq!(next_word(&operator, 5), 8);
+    }
+
+    #[test]
+    fn paragraph_motions_jump_across_blank_lines() {
+        let rope = Rope::from_str("para1 a\npara1 b\n\npara2 a\npara2 b");
+        assert_eq!(next_paragraph(&rope, 0), 16); // blank line start
+        assert_eq!(next_paragraph(&rope, 16), rope.len_chars());
+        assert_eq!(prev_paragraph(&rope, rope.len_chars()), 17); // `para2 a`
+        assert_eq!(prev_paragraph(&rope, 17), 0); // `para1 a`
     }
 }

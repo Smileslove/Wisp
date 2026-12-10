@@ -398,6 +398,26 @@ impl WispApp {
                         let indent_spaces = self.session.config.indent_spaces;
                         self.session.model.outdent_selection(indent_spaces)?;
                     }
+                    Command::MoveParagraphUp => {
+                        self.shell.all_blocks_selected = false;
+                        self.session.model.move_paragraph_up(false)?;
+                        self.shell.request_reveal_caret();
+                    }
+                    Command::MoveParagraphDown => {
+                        self.shell.all_blocks_selected = false;
+                        self.session.model.move_paragraph_down(false)?;
+                        self.shell.request_reveal_caret();
+                    }
+                    Command::SelectParagraphUp => {
+                        self.shell.all_blocks_selected = false;
+                        self.session.model.move_paragraph_up(true)?;
+                        self.shell.request_reveal_caret();
+                    }
+                    Command::SelectParagraphDown => {
+                        self.shell.all_blocks_selected = false;
+                        self.session.model.move_paragraph_down(true)?;
+                        self.shell.request_reveal_caret();
+                    }
                     Command::Format => self.start_format()?,
                     _ => {}
                 }
