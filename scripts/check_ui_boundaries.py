@@ -26,6 +26,9 @@ def check_dependencies(metadata: dict) -> list[str]:
     allowed_cpui = {
         "wisp-ui": {"cpui-render"},
     }
+    allowed_limn = {
+        "wisp-syntax": {"limn-hl"},
+    }
     for package in metadata["packages"]:
         if package["id"] not in members:
             continue
@@ -42,6 +45,12 @@ def check_dependencies(metadata: dict) -> list[str]:
         if unexpected_cpui:
             errors.append(
                 f"{name}: unexpected direct CPUI dependencies: {', '.join(sorted(unexpected_cpui))}"
+            )
+        limn_dependencies = {dependency for dependency in dependencies if dependency.startswith("limn-")}
+        unexpected_limn = limn_dependencies - allowed_limn.get(name, set())
+        if unexpected_limn:
+            errors.append(
+                f"{name}: unexpected direct limn dependencies: {', '.join(sorted(unexpected_limn))}"
             )
         if name == "wisp-ui" and dependencies & {"wisp", "wisp-core", "wisp-editor", "wisp-tools"}:
             errors.append("wisp-ui: rendering must depend on view contracts, not application/core/editor/tools crates")
@@ -145,9 +154,9 @@ def check_sources(root: Path) -> list[str]:
         for line_number, line in enumerate(code.splitlines(), 1):
             if re.search(r"\b(?:winc_(?:render|emoji)|cpui_(?:render|icons))\b", line) and not backend:
                 errors.append(f"{relative}:{line_number}: renderer backend types/calls belong only in the UI backend")
-            if re.search(r"\bwinc_syntax\b", line) and not syntax_adapter:
+            if re.search(r"\b(?:winc_syntax|limn_hl|limn)\b", line) and not syntax_adapter:
                 errors.append(
-                    f"{relative}:{line_number}: WinC syntax types/calls belong only in wisp-syntax"
+                    f"{relative}:{line_number}: syntax backend types/calls belong only in wisp-syntax"
                 )
             if re.search(r"\bwinc_core\b", line) and not (format_adapter or editor_adapter):
                 errors.append(
@@ -163,9 +172,10 @@ def check_sources(root: Path) -> list[str]:
         ):
             errors.append(f"{relative}: upstream renderer types must not be re-exported across the backend boundary")
         if syntax_adapter and re.search(
-            r"\bpub(?:\s*\([^)]*\))?\s+(?:use|type)\b[^;]*\bwinc_(?:syntax|core)\b", code
+            r"\bpub(?:\s*\([^)]*\))?\s+(?:use|type)\b[^;]*\b(?:winc_(?:syntax|core)|limn_hl|limn)\b",
+            code,
         ):
-            errors.append(f"{relative}: upstream WinC syntax types must stay behind the adapter boundary")
+            errors.append(f"{relative}: upstream syntax types must stay behind the adapter boundary")
         if (format_adapter or editor_adapter) and re.search(
             r"\bpub(?:\s*\([^)]*\))?\s+(?:use|type)\b[^;]*\bwinc_core\b", code
         ):

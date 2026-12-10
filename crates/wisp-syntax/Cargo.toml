@@ -9,6 +9,7 @@ authors.workspace = true
 description = "Bounded language detection and WinC syntax adaptation for Wisp"
 
 [dependencies]
+limn-hl.workspace = true
 serde_json.workspace = true
 toml.workspace = true
 winc-syntax.workspace = true

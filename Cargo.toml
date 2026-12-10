@@ -34,6 +34,16 @@ ropey = "1.6"
 # GUI
 winit = "0.30"
 cpui-render = "0.2.1"
+limn-hl = { version = "0.9.0", default-features = false, features = [
+    "lang-app",
+    "lang-data",
+    "lang-functional",
+    "lang-js",
+    "lang-scripting",
+    "lang-shell",
+    "lang-systems",
+    "lang-web",
+] }
 winc-syntax = { path = "vendor/winc/crates/winc-syntax" }
 winc-core = { path = "vendor/winc/crates/winc-core" }
 

@@ -20,7 +20,11 @@ class BoundaryTests(unittest.TestCase):
     def test_only_narrow_winc_adapter_dependencies_are_allowed(self):
         packages = [
             {"id": "ui", "name": "wisp-ui", "dependencies": [{"name": "cpui-render"}]},
-            {"id": "syntax", "name": "wisp-syntax", "dependencies": [{"name": "winc-syntax"}]},
+            {
+                "id": "syntax",
+                "name": "wisp-syntax",
+                "dependencies": [{"name": "winc-syntax"}, {"name": "limn-hl"}],
+            },
             {"id": "format", "name": "wisp-format", "dependencies": [{"name": "winc-core"}]},
         ]
         metadata = {"workspace_members": ["ui", "syntax", "format"], "packages": packages}
@@ -31,6 +35,10 @@ class BoundaryTests(unittest.TestCase):
         packages[0]["dependencies"].pop()
 
         packages[2]["dependencies"].append({"name": "cpui-render"})
+        self.assertEqual(len(boundaries.check_dependencies(metadata)), 1)
+        packages[2]["dependencies"].pop()
+
+        packages[2]["dependencies"].append({"name": "limn-hl"})
         self.assertEqual(len(boundaries.check_dependencies(metadata)), 1)
         packages[2]["dependencies"].pop()
 
