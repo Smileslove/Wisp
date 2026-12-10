@@ -585,8 +585,8 @@ mod tests {
         let palette = ThemeMode::Light.palette();
 
         assert_eq!(palette.editor_bg, Color::hex(0xFBFBFC));
-        assert_eq!(palette.block_alt_bg, Color::hex(0xF3F8F4));
-        assert_eq!(palette.block_separator, Color::hex(0xDFE2E0));
+        assert_eq!(palette.block_alt_bg, Color::hex(0xEDF3F0));
+        assert_eq!(palette.block_separator, Color::hex(0xD4DAD7));
         assert_eq!(palette.gutter_tint, BLACK.alpha(0.038));
         assert_eq!(palette.gutter_separator, BLACK.alpha(0.05));
         assert_eq!(palette.current_line, BLACK.alpha(0.04));
@@ -596,12 +596,12 @@ mod tests {
     }
 
     #[test]
-    fn night_editor_roles_use_a_dark_boundary_not_the_white_ui_separator() {
+    fn night_editor_roles_keep_block_surface_and_separator_clearly_separated() {
         let palette = ThemeMode::Dark.palette();
 
         assert_eq!(palette.editor_bg, Color::hex(0x1B1E24));
-        assert_eq!(palette.block_alt_bg, Color::hex(0x202832));
-        assert_eq!(palette.block_separator, Color::hex(0x15171C));
+        assert_eq!(palette.block_alt_bg, Color::hex(0x232B36));
+        assert_eq!(palette.block_separator, Color::hex(0x303744));
         assert_eq!(palette.gutter_tint, BLACK.alpha(0.08));
         assert_eq!(palette.gutter_separator, WHITE.alpha(0.025));
         assert_eq!(palette.current_line, WHITE.alpha(0.045));
@@ -612,10 +612,26 @@ mod tests {
 
     #[test]
     fn every_preset_keeps_block_and_syntax_roles_distinct() {
+        fn channel_distance(a: Color, b: Color) -> f32 {
+            ((a.r - b.r).abs() + (a.g - b.g).abs() + (a.b - b.b).abs()) * 255.0
+        }
+
         for &mode in ThemeMode::ALL {
             let p = mode.palette();
             assert_ne!(p.block_alt_bg, p.editor_bg, "{mode:?} alt bg");
             assert_ne!(p.block_separator, p.editor_bg, "{mode:?} block separator");
+            assert!(
+                channel_distance(p.block_alt_bg, p.editor_bg) >= 30.0,
+                "{mode:?} alternating block backgrounds must remain visibly distinct"
+            );
+            assert!(
+                channel_distance(p.block_separator, p.editor_bg) >= 70.0,
+                "{mode:?} block separator must remain clearly visible against editor_bg"
+            );
+            assert!(
+                channel_distance(p.block_separator, p.block_alt_bg) >= 35.0,
+                "{mode:?} block separator must remain clearly visible against block_alt_bg"
+            );
             assert_ne!(p.text, p.editor_bg, "{mode:?} text contrast");
             assert_ne!(p.syntax[1], p.syntax[3], "{mode:?} keyword vs string");
             assert_ne!(p.syntax[5], p.text, "{mode:?} comment vs text");

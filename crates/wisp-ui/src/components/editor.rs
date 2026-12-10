@@ -758,6 +758,19 @@ pub(super) fn draw_blocks(
                     0.0,
                     viewport,
                 );
+                if active {
+                    let indicator_color = if state.editor_focused {
+                        palette.accent
+                    } else {
+                        palette.accent.alpha(0.45)
+                    };
+                    frame.rect_clipped(
+                        Rect::new(block_rect.x, block_rect.y, 2.0, block_rect.h),
+                        indicator_color,
+                        0.0,
+                        viewport,
+                    );
+                }
                 let menu_open_for_block =
                     state.open_menu == Some(crate::state::OpenMenu::BlockActions(block_index));
                 if hovered(state, block_rect.intersect(viewport)) || menu_open_for_block {
