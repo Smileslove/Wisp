@@ -468,6 +468,7 @@ impl ApplicationHandler<AppEvent> for WispApp {
             self.system_dark = matches!(os_theme, winit::window::Theme::Dark);
             self.apply_resolved_theme(false);
         }
+        window.set_theme(self.shell.theme);
         let mut renderer = match UiRenderer::new(&window, self.shell.theme) {
             Ok(renderer) => renderer,
             Err(error) => {

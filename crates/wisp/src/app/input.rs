@@ -80,8 +80,14 @@ impl WispApp {
         } else if self.shell.pending_delete_document().is_some() {
             self.shell.clear_pending_delete();
         } else if !had_open_menu && y <= top_bar_bottom {
+            let clicks = self.next_click_count(x, y);
             if let Some(window) = &self.window {
-                window.drag_window();
+                if clicks >= 2 {
+                    self.last_click = None;
+                    window.toggle_maximize();
+                } else {
+                    window.drag_window();
+                }
             }
         }
         Ok(())

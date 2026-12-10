@@ -10,7 +10,9 @@
 use std::sync::Arc;
 use winit::dpi::{LogicalSize, PhysicalPosition};
 use winit::event_loop::ActiveEventLoop;
-use winit::window::{Window as WinitWindow, WindowAttributes, WindowLevel};
+use winit::window::{Theme as WinitTheme, Window as WinitWindow, WindowAttributes, WindowLevel};
+
+use crate::ThemeMode;
 
 const MIN_VISIBLE_OVERLAP_X: i64 = 120;
 const MIN_VISIBLE_OVERLAP_Y: i64 = 80;
@@ -228,6 +230,21 @@ impl Window {
     /// Start an OS-managed window drag (used when dragging empty top-bar space).
     pub fn drag_window(&self) {
         let _ = self.inner.drag_window();
+    }
+
+    /// Toggle the native maximized / zoomed state (used for title-bar double-clicks).
+    pub fn toggle_maximize(&self) {
+        self.inner.set_maximized(!self.inner.is_maximized());
+    }
+
+    /// Synchronize the native window frame/titlebar appearance with the active Wisp theme.
+    pub fn set_theme(&self, theme: ThemeMode) {
+        let native = if theme.is_dark() {
+            WinitTheme::Dark
+        } else {
+            WinitTheme::Light
+        };
+        self.inner.set_theme(Some(native));
     }
 
     /// Return whether the native window is currently minimized.

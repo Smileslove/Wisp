@@ -344,6 +344,9 @@ impl WispApp {
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.set_theme(self.shell.theme);
         }
+        if let Some(window) = self.window.as_ref() {
+            window.set_theme(self.shell.theme);
+        }
     }
 
     pub(super) fn normalize_restored_focus(&mut self) {
