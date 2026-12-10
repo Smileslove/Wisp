@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// Thin adaptation boundary for Winc render at commit
-// d92e169e1ad59ee0512ce444d9adfd29a1ac541d. No Winc type crosses the public
-// Wisp UI API; upgrading the vendored renderer should be localized here.
+// Thin adaptation boundary for `cpui-render` (extracted from WinC's renderer).
+// No `cpui_render` type crosses the public Wisp UI API; upgrading the renderer
+// stays localized in this module.
 
-//! Concrete Winc renderer adapter used by Wisp's retained shell.
+//! Concrete `cpui-render` adapter used by Wisp's retained shell.
 
 use std::f32::consts::{FRAC_PI_2, PI};
 use std::sync::OnceLock;
 use std::time::Instant;
 
-use winc_render::{FontSpec, FontWeights, Frame, Renderer};
+use cpui_render::{Font, FontSet, FontSpec, Frame, Renderer};
 
 use crate::{Rect, ThemeMode, TypographyOptions, Window};
 
@@ -35,12 +35,12 @@ static FONT_CATALOG: OnceLock<Vec<FontFamily>> = OnceLock::new();
 pub fn load_font_catalog() -> &'static [FontFamily] {
     FONT_CATALOG
         .get_or_init(|| {
-            let installed: &'static [winc_render::FontFamily] = winc_render::installed_fonts();
+            let installed: &'static [cpui_render::FontFamily] = cpui_render::installed_fonts();
             installed
                 .iter()
                 .map(|family| FontFamily {
                     name: family.name.as_str(),
-                    monospace: family.monospace,
+                    monospace: family.monospaced,
                 })
                 .collect()
         })
@@ -89,8 +89,8 @@ impl Color {
         Self { a, ..self }
     }
 
-    fn native(self) -> winc_render::Color {
-        winc_render::Color {
+    fn native(self) -> cpui_render::Color {
+        cpui_render::Color {
             r: self.r,
             g: self.g,
             b: self.b,
@@ -106,11 +106,22 @@ pub(crate) enum FontKind {
 }
 
 impl FontKind {
-    fn native(self) -> winc_render::FontKind {
+    fn font(self, size: f32) -> Font {
         match self {
-            Self::Mono => winc_render::FontKind::Mono,
-            Self::Ui => winc_render::FontKind::Ui,
+            Self::Mono => Font::mono(size),
+            Self::Ui => Font::ui(size),
         }
+    }
+
+    fn font_with(self, size: f32, faux: Faux) -> Font {
+        let mut font = self.font(size);
+        if faux.bold {
+            font = font.bold();
+        }
+        if faux.italic {
+            font = font.italic();
+        }
+        font
     }
 }
 
@@ -118,15 +129,6 @@ impl FontKind {
 pub(crate) struct Faux {
     pub(crate) bold: bool,
     pub(crate) italic: bool,
-}
-
-impl Faux {
-    fn native(self) -> winc_render::Faux {
-        winc_render::Faux {
-            bold: self.bold,
-            italic: self.italic,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -164,11 +166,11 @@ pub(crate) enum Stroke {
 }
 
 impl Stroke {
-    fn native(self) -> winc_render::Stroke {
+    fn native(self) -> cpui_render::Stroke {
         match self {
-            Self::Line(x0, y0, x1, y1) => winc_render::Stroke::Line(x0, y0, x1, y1),
-            Self::Circle(x, y, radius) => winc_render::Stroke::Circle(x, y, radius),
-            Self::Arc(x, y, radius, from, to) => winc_render::Stroke::Arc(x, y, radius, from, to),
+            Self::Line(x0, y0, x1, y1) => cpui_render::Stroke::Line(x0, y0, x1, y1),
+            Self::Circle(x, y, radius) => cpui_render::Stroke::Circle(x, y, radius),
+            Self::Arc(x, y, radius, from, to) => cpui_render::Stroke::Arc(x, y, radius, from, to),
         }
     }
 }
@@ -187,8 +189,14 @@ pub(crate) fn rounded_outline(x: f32, y: f32, width: f32, height: f32, radius: f
     ]
 }
 
-fn native_rect(rect: Rect) -> winc_render::Rect {
-    winc_render::Rect::new(rect.x, rect.y, rect.w, rect.h)
+fn native_rect(rect: Rect) -> cpui_render::Rect {
+    cpui_render::Rect::new(rect.x, rect.y, rect.w, rect.h)
+}
+
+fn default_font_set() -> FontSet {
+    let mut fonts = FontSet::default();
+    fonts.ui = vec![shell_font()];
+    fonts
 }
 
 /// Borrowed pixels from the most recent offscreen frame.
@@ -213,26 +221,15 @@ pub struct UiRenderer {
 impl UiRenderer {
     /// Create a renderer targeting a native Wisp window.
     pub fn new(window: &Window, theme: ThemeMode) -> Result<Self, String> {
-        let normal = winc_render::FONT_WEIGHT_NORMAL;
-        let ui_font = shell_font();
-        Renderer::new(
-            window.shared(),
-            theme.background().native(),
-            &[],
-            std::slice::from_ref(&ui_font),
-            &[],
-            FontWeights {
-                ui: normal,
-                editor: normal,
-                terminal: normal,
-            },
-        )
-        .map(|inner| Self {
-            inner,
-            editor_font_family: String::new(),
-            ui_font_family: String::new(),
-            font_revision: 0,
-        })
+        let fonts = default_font_set();
+        Renderer::new(window.shared(), theme.background().native(), &fonts)
+            .map_err(|err| err.to_string())
+            .map(|inner| Self {
+                inner,
+                editor_font_family: String::new(),
+                ui_font_family: String::new(),
+                font_revision: 0,
+            })
     }
 
     /// Create an in-memory renderer for tests, previews, and benchmarks.
@@ -242,21 +239,15 @@ impl UiRenderer {
         scale: f32,
         theme: ThemeMode,
     ) -> Result<Self, String> {
-        let ui_font = shell_font();
-        Renderer::offscreen(
-            width,
-            height,
-            scale,
-            theme.background().native(),
-            None,
-            Some(&ui_font),
-        )
-        .map(|inner| Self {
-            inner,
-            editor_font_family: String::new(),
-            ui_font_family: String::new(),
-            font_revision: 0,
-        })
+        let fonts = default_font_set();
+        Renderer::offscreen_with(width, height, scale, theme.background().native(), &fonts)
+            .map_err(|err| err.to_string())
+            .map(|inner| Self {
+                inner,
+                editor_font_family: String::new(),
+                ui_font_family: String::new(),
+                font_revision: 0,
+            })
     }
 
     /// Return the current logical target size.
@@ -303,17 +294,12 @@ impl UiRenderer {
             .into_iter()
             .collect::<Vec<_>>();
         ui.push(shell);
-        let normal = winc_render::FONT_WEIGHT_NORMAL;
-        self.inner.set_fonts(
-            &mono,
-            &ui,
-            &[],
-            FontWeights {
-                ui: normal,
-                editor: normal,
-                terminal: normal,
-            },
-        )?;
+        let mut fonts = FontSet::default();
+        fonts.mono = mono;
+        fonts.ui = ui;
+        self.inner
+            .set_fonts(&fonts)
+            .map_err(|err| err.to_string())?;
         self.editor_font_family.clear();
         self.editor_font_family.push_str(editor_family);
         self.ui_font_family.clear();
@@ -349,7 +335,7 @@ impl UiRenderer {
 
     /// Borrow the latest offscreen image, if this renderer is offscreen.
     pub fn image(&self) -> Option<ImageView<'_>> {
-        self.inner.image().map(|image| ImageView {
+        self.inner.snapshot().map(|image| ImageView {
             width: image.width,
             height: image.height,
             argb: &image.pixels,
@@ -358,18 +344,21 @@ impl UiRenderer {
 
     pub(crate) fn draw(&mut self, paint: impl FnOnce(&mut Painter<'_, '_>)) -> bool {
         let font_revision = self.font_revision;
+        let mut paint = Some(paint);
         self.inner.draw(|frame| {
-            let mut painter = Painter {
-                frame,
-                font_revision,
-            };
-            paint(&mut painter);
+            if let Some(paint) = paint.take() {
+                let mut painter = Painter {
+                    frame,
+                    font_revision,
+                };
+                paint(&mut painter);
+            }
         })
     }
 }
 
 /// Internal concrete drawing facade. Components depend on this small surface,
-/// never on `winc_render::Frame`.
+/// never on `cpui_render::Frame`.
 pub(crate) struct Painter<'frame, 'canvas> {
     frame: &'frame mut Frame<'canvas>,
     font_revision: u64,
@@ -390,7 +379,7 @@ impl Painter<'_, '_> {
 
     pub fn rounded(&mut self, rect: Rect, color: Color, radius: f32) {
         self.frame
-            .rounded(native_rect(rect), color.native(), radius);
+            .rounded(native_rect(rect), radius, color.native());
     }
 
     /// Draw a soft rounded-rectangle shadow behind an opaque UI card.
@@ -403,7 +392,7 @@ impl Painter<'_, '_> {
 
     pub fn rect_clipped(&mut self, rect: Rect, color: Color, radius: f32, clip: Rect) {
         self.frame
-            .rect_clipped(native_rect(rect), color.native(), radius, native_rect(clip));
+            .rect_clipped(native_rect(rect), radius, color.native(), native_rect(clip));
     }
 
     pub fn round_corners(&mut self, rect: Rect, radius: f32, color: Color) {
@@ -413,7 +402,7 @@ impl Painter<'_, '_> {
 
     pub fn stroke(&mut self, shapes: &[Stroke], width: f32, color: Color, clip: Rect) {
         if shapes.len() <= 8 {
-            let mut native = [winc_render::Stroke::Line(0.0, 0.0, 0.0, 0.0); 8];
+            let mut native = [cpui_render::Stroke::Line(0.0, 0.0, 0.0, 0.0); 8];
             for (target, shape) in native.iter_mut().zip(shapes.iter().copied()) {
                 *target = shape.native();
             }
@@ -448,10 +437,8 @@ impl Painter<'_, '_> {
         clip: Rect,
     ) {
         self.frame.text(
-            kind.native(),
-            size,
-            x,
-            baseline,
+            kind.font(size),
+            (x, baseline),
             text,
             color.native(),
             native_rect(clip),
@@ -459,7 +446,7 @@ impl Painter<'_, '_> {
     }
 
     pub fn measure(&mut self, kind: FontKind, size: f32, text: &str) -> f32 {
-        self.frame.measure(kind.native(), size, text)
+        self.frame.measure(kind.font(size), text)
     }
 
     pub fn advances_faux(
@@ -469,12 +456,11 @@ impl Painter<'_, '_> {
         size: f32,
         chars: &[char],
     ) -> Vec<f32> {
-        self.frame
-            .advances_faux(kind.native(), faux.native(), size, chars)
+        self.frame.advances(kind.font_with(size, faux), chars)
     }
 
     pub fn metrics(&self, kind: FontKind, size: f32) -> Metrics {
-        let metrics = self.frame.metrics(kind.native(), size);
+        let metrics = self.frame.metrics(kind.font(size));
         Metrics {
             ascent: metrics.ascent,
             descent: metrics.descent,

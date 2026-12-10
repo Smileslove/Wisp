@@ -19,12 +19,20 @@ class BoundaryTests(unittest.TestCase):
 
     def test_only_narrow_winc_adapter_dependencies_are_allowed(self):
         packages = [
-            {"id": "ui", "name": "wisp-ui", "dependencies": [{"name": "winc-render"}]},
+            {"id": "ui", "name": "wisp-ui", "dependencies": [{"name": "cpui-render"}]},
             {"id": "syntax", "name": "wisp-syntax", "dependencies": [{"name": "winc-syntax"}]},
             {"id": "format", "name": "wisp-format", "dependencies": [{"name": "winc-core"}]},
         ]
         metadata = {"workspace_members": ["ui", "syntax", "format"], "packages": packages}
         self.assertEqual(boundaries.check_dependencies(metadata), [])
+
+        packages[0]["dependencies"].append({"name": "winc-render"})
+        self.assertEqual(len(boundaries.check_dependencies(metadata)), 1)
+        packages[0]["dependencies"].pop()
+
+        packages[2]["dependencies"].append({"name": "cpui-render"})
+        self.assertEqual(len(boundaries.check_dependencies(metadata)), 1)
+        packages[2]["dependencies"].pop()
 
         packages[2]["dependencies"].append({"name": "wisp-ui"})
         self.assertEqual(len(boundaries.check_dependencies(metadata)), 1)
@@ -56,10 +64,10 @@ class BoundaryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             examples = {
-                "crates/wisp-ui/src/backend/renderer.rs": "use winc_render::Renderer;\n",
+                "crates/wisp-ui/src/backend/renderer.rs": "use cpui_render::Renderer;\n",
                 "crates/wisp-ui/src/components/editor.rs": "use wisp_editor::Editor;\n",
                 "crates/wisp/src/model.rs": "use wisp_ui::ShellView;\n",
-                "crates/wisp/examples/render.rs": "use winc_render::Renderer;\n",
+                "crates/wisp/examples/render.rs": "use cpui_render::Renderer;\n",
                 "crates/wisp/src/syntax.rs": "use winc_syntax::Token;\n",
                 "crates/wisp/src/format.rs": "use winc_core::Change;\n",
                 "crates/wisp-syntax/src/adapter.rs": "use winc_syntax::Token;\n",
@@ -71,11 +79,11 @@ class BoundaryTests(unittest.TestCase):
                 path.write_text(source, encoding="utf-8")
             self.assertEqual(len(boundaries.check_sources(root)), 5)
             (root / "crates/wisp-ui/src/backend/renderer.rs").write_text(
-                "pub use winc_render::Renderer;\n", encoding="utf-8"
+                "pub use cpui_render::Renderer;\n", encoding="utf-8"
             )
             self.assertEqual(len(boundaries.check_sources(root)), 6)
             (root / "crates/wisp-ui/src/backend/renderer.rs").write_text(
-                "pub(crate) use winc_render::Color;\n", encoding="utf-8"
+                "pub(crate) use cpui_render::Color;\n", encoding="utf-8"
             )
             self.assertEqual(len(boundaries.check_sources(root)), 6)
             (root / "crates/wisp-syntax/src/adapter.rs").write_text(

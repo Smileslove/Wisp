@@ -19,10 +19,12 @@ def check_dependencies(metadata: dict) -> list[str]:
     errors = []
     members = set(metadata["workspace_members"])
     allowed_winc = {
-        "wisp-ui": {"winc-render"},
         "wisp-syntax": {"winc-syntax"},
         "wisp-format": {"winc-core"},
         "wisp-editor": {"winc-core"},
+    }
+    allowed_cpui = {
+        "wisp-ui": {"cpui-render"},
     }
     for package in metadata["packages"]:
         if package["id"] not in members:
@@ -34,6 +36,12 @@ def check_dependencies(metadata: dict) -> list[str]:
         if unexpected_winc:
             errors.append(
                 f"{name}: unexpected direct WinC dependencies: {', '.join(sorted(unexpected_winc))}"
+            )
+        cpui_dependencies = {dependency for dependency in dependencies if dependency.startswith("cpui-")}
+        unexpected_cpui = cpui_dependencies - allowed_cpui.get(name, set())
+        if unexpected_cpui:
+            errors.append(
+                f"{name}: unexpected direct CPUI dependencies: {', '.join(sorted(unexpected_cpui))}"
             )
         if name == "wisp-ui" and dependencies & {"wisp", "wisp-core", "wisp-editor", "wisp-tools"}:
             errors.append("wisp-ui: rendering must depend on view contracts, not application/core/editor/tools crates")
@@ -135,8 +143,8 @@ def check_sources(root: Path) -> list[str]:
         editor_adapter = relative.startswith("crates/wisp-editor/")
         model = relative == "crates/wisp/src/model.rs" or relative.startswith("crates/wisp/src/model/")
         for line_number, line in enumerate(code.splitlines(), 1):
-            if re.search(r"\bwinc_(?:render|emoji)\b", line) and not backend:
-                errors.append(f"{relative}:{line_number}: WinC types/calls belong only in the UI backend")
+            if re.search(r"\b(?:winc_(?:render|emoji)|cpui_(?:render|icons))\b", line) and not backend:
+                errors.append(f"{relative}:{line_number}: renderer backend types/calls belong only in the UI backend")
             if re.search(r"\bwinc_syntax\b", line) and not syntax_adapter:
                 errors.append(
                     f"{relative}:{line_number}: WinC syntax types/calls belong only in wisp-syntax"
@@ -149,8 +157,11 @@ def check_sources(root: Path) -> list[str]:
                 errors.append(f"{relative}:{line_number}: UI must use its own read-only view contracts")
             if model and re.search(r"\bwisp_ui\b", line):
                 errors.append(f"{relative}:{line_number}: AppModel must not import UI projection types")
-        if ui and re.search(r"\bpub(?:\s*\([^)]*\))?\s+(?:use|type)\b[^;]*\bwinc_(?:render|emoji)\b", code):
-            errors.append(f"{relative}: upstream WinC types must not be re-exported across the backend boundary")
+        if ui and re.search(
+            r"\bpub(?:\s*\([^)]*\))?\s+(?:use|type)\b[^;]*\b(?:winc_(?:render|emoji)|cpui_(?:render|icons))\b",
+            code,
+        ):
+            errors.append(f"{relative}: upstream renderer types must not be re-exported across the backend boundary")
         if syntax_adapter and re.search(
             r"\bpub(?:\s*\([^)]*\))?\s+(?:use|type)\b[^;]*\bwinc_(?:syntax|core)\b", code
         ):

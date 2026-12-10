@@ -13,7 +13,7 @@ description = "Winc-derived desktop shell for Wisp quick notes"
 wisp-syntax.path = "../wisp-syntax"
 
 winit.workspace = true
-winc-render.workspace = true
+cpui-render.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

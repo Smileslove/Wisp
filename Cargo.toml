@@ -33,7 +33,7 @@ ropey = "1.6"
 
 # GUI
 winit = "0.30"
-winc-render = { path = "vendor/winc/crates/winc-render" }
+cpui-render = "0.2.1"
 winc-syntax = { path = "vendor/winc/crates/winc-syntax" }
 winc-core = { path = "vendor/winc/crates/winc-core" }
 
