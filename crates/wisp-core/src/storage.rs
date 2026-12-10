@@ -88,6 +88,34 @@ pub(crate) fn atomic_write(path: &Path, content: &[u8]) -> Result<()> {
     })
 }
 
+fn sync_file_tolerant(file: &std::fs::File) -> std::io::Result<()> {
+    match file.sync_all() {
+        Ok(()) => Ok(()),
+        Err(error) if is_ignorable_sync_error(&error) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Some external volumes, FUSE mounts, and network shares reject `fsync` with
+/// `EINVAL` or `ENOTSUP`/`EOPNOTSUPP` even though writes and atomic renames
+/// succeed. Treat only those unsupported-sync errors as non-fatal.
+fn is_ignorable_sync_error(error: &std::io::Error) -> bool {
+    if matches!(
+        error.kind(),
+        std::io::ErrorKind::Unsupported | std::io::ErrorKind::InvalidInput
+    ) {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        // EINVAL (22), ENOTSUP/EOPNOTSUPP (macOS: 45/102, Linux: 95)
+        if matches!(error.raw_os_error(), Some(22 | 45 | 95 | 102)) {
+            return true;
+        }
+    }
+    false
+}
+
 fn atomic_write_with<F>(path: &Path, content: &[u8], persist: F) -> Result<()>
 where
     F: FnOnce(NamedTempFile, &Path) -> Result<()>,
@@ -99,7 +127,7 @@ where
     let mut temporary = NamedTempFile::new_in(parent)?;
     temporary.write_all(content)?;
     temporary.flush()?;
-    temporary.as_file().sync_all()?;
+    sync_file_tolerant(temporary.as_file())?;
     persist(temporary, path)
 }
 
@@ -750,5 +778,24 @@ mod tests {
         assert!(workspaces.contains(&ws2.id));
 
         Ok(())
+    }
+
+    #[test]
+    fn ignorable_sync_errors_tolerate_unsupported_volumes_only() {
+        assert!(is_ignorable_sync_error(&std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "not supported"
+        )));
+        assert!(is_ignorable_sync_error(&std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "einval"
+        )));
+        assert!(!is_ignorable_sync_error(&std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "eacces"
+        )));
+        assert!(!is_ignorable_sync_error(&std::io::Error::other(
+            "disk full"
+        )));
     }
 }
