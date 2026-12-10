@@ -570,6 +570,9 @@ fn draw_body(
                         SettingKind::Indent,
                         SettingKind::LineNumbers,
                         SettingKind::WordWrap,
+                        SettingKind::ColorSwatches,
+                        SettingKind::BoundaryWhitespace,
+                        SettingKind::CaretBlink,
                     ],
                     metrics,
                     state,
@@ -673,6 +676,9 @@ fn draw_search_results(
                 SettingKind::Indent,
                 SettingKind::LineNumbers,
                 SettingKind::WordWrap,
+                SettingKind::ColorSwatches,
+                SettingKind::BoundaryWhitespace,
+                SettingKind::CaretBlink,
             ][..],
         ),
     ] {
@@ -869,6 +875,18 @@ fn draw_setting_row(
             "自动换行",
             std::borrow::Cow::Borrowed("长行按窗口宽度自动折行显示"),
         ),
+        SettingKind::ColorSwatches => (
+            "颜色色块预览",
+            std::borrow::Cow::Borrowed("在 #hex 和 rgb() 颜色值下方显示色块"),
+        ),
+        SettingKind::BoundaryWhitespace => (
+            "显示首尾空白",
+            std::borrow::Cow::Borrowed("标记行首缩进与行尾多余的空格和制表符"),
+        ),
+        SettingKind::CaretBlink => (
+            "光标闪烁",
+            std::borrow::Cow::Borrowed("关闭后编辑光标保持静态常亮"),
+        ),
     };
     let control_width = match setting {
         SettingKind::Theme => metrics.scale(112.0),
@@ -877,7 +895,10 @@ fn draw_setting_row(
         | SettingKind::FollowCursorScreen
         | SettingKind::LaunchAtLogin
         | SettingKind::LineNumbers
-        | SettingKind::WordWrap => metrics.scale(40.0),
+        | SettingKind::WordWrap
+        | SettingKind::ColorSwatches
+        | SettingKind::BoundaryWhitespace
+        | SettingKind::CaretBlink => metrics.scale(40.0),
         SettingKind::UiFont | SettingKind::EditorFont => metrics.scale(176.0),
         SettingKind::UiFontSize | SettingKind::EditorFontSize => metrics.scale(98.0),
         SettingKind::EditorLineHeight => metrics.scale(106.0),
@@ -1034,6 +1055,39 @@ fn draw_setting_row(
             state.settings.options.word_wrap,
             state.settings.keyboard && state.settings.focused == SettingsFocus::WordWrap,
             HitTarget::SetWordWrap(!state.settings.options.word_wrap),
+            palette,
+            clip,
+            hits,
+        ),
+        SettingKind::ColorSwatches => draw_toggle(
+            frame,
+            control,
+            metrics,
+            state.settings.options.show_color_swatches,
+            state.settings.keyboard && state.settings.focused == SettingsFocus::ColorSwatches,
+            HitTarget::SetColorSwatches(!state.settings.options.show_color_swatches),
+            palette,
+            clip,
+            hits,
+        ),
+        SettingKind::BoundaryWhitespace => draw_toggle(
+            frame,
+            control,
+            metrics,
+            state.settings.options.show_boundary_whitespace,
+            state.settings.keyboard && state.settings.focused == SettingsFocus::BoundaryWhitespace,
+            HitTarget::SetBoundaryWhitespace(!state.settings.options.show_boundary_whitespace),
+            palette,
+            clip,
+            hits,
+        ),
+        SettingKind::CaretBlink => draw_toggle(
+            frame,
+            control,
+            metrics,
+            state.settings.options.caret_blink,
+            state.settings.keyboard && state.settings.focused == SettingsFocus::CaretBlink,
+            HitTarget::SetCaretBlink(!state.settings.options.caret_blink),
             palette,
             clip,
             hits,

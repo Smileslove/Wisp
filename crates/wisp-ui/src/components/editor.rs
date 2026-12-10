@@ -1508,6 +1508,19 @@ fn draw_block_lines(
                 );
             }
 
+            if options.show_boundary_whitespace {
+                draw_boundary_whitespace(
+                    frame,
+                    line.as_ref(),
+                    positions,
+                    segment,
+                    text_origin,
+                    row,
+                    palette,
+                    text_clip,
+                );
+            }
+
             draw_syntax_line(
                 frame,
                 line.as_ref(),
@@ -1520,6 +1533,20 @@ fn draw_block_lines(
                 palette,
                 text_clip,
             );
+
+            if options.show_color_swatches {
+                draw_color_swatches(
+                    frame,
+                    line.as_ref(),
+                    positions,
+                    segment,
+                    text_origin,
+                    baseline,
+                    row,
+                    palette,
+                    text_clip,
+                );
+            }
 
             push_editor_hits(
                 hits,
@@ -1610,7 +1637,7 @@ fn draw_block_lines(
                             palette,
                             text_clip,
                         );
-                    } else if state.caret_visible {
+                    } else if state.caret_visible || !options.caret_blink {
                         frame.rect_clipped(
                             Rect::new(caret_x, row.y + 2.0, 1.5, (row.h - 4.0).max(1.0)),
                             palette.caret,
@@ -1621,6 +1648,127 @@ fn draw_block_lines(
                 }
             }
         }
+    }
+}
+
+fn draw_boundary_whitespace(
+    frame: &mut Painter<'_, '_>,
+    line: &str,
+    positions: &[f32],
+    segment: WrapSegment,
+    text_origin: f32,
+    row: Rect,
+    palette: &Palette,
+    text_clip: Rect,
+) {
+    let char_count = positions.len().saturating_sub(1);
+    if char_count == 0 || segment.char_start >= segment.char_end {
+        return;
+    }
+    let mut first_non_ws: Option<usize> = None;
+    let mut last_non_ws: Option<usize> = None;
+    for (idx, ch) in line.chars().enumerate() {
+        if !matches!(ch, ' ' | '\t') {
+            first_non_ws.get_or_insert(idx);
+            last_non_ws = Some(idx);
+        }
+    }
+    let leading_end = first_non_ws.unwrap_or(char_count);
+    let trailing_start = last_non_ws.map_or(char_count, |idx| idx + 1);
+    let marker_color = palette.text_dim.alpha(0.55);
+    let mid_y = row.y + row.h * 0.5;
+
+    for (idx, ch) in line
+        .chars()
+        .enumerate()
+        .skip(segment.char_start)
+        .take(segment.char_end - segment.char_start)
+    {
+        if idx >= leading_end && idx < trailing_start {
+            continue;
+        }
+        let Some(&x0) = positions.get(idx) else {
+            break;
+        };
+        let Some(&x1) = positions.get(idx + 1) else {
+            break;
+        };
+        let left = text_origin + (x0 - segment.start_x);
+        let right = text_origin + (x1 - segment.start_x);
+        if right < text_clip.x || left > text_clip.right() {
+            continue;
+        }
+        match ch {
+            ' ' => {
+                let cx = (left + right) * 0.5;
+                frame.rect_clipped(
+                    Rect::new(cx - 1.0, mid_y - 1.0, 2.0, 2.0),
+                    marker_color,
+                    1.0,
+                    text_clip,
+                );
+            }
+            '\t' => {
+                let bar_left = left + 2.5;
+                let bar_w = (right - left - 5.0).max(2.0);
+                frame.rect_clipped(
+                    Rect::new(bar_left, mid_y - 0.6, bar_w, 1.2),
+                    marker_color,
+                    0.6,
+                    text_clip,
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+fn draw_color_swatches(
+    frame: &mut Painter<'_, '_>,
+    line: &str,
+    positions: &[f32],
+    segment: WrapSegment,
+    text_origin: f32,
+    baseline: f32,
+    row: Rect,
+    palette: &Palette,
+    text_clip: Rect,
+) {
+    let swatches = super::color_swatch::scan_line_colors(line);
+    if swatches.is_empty() {
+        return;
+    }
+    let bar_h = 2.5_f32;
+    let bar_y = (baseline + 2.5).min((row.bottom() - bar_h - 1.0).max(row.y));
+    let rim_color = palette.border.alpha(0.5);
+
+    for swatch in swatches {
+        let start = swatch.char_start.max(segment.char_start);
+        let end = swatch.char_end.min(segment.char_end);
+        if start >= end {
+            continue;
+        }
+        let Some(&x0) = positions.get(start) else {
+            continue;
+        };
+        let Some(&x1) = positions.get(end) else {
+            continue;
+        };
+        let left = text_origin + (x0 - segment.start_x);
+        let width = (x1 - x0).max(4.0);
+        if left + width < text_clip.x || left > text_clip.right() {
+            continue;
+        }
+        let rect = Rect::new(left, bar_y, width, bar_h);
+        if swatch.color.a < 0.85 {
+            frame.rect_clipped(
+                Rect::new(rect.x - 0.5, rect.y - 0.5, rect.w + 1.0, rect.h + 1.0),
+                rim_color,
+                1.5,
+                text_clip,
+            );
+        }
+        frame.rect_clipped(rect, swatch.color, 1.25, text_clip);
     }
 }
 

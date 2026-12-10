@@ -50,6 +50,18 @@ pub struct Config {
     #[serde(default = "default_true")]
     pub word_wrap: bool,
 
+    /// Whether the editor renders inline color swatches for color literals
+    #[serde(default = "default_true")]
+    pub show_color_swatches: bool,
+
+    /// Whether the editor renders leading and trailing whitespace markers
+    #[serde(default)]
+    pub show_boundary_whitespace: bool,
+
+    /// Whether the editor caret blinks while focused
+    #[serde(default = "default_true")]
+    pub caret_blink: bool,
+
     /// Whether the sidebar is visible
     #[serde(default = "default_true")]
     pub sidebar_visible: bool,
@@ -126,6 +138,9 @@ impl Default for Config {
             ui_font_size: default_ui_font_size(),
             show_line_numbers: true,
             word_wrap: true,
+            show_color_swatches: true,
+            show_boundary_whitespace: false,
+            caret_blink: true,
             sidebar_visible: true,
             window_width: 900,
             window_height: 700,

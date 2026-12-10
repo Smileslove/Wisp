@@ -222,6 +222,17 @@ impl WispApp {
                 }
                 self.shell.request_reveal_caret();
             }
+            UiAction::SetColorSwatches(enabled) => self.session.set_color_swatches(enabled),
+            UiAction::SetBoundaryWhitespace(enabled) => {
+                self.session.set_boundary_whitespace(enabled);
+            }
+            UiAction::SetCaretBlink(enabled) => {
+                self.session.set_caret_blink(enabled);
+                if !enabled {
+                    self.shell.caret_visible = true;
+                }
+                self.reset_caret();
+            }
             UiAction::SetAlwaysOnTop(enabled) => {
                 self.session.set_always_on_top(enabled);
                 if let Some(window) = &self.window {

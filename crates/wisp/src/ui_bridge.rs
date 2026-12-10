@@ -79,6 +79,9 @@ pub struct AppView<'a> {
     line_height_percent: u32,
     show_line_numbers: bool,
     word_wrap: bool,
+    show_color_swatches: bool,
+    show_boundary_whitespace: bool,
+    caret_blink: bool,
     window_options: WindowOptions,
     typography: TypographyOptions<'a>,
     global_hotkey_display: &'a str,
@@ -126,6 +129,9 @@ impl<'a> AppView<'a> {
             line_height_percent: EditorOptions::default().line_height_percent,
             show_line_numbers: true,
             word_wrap: EditorOptions::default().word_wrap,
+            show_color_swatches: EditorOptions::default().show_color_swatches,
+            show_boundary_whitespace: EditorOptions::default().show_boundary_whitespace,
+            caret_blink: EditorOptions::default().caret_blink,
             window_options: WindowOptions::default(),
             typography: TypographyOptions::default(),
             global_hotkey_display: "",
@@ -273,6 +279,9 @@ impl<'a> AppView<'a> {
         view.line_height_percent = config.line_height_percent.clamp(120, 250);
         view.show_line_numbers = config.show_line_numbers;
         view.word_wrap = config.word_wrap;
+        view.show_color_swatches = config.show_color_swatches;
+        view.show_boundary_whitespace = config.show_boundary_whitespace;
+        view.caret_blink = config.caret_blink;
         view.window_options = WindowOptions {
             always_on_top: config.always_on_top,
             follow_cursor_screen: config.follow_cursor_screen,
@@ -371,6 +380,9 @@ impl UiModel for AppView<'_> {
             line_height_percent: self.line_height_percent,
             show_line_numbers: self.show_line_numbers,
             word_wrap: self.word_wrap,
+            show_color_swatches: self.show_color_swatches,
+            show_boundary_whitespace: self.show_boundary_whitespace,
+            caret_blink: self.caret_blink,
         }
     }
 

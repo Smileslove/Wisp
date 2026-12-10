@@ -143,6 +143,9 @@ pub(crate) enum SettingKind {
     Indent,
     LineNumbers,
     WordWrap,
+    ColorSwatches,
+    BoundaryWhitespace,
+    CaretBlink,
 }
 
 impl SettingKind {
@@ -159,7 +162,10 @@ impl SettingKind {
             | Self::EditorLineHeight
             | Self::Indent
             | Self::LineNumbers
-            | Self::WordWrap => SettingsPage::Editor,
+            | Self::WordWrap
+            | Self::ColorSwatches
+            | Self::BoundaryWhitespace
+            | Self::CaretBlink => SettingsPage::Editor,
         }
     }
 }
@@ -275,6 +281,26 @@ pub(crate) fn setting_matches_query(setting: SettingKind, query: &str) -> bool {
         SettingKind::Indent => &["编辑器", "缩进", "制表符", "空格", "tab", "spaces"],
         SettingKind::LineNumbers => &["编辑器", "行号", "line numbers", "gutter"],
         SettingKind::WordWrap => &["编辑器", "自动换行", "折行", "换行", "word wrap", "wrap"],
+        SettingKind::ColorSwatches => &[
+            "编辑器",
+            "颜色",
+            "色块",
+            "颜色预览",
+            "color",
+            "swatch",
+            "hex",
+            "rgb",
+        ],
+        SettingKind::BoundaryWhitespace => &[
+            "编辑器",
+            "空白",
+            "空格",
+            "首尾空白",
+            "whitespace",
+            "trailing",
+            "space",
+        ],
+        SettingKind::CaretBlink => &["编辑器", "光标", "闪烁", "caret", "blink", "cursor"],
     };
     text_matches_settings_query(query, fields)
 }
@@ -386,6 +412,9 @@ pub(crate) enum SettingsFocus {
     IndentChoice(IndentStyle),
     LineNumbers,
     WordWrap,
+    ColorSwatches,
+    BoundaryWhitespace,
+    CaretBlink,
     Close,
 }
 
@@ -764,6 +793,15 @@ impl SettingsState {
         if visible(SettingKind::WordWrap) {
             values.push(SettingsFocus::WordWrap);
         }
+        if visible(SettingKind::ColorSwatches) {
+            values.push(SettingsFocus::ColorSwatches);
+        }
+        if visible(SettingKind::BoundaryWhitespace) {
+            values.push(SettingsFocus::BoundaryWhitespace);
+        }
+        if visible(SettingKind::CaretBlink) {
+            values.push(SettingsFocus::CaretBlink);
+        }
         values.push(SettingsFocus::Close);
         values
     }
@@ -858,6 +896,13 @@ impl SettingsState {
                 HitTarget::SetLineNumbers(!self.options.show_line_numbers)
             }
             SettingsFocus::WordWrap => HitTarget::SetWordWrap(!self.options.word_wrap),
+            SettingsFocus::ColorSwatches => {
+                HitTarget::SetColorSwatches(!self.options.show_color_swatches)
+            }
+            SettingsFocus::BoundaryWhitespace => {
+                HitTarget::SetBoundaryWhitespace(!self.options.show_boundary_whitespace)
+            }
+            SettingsFocus::CaretBlink => HitTarget::SetCaretBlink(!self.options.caret_blink),
             SettingsFocus::Close => HitTarget::CloseSettings,
         })
     }
@@ -913,6 +958,9 @@ impl SettingsState {
             HitTarget::SetIndent(value) => SettingsFocus::IndentChoice(value),
             HitTarget::SetLineNumbers(_) => SettingsFocus::LineNumbers,
             HitTarget::SetWordWrap(_) => SettingsFocus::WordWrap,
+            HitTarget::SetColorSwatches(_) => SettingsFocus::ColorSwatches,
+            HitTarget::SetBoundaryWhitespace(_) => SettingsFocus::BoundaryWhitespace,
+            HitTarget::SetCaretBlink(_) => SettingsFocus::CaretBlink,
             HitTarget::CloseSettings => SettingsFocus::Close,
             _ => return,
         };
@@ -942,6 +990,9 @@ impl SettingsState {
             SettingsFocus::Indent | SettingsFocus::IndentChoice(_) => Some(SettingKind::Indent),
             SettingsFocus::LineNumbers => Some(SettingKind::LineNumbers),
             SettingsFocus::WordWrap => Some(SettingKind::WordWrap),
+            SettingsFocus::ColorSwatches => Some(SettingKind::ColorSwatches),
+            SettingsFocus::BoundaryWhitespace => Some(SettingKind::BoundaryWhitespace),
+            SettingsFocus::CaretBlink => Some(SettingKind::CaretBlink),
             SettingsFocus::Search | SettingsFocus::Page(_) | SettingsFocus::Close => None,
         }
     }
@@ -979,6 +1030,9 @@ impl SettingsState {
                     SettingKind::Indent,
                     SettingKind::LineNumbers,
                     SettingKind::WordWrap,
+                    SettingKind::ColorSwatches,
+                    SettingKind::BoundaryWhitespace,
+                    SettingKind::CaretBlink,
                 ][..],
             ),
         ];

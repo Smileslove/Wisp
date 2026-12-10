@@ -273,6 +273,30 @@ impl PersistentSession {
         }
     }
 
+    /// Store whether color literals show inline color swatches.
+    pub fn set_color_swatches(&mut self, enabled: bool) {
+        if self.config.show_color_swatches != enabled {
+            self.config.show_color_swatches = enabled;
+            self.config_revision += 1;
+        }
+    }
+
+    /// Store whether leading and trailing whitespace markers are shown.
+    pub fn set_boundary_whitespace(&mut self, enabled: bool) {
+        if self.config.show_boundary_whitespace != enabled {
+            self.config.show_boundary_whitespace = enabled;
+            self.config_revision += 1;
+        }
+    }
+
+    /// Store whether the editor caret blinks while focused.
+    pub fn set_caret_blink(&mut self, enabled: bool) {
+        if self.config.caret_blink != enabled {
+            self.config.caret_blink = enabled;
+            self.config_revision += 1;
+        }
+    }
+
     /// Store whether the sidebar is visible.
     pub fn set_sidebar_visible(&mut self, visible: bool) {
         if self.config.sidebar_visible != visible {

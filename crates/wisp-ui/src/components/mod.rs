@@ -11,6 +11,7 @@
 
 #![allow(clippy::too_many_arguments)]
 
+mod color_swatch;
 mod common;
 mod editor;
 mod menus;

@@ -696,6 +696,12 @@ pub enum UiAction {
     SetLineNumbers(bool),
     /// Enable or disable soft word wrapping in the editor.
     SetWordWrap(bool),
+    /// Show or hide inline color swatches for color literals.
+    SetColorSwatches(bool),
+    /// Show or hide leading and trailing whitespace markers.
+    SetBoundaryWhitespace(bool),
+    /// Enable or disable caret blinking while focused.
+    SetCaretBlink(bool),
     /// Enable or disable floating above other applications and fullscreen spaces.
     SetAlwaysOnTop(bool),
     /// Enable or disable moving the window to the cursor's display on popup.

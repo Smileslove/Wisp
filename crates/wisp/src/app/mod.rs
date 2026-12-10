@@ -914,9 +914,15 @@ impl ApplicationHandler<AppEvent> for WispApp {
             || self.shell.language_menu_is_open()
             || self.shell.settings_search_focused()
             || (self.shell.sidebar_view == SidebarView::Tools && !self.shell.settings_is_open());
-        if self.window_focused && !self.occluded && caret_active && now >= self.next_caret_blink {
-            self.shell.caret_visible = !self.shell.caret_visible;
-            self.next_caret_blink = now + CARET_BLINK;
+        if self.session.config.caret_blink {
+            if self.window_focused && !self.occluded && caret_active && now >= self.next_caret_blink
+            {
+                self.shell.caret_visible = !self.shell.caret_visible;
+                self.next_caret_blink = now + CARET_BLINK;
+                self.request_redraw();
+            }
+        } else if !self.shell.caret_visible {
+            self.shell.caret_visible = true;
             self.request_redraw();
         }
 
@@ -950,7 +956,8 @@ impl ApplicationHandler<AppEvent> for WispApp {
                 None => deadline,
             });
         }
-        if self.window_focused && !self.occluded && caret_active {
+        if self.session.config.caret_blink && self.window_focused && !self.occluded && caret_active
+        {
             wake_at = Some(match wake_at {
                 Some(deadline) => deadline.min(self.next_caret_blink),
                 None => self.next_caret_blink,
