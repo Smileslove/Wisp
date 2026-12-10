@@ -664,6 +664,13 @@ pub enum UiAction {
         /// Workspace document index at the drop slot.
         to: usize,
     },
+    /// Move a note within the sidebar list without changing the top tab bar order.
+    ReorderSidebarDocument {
+        /// Sidebar document index at drag start.
+        from: usize,
+        /// Sidebar document index at the drop slot.
+        to: usize,
+    },
     /// Select an application-provided result by search-result list index.
     SelectSearchResult(usize),
     /// Set the active block's language selection.

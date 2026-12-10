@@ -2438,3 +2438,114 @@ fn structured_todo_block_end_to_end_workflow() -> Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn sidebar_and_tab_bar_reorder_independently_and_persist() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let (expected_sidebar_ids, expected_tab_ids) = {
+        let session = PersistentSession::load(Some(directory.path()))?;
+        let mut app = WispApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+        app.renderer = Some(
+            UiRenderer::offscreen(1100.0, 740.0, 1.0, ThemeMode::Dark)
+                .map_err(anyhow::Error::msg)?,
+        );
+
+        app.session.model.rename_document(0, "Note A")?;
+        app.apply_ui_action(UiAction::NewDocument)?;
+        app.session.model.rename_document(1, "Note B")?;
+        app.apply_ui_action(UiAction::NewDocument)?;
+        app.session.model.rename_document(2, "Note C")?;
+
+        let id_a = app.session.model.workspace().documents[0].id.clone();
+        let id_b = app.session.model.workspace().documents[1].id.clone();
+        let id_c = app.session.model.workspace().documents[2].id.clone();
+
+        // Render once so both sidebar_slots and tab_slots are populated.
+        app.redraw()?;
+
+        // Locate sidebar rows (inside x < sidebar_width) for doc 2 (C) and doc 0 (A).
+        let layout = app.shell.layout(1100.0, 740.0);
+        let row_y = |index: usize| {
+            let metrics = wisp_ui::ShellMetrics::new(app.session.config.ui_font_size);
+            layout.tree.y + metrics.scale(4.0) + (index as f32 + 0.5) * metrics.row_height
+        };
+        let row_x = layout.tree.x + 40.0;
+
+        // 1. Drag sidebar row 2 (Note C) onto row 0 (Note A).
+        assert_eq!(
+            app.shell.pointer_down(row_x, row_y(2)),
+            Some(UiAction::SelectDocument(2))
+        );
+        assert!(app.shell.pointer_moved(row_x, row_y(0)));
+        let sidebar_action = app
+            .shell
+            .pointer_up(row_x, row_y(0))
+            .expect("sidebar drag should produce ReorderSidebarDocument");
+        assert_eq!(
+            sidebar_action,
+            UiAction::ReorderSidebarDocument { from: 2, to: 0 }
+        );
+        app.apply_ui_action(sidebar_action)?;
+
+        // Sidebar order is now [C, A, B], while top tab bar order remains [A, B, C].
+        let sidebar_ids: Vec<String> = app
+            .session
+            .model
+            .workspace()
+            .documents
+            .iter()
+            .map(|doc| doc.id.clone())
+            .collect();
+        assert_eq!(sidebar_ids, vec![id_c.clone(), id_a.clone(), id_b.clone()]);
+        assert_eq!(
+            app.session.model.open_document_ids(),
+            &[id_a.clone(), id_b.clone(), id_c.clone()]
+        );
+        assert_eq!(
+            app.session
+                .model
+                .workspace()
+                .current_document()
+                .map(|doc| doc.id.as_str()),
+            Some(id_c.as_str())
+        );
+
+        // 2. Independently reorder top tab bar: move Note B (now workspace index 2) before Note A (workspace index 1).
+        app.apply_ui_action(UiAction::ReorderDocument { from: 2, to: 1 })?;
+        assert_eq!(
+            app.session.model.open_document_ids(),
+            &[id_b.clone(), id_a.clone(), id_c.clone()]
+        );
+        // Sidebar order must remain untouched: [C, A, B].
+        let sidebar_ids_after_tab: Vec<String> = app
+            .session
+            .model
+            .workspace()
+            .documents
+            .iter()
+            .map(|doc| doc.id.clone())
+            .collect();
+        assert_eq!(sidebar_ids_after_tab, sidebar_ids);
+
+        app.session
+            .sync_session_state(app.shell.collapsed_block_ids());
+        app.session.save()?;
+        (sidebar_ids, vec![id_b, id_a, id_c])
+    };
+
+    // 3. Reload from disk and verify both independent orders persisted.
+    let reloaded = PersistentSession::load(Some(directory.path()))?;
+    let reloaded_sidebar_ids: Vec<String> = reloaded
+        .model
+        .workspace()
+        .documents
+        .iter()
+        .map(|doc| doc.id.clone())
+        .collect();
+    assert_eq!(reloaded_sidebar_ids, expected_sidebar_ids);
+    assert_eq!(
+        reloaded.model.open_document_ids(),
+        expected_tab_ids.as_slice()
+    );
+    Ok(())
+}

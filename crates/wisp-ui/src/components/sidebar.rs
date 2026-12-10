@@ -107,7 +107,19 @@ pub(super) fn draw_sidebar(
                         output,
                     );
                 } else {
+                    let is_dragged = state
+                        .sidebar_drag()
+                        .is_some_and(|(from, _, moving)| moving && from == document_index);
                     paint_note_row(frame, row, active_document, state, palette, layout.tree);
+                    if is_dragged {
+                        draw_outline(
+                            frame,
+                            row,
+                            palette.accent.alpha(0.6),
+                            RADIUS_ROW,
+                            layout.tree,
+                        );
+                    }
                     icons::note(
                         frame,
                         (
@@ -153,6 +165,12 @@ pub(super) fn draw_sidebar(
                         layout.tree,
                         HitTarget::SelectDocument(document_index),
                     );
+                    if !is_confirming_delete {
+                        let visible_row = row.intersect(layout.tree);
+                        if visible_row.w > 0.0 && visible_row.h > 0.0 {
+                            output.sidebar_slots.push((visible_row, document_index));
+                        }
+                    }
 
                     if show_actions && row.w > metrics.scale(64.0) {
                         let btn_y = row.y + (row.h - btn_size) / 2.0;
@@ -217,6 +235,32 @@ pub(super) fn draw_sidebar(
                 }
             }
             y += metrics.row_height;
+        }
+        if let Some((from, target, true)) = state.sidebar_drag() {
+            if from != target {
+                if let Some((target_rect, _)) = output
+                    .sidebar_slots
+                    .iter()
+                    .find(|(_, document_index)| *document_index == target)
+                {
+                    let marker_y = if target < from {
+                        target_rect.y
+                    } else {
+                        target_rect.bottom() - 2.0
+                    };
+                    frame.rect_clipped(
+                        Rect::new(
+                            target_rect.x + 2.0,
+                            marker_y,
+                            (target_rect.w - 4.0).max(0.0),
+                            2.0,
+                        ),
+                        palette.accent,
+                        1.0,
+                        layout.tree,
+                    );
+                }
+            }
         }
     });
 }

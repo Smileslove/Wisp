@@ -1307,6 +1307,8 @@ pub struct ShellState {
     hits: Vec<HitRegion>,
     tab_slots: Vec<(Rect, usize)>,
     tab_drag: Option<TabDrag>,
+    sidebar_slots: Vec<(Rect, usize)>,
+    sidebar_drag: Option<TabDrag>,
     pub(crate) open_menu: Option<OpenMenu>,
     pub(crate) language_menu: LanguageMenuState,
     overlay_hit_start: usize,
@@ -1372,6 +1374,8 @@ impl ShellState {
             hits: Vec::new(),
             tab_slots: Vec::new(),
             tab_drag: None,
+            sidebar_slots: Vec::new(),
+            sidebar_drag: None,
             open_menu: None,
             language_menu: LanguageMenuState::default(),
             overlay_hit_start: 0,
@@ -1414,12 +1418,15 @@ impl ShellState {
         self.pointer = next;
 
         if self.settings.open {
-            let drag_changed = self.tab_drag.take().is_some();
+            let drag_changed = self.tab_drag.take().is_some() | self.sidebar_drag.take().is_some();
             return pointer_changed || drag_changed;
         }
 
         let target = self
             .closest_tab(x)
+            .map(|(_, document_index)| document_index);
+        let sidebar_target = self
+            .closest_sidebar_slot(y)
             .map(|(_, document_index)| document_index);
         let mut drag_changed = false;
         if let Some(drag) = &mut self.tab_drag {
@@ -1438,13 +1445,31 @@ impl ShellState {
                 }
             }
         }
+        if let Some(drag) = &mut self.sidebar_drag {
+            let started =
+                drag.started || (x - drag.start_x).abs().max((y - drag.start_y).abs()) >= 4.0;
+            if drag.started != started {
+                drag.started = started;
+                drag_changed = true;
+            }
+            if started {
+                if let Some(target) = sidebar_target {
+                    if drag.target != target {
+                        drag.target = target;
+                        drag_changed = true;
+                    }
+                }
+            }
+        }
         pointer_changed || drag_changed
     }
 
     /// Clear the pointer when it leaves the window.
     pub fn pointer_left(&mut self) -> bool {
-        let changed = self.pointer.take().is_some() || self.tab_drag.is_some();
+        let changed =
+            self.pointer.take().is_some() || self.tab_drag.is_some() || self.sidebar_drag.is_some();
         self.tab_drag = None;
+        self.sidebar_drag = None;
         changed
     }
 
@@ -1533,6 +1558,7 @@ impl ShellState {
 
         if self.settings.open {
             self.tab_drag = None;
+            self.sidebar_drag = None;
             if self.settings.last_card.w <= 0.0 || self.settings.last_card.h <= 0.0 {
                 return None;
             }
@@ -1617,9 +1643,27 @@ impl ShellState {
                     start_y: y,
                     started: false,
                 });
+                self.sidebar_drag = None;
+            } else if self
+                .sidebar_slots
+                .iter()
+                .any(|(rect, index)| *index == document_index && rect.contains(x, y))
+            {
+                self.sidebar_drag = Some(TabDrag {
+                    from: document_index,
+                    target: document_index,
+                    start_x: x,
+                    start_y: y,
+                    started: false,
+                });
+                self.tab_drag = None;
+            } else {
+                self.tab_drag = None;
+                self.sidebar_drag = None;
             }
         } else {
             self.tab_drag = None;
+            self.sidebar_drag = None;
         }
 
         if action.is_some_and(is_editor_action) {
@@ -1633,18 +1677,31 @@ impl ShellState {
         action
     }
 
-    /// Finish a possible tab drag and return a stable workspace-index action.
+    /// Finish a possible tab or sidebar drag and return a stable workspace-index action.
     pub fn pointer_up(&mut self, x: f32, y: f32) -> Option<HitTarget> {
         let _ = self.pointer_moved(x, y);
         if self.settings.open {
             self.tab_drag = None;
+            self.sidebar_drag = None;
             return None;
         }
-        let drag = self.tab_drag.take()?;
-        (drag.started && drag.from != drag.target).then_some(HitTarget::ReorderDocument {
-            from: drag.from,
-            to: drag.target,
-        })
+        if let Some(drag) = self.tab_drag.take() {
+            return (drag.started && drag.from != drag.target).then_some(
+                HitTarget::ReorderDocument {
+                    from: drag.from,
+                    to: drag.target,
+                },
+            );
+        }
+        if let Some(drag) = self.sidebar_drag.take() {
+            return (drag.started && drag.from != drag.target).then_some(
+                HitTarget::ReorderSidebarDocument {
+                    from: drag.from,
+                    to: drag.target,
+                },
+            );
+        }
+        None
     }
 
     /// Apply an action fully owned by the shell.
@@ -2519,8 +2576,10 @@ impl ShellState {
         self.settings.choice_return = None;
         self.settings.font_picker = FontPickerState::default();
         self.tab_drag = None;
+        self.sidebar_drag = None;
         self.hits.clear();
         self.tab_slots.clear();
+        self.sidebar_slots.clear();
         self.settings.last_card = Rect::default();
         self.settings.last_body = Rect::default();
         self.editor_focused = false;
@@ -2546,6 +2605,7 @@ impl ShellState {
         self.settings.font_picker = FontPickerState::default();
         self.hits.clear();
         self.tab_slots.clear();
+        self.sidebar_slots.clear();
         self.settings.last_card = Rect::default();
         self.settings.last_body = Rect::default();
         self.editor_focused = before.editor;
@@ -3062,9 +3122,27 @@ impl ShellState {
         })
     }
 
+    fn closest_sidebar_slot(&self, y: f32) -> Option<(Rect, usize)> {
+        self.sidebar_slots.iter().copied().min_by(|(a, _), (b, _)| {
+            let a_distance = (y - (a.y + a.h / 2.0)).abs();
+            let b_distance = (y - (b.y + b.h / 2.0)).abs();
+            a_distance.total_cmp(&b_distance)
+        })
+    }
+
     pub(crate) fn tab_drag(&self) -> Option<(usize, usize, bool)> {
         self.tab_drag
             .map(|drag| (drag.from, drag.target, drag.started))
+    }
+
+    pub(crate) fn sidebar_drag(&self) -> Option<(usize, usize, bool)> {
+        self.sidebar_drag
+            .map(|drag| (drag.from, drag.target, drag.started))
+    }
+
+    /// Whether a popup menu is currently open.
+    pub fn has_open_menu(&self) -> bool {
+        self.open_menu.is_some()
     }
 
     /// Set active IME preedit text and cursor/selection byte range.
@@ -3184,6 +3262,7 @@ impl ShellState {
         {
             self.hits.clear();
             self.tab_slots.clear();
+            self.sidebar_slots.clear();
             self.caret_rect = None;
             self.request_reveal_caret();
         }
@@ -3255,6 +3334,7 @@ impl ShellState {
             syntax_pending = result.syntax_pending;
             self.hits = result.hits;
             self.tab_slots = result.tab_slots;
+            self.sidebar_slots = result.sidebar_slots;
             self.max_scroll_y = result.max_scroll_y;
             self.max_scroll_x = result.max_scroll_x;
             self.max_sidebar_scroll_y = result.max_sidebar_scroll_y;

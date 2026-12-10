@@ -188,6 +188,8 @@ impl Window {
         let window = event_loop
             .create_window(attributes)
             .map_err(|e| e.to_string())?;
+        #[cfg(target_os = "macos")]
+        macos::keep_title_bar_drags(&window);
 
         if let Some((x, y)) = position {
             let monitors: Vec<(i32, i32, u32, u32)> = event_loop
@@ -221,6 +223,11 @@ impl Window {
     /// Minimize or restore the native window.
     pub fn set_minimized(&self, minimized: bool) {
         self.inner.set_minimized(minimized);
+    }
+
+    /// Start an OS-managed window drag (used when dragging empty top-bar space).
+    pub fn drag_window(&self) {
+        let _ = self.inner.drag_window();
     }
 
     /// Return whether the native window is currently minimized.
@@ -311,14 +318,17 @@ impl Window {
 #[cfg(target_os = "macos")]
 mod macos {
     use super::{project_window_to_screen, ScreenRect};
+    use objc2::ffi::class_addMethod;
     use objc2::rc::Retained;
-    use objc2::MainThreadMarker;
+    use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
+    use objc2::{sel, Encode, MainThreadMarker};
     use objc2_app_kit::{
         NSApplication, NSApplicationActivationPolicy, NSEvent, NSFloatingWindowLevel, NSScreen,
         NSView, NSWindow, NSWindowCollectionBehavior,
     };
     use objc2_foundation::{NSPoint, NSRect, NSSize};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use std::ffi::CString;
     use winit::window::Window as WinitWindow;
 
     pub(super) fn configure_accessory_app() {
@@ -329,15 +339,48 @@ mod macos {
         app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     }
 
-    fn ns_window_for(window: &WinitWindow) -> Option<Retained<NSWindow>> {
+    fn ns_view_for(window: &WinitWindow) -> Option<&NSView> {
         let handle = window.window_handle().ok()?;
         let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
             return None;
         };
         // SAFETY: `ns_view` is a live `NSView` pointer owned by the active `WinitWindow`
         // on the main thread for the duration of this call.
-        let view: &NSView = unsafe { &*(appkit.ns_view.as_ptr() as *const NSView) };
-        view.window()
+        Some(unsafe { &*(appkit.ns_view.as_ptr() as *const NSView) })
+    }
+
+    fn ns_window_for(window: &WinitWindow) -> Option<Retained<NSWindow>> {
+        ns_view_for(window)?.window()
+    }
+
+    /// Prevent AppKit's transparent titlebar from hijacking tab drags in the top bar.
+    ///
+    /// Adapted from WinC (`crates/winc-app/src/macos/window.rs`): overriding
+    /// `mouseDownCanMoveWindow` to return `NO` lets winit receive drag events on
+    /// tabs, while empty titlebar space initiates window movement via `drag_window`.
+    pub(super) fn keep_title_bar_drags(window: &WinitWindow) {
+        let Some(view) = ns_view_for(window) else {
+            return;
+        };
+        let class: &AnyClass = view.class();
+        type CanMoveWindow = extern "C-unwind" fn(*mut AnyObject, Sel) -> Bool;
+        extern "C-unwind" fn cannot_move_window(_this: *mut AnyObject, _cmd: Sel) -> Bool {
+            Bool::NO
+        }
+        let Ok(types) = CString::new(format!("{}@:", Bool::ENCODING)) else {
+            return;
+        };
+        // SAFETY: `CanMoveWindow` matches the Objective-C type encoding (`BOOL` return,
+        // `self`, `_cmd`). `class_addMethod` is a no-op if the class already defines it.
+        unsafe {
+            let imp = std::mem::transmute::<CanMoveWindow, Imp>(cannot_move_window);
+            let _ = class_addMethod(
+                class as *const AnyClass as *mut AnyClass,
+                sel!(mouseDownCanMoveWindow),
+                imp,
+                types.as_ptr(),
+            );
+        }
     }
 
     fn to_screen_rect(rect: NSRect) -> ScreenRect {

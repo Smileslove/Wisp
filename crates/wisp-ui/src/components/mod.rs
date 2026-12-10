@@ -47,6 +47,7 @@ pub(crate) struct DrawOutput {
     pub(crate) active_caret_x: Option<f32>,
     pub(crate) active_caret_content_y: Option<(f32, f32)>,
     pub(crate) tab_slots: Vec<(Rect, usize)>,
+    pub(crate) sidebar_slots: Vec<(Rect, usize)>,
     pub(crate) overlay_hit_start: usize,
     pub(crate) max_settings_scroll_y: f32,
     pub(crate) settings_card: Rect,
@@ -102,6 +103,7 @@ pub(crate) fn draw_shell(
         // completed frame, and its search caret supersedes the editor's IME area.
         output.hits.clear();
         output.tab_slots.clear();
+        output.sidebar_slots.clear();
         output.overlay_hit_start = 0;
         output.caret_rect = None;
         draw_settings(frame, layout.window, model, state, palette, &mut output);

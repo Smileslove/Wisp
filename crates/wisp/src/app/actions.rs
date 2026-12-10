@@ -259,6 +259,9 @@ impl WispApp {
             UiAction::ReorderDocument { from, to } => {
                 self.session.model.reorder_document(from, to)?
             }
+            UiAction::ReorderSidebarDocument { from, to } => {
+                self.session.model.reorder_sidebar_document(from, to)?
+            }
             UiAction::SelectSearchResult(index) => {
                 self.cancel_ime_composition();
                 self.session

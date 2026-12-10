@@ -40,17 +40,22 @@ impl WispApp {
             }
             return Ok(());
         }
-        let sidebar_edge = self
-            .renderer
-            .as_ref()
-            .map_or(self.shell.sidebar_width, |renderer| {
-                let (width, height) = renderer.logical_size();
-                self.shell.layout(width, height).sidebar_width
-            });
-        if self.shell.sidebar_visible && (x - sidebar_edge).abs() <= SIDEBAR_GRAB && y > 44.0 {
+        let (sidebar_edge, top_bar_bottom) =
+            self.renderer
+                .as_ref()
+                .map_or((self.shell.sidebar_width, 44.0), |renderer| {
+                    let (width, height) = renderer.logical_size();
+                    let layout = self.shell.layout(width, height);
+                    (layout.sidebar_width, layout.top_bar.bottom())
+                });
+        if self.shell.sidebar_visible
+            && (x - sidebar_edge).abs() <= SIDEBAR_GRAB
+            && y > top_bar_bottom
+        {
             self.sidebar_dragging = true;
             return Ok(());
         }
+        let had_open_menu = self.shell.has_open_menu();
         if let Some(action) = self.shell.pointer_down(x, y) {
             if self.shell.is_renaming_document() && action != UiAction::FocusRenameInput {
                 if let Some(index) = self.shell.renaming_document_index() {
@@ -74,6 +79,10 @@ impl WispApp {
             self.shell.todo_input_cancel();
         } else if self.shell.pending_delete_document().is_some() {
             self.shell.clear_pending_delete();
+        } else if !had_open_menu && y <= top_bar_bottom {
+            if let Some(window) = &self.window {
+                window.drag_window();
+            }
         }
         Ok(())
     }

@@ -13,7 +13,7 @@ use crate::theme::{mix, Palette, BLACK, WHITE};
 use crate::{HitTarget, Rect, ShellState, SidebarView, UiModel};
 
 use super::common::{
-    center, centered_baseline, draw_elided, draw_hover, hovered, ui_icon_center_y,
+    center, centered_baseline, draw_elided, draw_hover, draw_outline, hovered, ui_icon_center_y,
 };
 use super::DrawOutput;
 
@@ -215,8 +215,17 @@ pub(super) fn draw_top_bar(
         previous_plain = plain;
         if active_tab {
             frame.rect_clipped(tab, palette.tab_fill, RADIUS_TAB, layout.top_bar);
-        } else if tab_hovered {
+        } else if dragged || tab_hovered {
             frame.rect_clipped(tab, palette.hover, RADIUS_TAB, layout.top_bar);
+        }
+        if dragged {
+            draw_outline(
+                frame,
+                tab,
+                palette.accent.alpha(0.6),
+                RADIUS_TAB,
+                layout.top_bar,
+            );
         }
         let tab_baseline = centered_baseline(frame, FontKind::Ui, metrics.ui_font_size, tab);
         let tab_end_inset = metrics.scale(TAB_END_INSET);

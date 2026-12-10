@@ -1678,6 +1678,28 @@ impl AppModel {
         Ok(())
     }
 
+    /// Reorder a note in the sidebar list without changing top tab bar order.
+    pub fn reorder_sidebar_document(&mut self, from: usize, to: usize) -> Result<()> {
+        let len = self.workspace.documents.len();
+        if from >= len || to >= len {
+            anyhow::bail!("sidebar drag index out of range");
+        }
+        if from == to {
+            return Ok(());
+        }
+        let active_id = self.workspace.current_document().map(|doc| doc.id.clone());
+        let document = self.workspace.documents.remove(from);
+        self.workspace.documents.insert(to, document);
+        self.rebuild_indices();
+        if let Some(active_id) = active_id {
+            if let Some(&new_index) = self.document_indices.get(&active_id) {
+                self.workspace.current_document_index = new_index;
+            }
+        }
+        self.revision += 1;
+        Ok(())
+    }
+
     /// Current block's preferred newline; text conversion and subsequent Enter share it.
     pub fn line_ending(&self) -> LineEnding {
         self.active_block_id()
