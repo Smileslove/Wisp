@@ -2,10 +2,15 @@
 
 //! Bounded retained data used by the painting components.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
-use wisp_syntax::{highlight_line, start_state, Language, LineState, TokenKind};
+use wisp_syntax::{
+    highlight_document, highlight_line, start_state, supports_document_highlight,
+    DocumentHighlight, Language, LineState, TokenKind, DOCUMENT_HIGHLIGHT_MAX_BYTES,
+    DOCUMENT_HIGHLIGHT_MAX_LINES,
+};
 
 use crate::{BlockView, IndentStyle, SyntaxLine};
 
@@ -15,6 +20,10 @@ pub(crate) const LINE_OFFSET_CACHE_LIMIT: usize = 4096;
 const LINE_COUNT_CACHE_LIMIT: usize = 16_384;
 pub(crate) const LINE_VISUAL_CACHE_LIMIT: usize = 768;
 pub(crate) const LINE_VISUAL_CACHE_BYTES: usize = 8 * 1024 * 1024;
+/// Maximum number of whole-block `limn-hl` highlight tables retained at once.
+const BLOCK_HIGHLIGHT_CACHE_LIMIT: usize = 128;
+/// Estimated heap byte budget for whole-block highlight tables.
+const BLOCK_HIGHLIGHT_CACHE_BYTES: usize = 4 * 1024 * 1024;
 /// Maximum number of block/source state machines retained at once.
 pub(crate) const LINE_STATE_CACHE_LIMIT: usize = 256;
 /// Exact line-state checkpoints retained for one block/source generation.
@@ -451,11 +460,140 @@ impl LineVisualCache {
     }
 }
 
+#[derive(Debug, Clone)]
+struct BlockHighlightEntry {
+    revision: u64,
+    language: Language,
+    highlight: Option<Arc<DocumentHighlight>>,
+    bytes: usize,
+}
+
+/// Bounded whole-block `limn-hl` highlight cache keyed by text source.
+///
+/// Oversized blocks and specialized languages return `None` so callers fall
+/// back cleanly to [`LineStateCache`] and lazy line-by-line highlighting.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct BlockHighlightCache {
+    entries: HashMap<TextSourceKey, BlockHighlightEntry>,
+    order: VecDeque<TextSourceKey>,
+    bytes: usize,
+}
+
+impl BlockHighlightCache {
+    fn insert(&mut self, key: TextSourceKey, entry: BlockHighlightEntry) {
+        if let Some(previous) = self.entries.remove(&key) {
+            self.bytes = self.bytes.saturating_sub(previous.bytes);
+            self.order.retain(|existing| existing != &key);
+        }
+        let entry_bytes = entry.bytes;
+        if entry_bytes > BLOCK_HIGHLIGHT_CACHE_BYTES {
+            return;
+        }
+        while self.entries.len() >= BLOCK_HIGHLIGHT_CACHE_LIMIT
+            || self.bytes.saturating_add(entry_bytes) > BLOCK_HIGHLIGHT_CACHE_BYTES
+        {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(removed) = self.entries.remove(&oldest) {
+                self.bytes = self.bytes.saturating_sub(removed.bytes);
+            }
+        }
+        self.entries.insert(key.clone(), entry);
+        self.order.push_back(key);
+        self.bytes = self.bytes.saturating_add(entry_bytes);
+    }
+
+    pub(crate) fn get_or_build_stored(
+        &mut self,
+        key: &TextSourceKey,
+        revision: u64,
+        language: Language,
+        text: &str,
+    ) -> Option<Arc<DocumentHighlight>> {
+        if !supports_document_highlight(language) || text.len() > DOCUMENT_HIGHLIGHT_MAX_BYTES {
+            return None;
+        }
+        if let Some(entry) = self.entries.get(key) {
+            if entry.revision == revision && entry.language == language {
+                return entry.highlight.clone();
+            }
+        }
+        let highlight = highlight_document(language, text).map(Arc::new);
+        let bytes = highlight.as_ref().map_or(0, |doc| doc.estimated_bytes());
+        self.insert(
+            key.clone(),
+            BlockHighlightEntry {
+                revision,
+                language,
+                highlight: highlight.clone(),
+                bytes,
+            },
+        );
+        highlight
+    }
+
+    pub(crate) fn get_or_build_active<'a>(
+        &mut self,
+        key: &TextSourceKey,
+        revision: u64,
+        language: Language,
+        line_count: usize,
+        mut line_at: impl FnMut(usize) -> Option<Cow<'a, str>>,
+    ) -> Option<Arc<DocumentHighlight>> {
+        if !supports_document_highlight(language) || line_count > DOCUMENT_HIGHLIGHT_MAX_LINES {
+            return None;
+        }
+        if let Some(entry) = self.entries.get(key) {
+            if entry.revision == revision && entry.language == language {
+                return entry.highlight.clone();
+            }
+        }
+
+        let mut assembled = String::new();
+        let mut within_budget = true;
+        for index in 0..line_count {
+            if index > 0 {
+                if assembled.len() + 1 > DOCUMENT_HIGHLIGHT_MAX_BYTES {
+                    within_budget = false;
+                    break;
+                }
+                assembled.push('\n');
+            }
+            if let Some(line) = line_at(index) {
+                if assembled.len().saturating_add(line.len()) > DOCUMENT_HIGHLIGHT_MAX_BYTES {
+                    within_budget = false;
+                    break;
+                }
+                assembled.push_str(line.as_ref());
+            }
+        }
+
+        let highlight = if within_budget {
+            highlight_document(language, &assembled).map(Arc::new)
+        } else {
+            None
+        };
+        let bytes = highlight.as_ref().map_or(0, |doc| doc.estimated_bytes());
+        self.insert(
+            key.clone(),
+            BlockHighlightEntry {
+                revision,
+                language,
+                highlight: highlight.clone(),
+                bytes,
+            },
+        );
+        highlight
+    }
+}
+
 /// All retained caches owned by one [`crate::ShellState`].
 #[derive(Debug, Clone, Default)]
 pub(crate) struct RenderCaches {
     pub(crate) offsets: LineOffsetCache,
     pub(crate) counts: LineCountCache,
+    pub(crate) blocks: BlockHighlightCache,
     pub(crate) states: LineStateCache,
     pub(crate) visuals: LineVisualCache,
 }
@@ -643,5 +781,50 @@ mod tests {
             make_key(TextSourceKind::ActiveEditor, Language::Rust, normal),
             make_key(TextSourceKind::StoredBlock, Language::Rust, normal)
         );
+    }
+
+    #[test]
+    fn block_highlight_cache_reuses_revisions_and_skips_oversized_blocks() {
+        let mut cache = BlockHighlightCache::default();
+        let key = TextSourceKey::new("block-1", TextSourceKind::ActiveEditor);
+        let lines = ["/* open", "inside comment", "close */ fn main() {}"];
+
+        let mut reads = 0usize;
+        let first = cache
+            .get_or_build_active(&key, 1, Language::Rust, lines.len(), |i| {
+                reads += 1;
+                Some(Cow::Borrowed(lines[i]))
+            })
+            .expect("small rust block uses whole-block highlighting");
+        assert_eq!(reads, 3);
+        assert!(first
+            .line_tokens(1)
+            .iter()
+            .any(|token| token.kind == TokenKind::Comment));
+
+        let second = cache
+            .get_or_build_active(&key, 1, Language::Rust, lines.len(), |_| {
+                reads += 1;
+                None
+            })
+            .expect("cached revision must reuse highlight without reading lines");
+        assert_eq!(reads, 3);
+        assert!(Arc::ptr_eq(&first, &second));
+
+        // Oversized line count must return None without reading a single line.
+        let mut huge_reads = 0usize;
+        let huge_key = TextSourceKey::new("huge", TextSourceKind::ActiveEditor);
+        let oversized = cache.get_or_build_active(
+            &huge_key,
+            1,
+            Language::Rust,
+            DOCUMENT_HIGHLIGHT_MAX_LINES + 1,
+            |_| {
+                huge_reads += 1;
+                Some(Cow::Borrowed("let x = 1;"))
+            },
+        );
+        assert!(oversized.is_none());
+        assert_eq!(huge_reads, 0);
     }
 }

@@ -282,6 +282,7 @@ pub(super) fn cached_line_visual(
     line: &str,
     language: Language,
     input_state: LineState,
+    precomputed_tokens: Option<&[Token]>,
     indent: IndentStyle,
     font_size: u32,
 ) -> Arc<LineVisual> {
@@ -302,7 +303,17 @@ pub(super) fn cached_line_visual(
         .borrow_mut()
         .visuals
         .get_or_insert_with(key, || {
-            build_line_visual(frame, line, language, input_state, indent, font_size as f32)
+            if let Some(tokens) = precomputed_tokens {
+                let positions = line_positions(frame, line, indent, font_size as f32);
+                let runs = syntax_runs(line, tokens);
+                LineVisual {
+                    positions,
+                    runs,
+                    next_state: input_state,
+                }
+            } else {
+                build_line_visual(frame, line, language, input_state, indent, font_size as f32)
+            }
         })
 }
 
@@ -1264,41 +1275,62 @@ fn draw_block_lines(
         .filter(|_| live)
         .map_or(block.revision, |editor| editor.revision);
     let language = syntax_language(block.language);
-    let resolved = {
+    let block_highlight = {
         let mut caches = state.render_caches.borrow_mut();
         if let Some(editor) = editor.filter(|_| live) {
-            caches.states.resolve_state(
+            caches.blocks.get_or_build_active(
                 &source,
                 source_revision,
                 language,
-                first_line,
-                syntax_budget,
-                |index| editor.text.syntax_line(index, MAX_LINE_CHARS),
+                line_count,
+                |index| editor.text.line(index),
             )
         } else {
             caches.offsets.ensure(block);
-            let crate::cache::RenderCaches {
-                offsets,
-                states: line_states,
-                ..
-            } = &mut *caches;
-            line_states.resolve_state(
-                &source,
-                source_revision,
-                language,
-                first_line,
-                syntax_budget,
-                |index| {
-                    Some(SyntaxLine::bounded(
-                        Cow::Borrowed(offsets.line(block, index)),
-                        MAX_LINE_CHARS,
-                    ))
-                },
-            )
+            caches
+                .blocks
+                .get_or_build_stored(&source, source_revision, language, block.stored_text)
         }
     };
-    *syntax_pending |= !resolved.exact;
-    let mut input_state = resolved.state;
+    let (resolved_exact, mut input_state) = if block_highlight.is_some() {
+        (true, LineState::default())
+    } else {
+        let resolved = {
+            let mut caches = state.render_caches.borrow_mut();
+            if let Some(editor) = editor.filter(|_| live) {
+                caches.states.resolve_state(
+                    &source,
+                    source_revision,
+                    language,
+                    first_line,
+                    syntax_budget,
+                    |index| editor.text.syntax_line(index, MAX_LINE_CHARS),
+                )
+            } else {
+                caches.offsets.ensure(block);
+                let crate::cache::RenderCaches {
+                    offsets,
+                    states: line_states,
+                    ..
+                } = &mut *caches;
+                line_states.resolve_state(
+                    &source,
+                    source_revision,
+                    language,
+                    first_line,
+                    syntax_budget,
+                    |index| {
+                        Some(SyntaxLine::bounded(
+                            Cow::Borrowed(offsets.line(block, index)),
+                            MAX_LINE_CHARS,
+                        ))
+                    },
+                )
+            }
+        };
+        *syntax_pending |= !resolved.exact;
+        (resolved.exact, resolved.state)
+    };
 
     let rainbow_enabled = rainbow_brackets_enabled(language);
     let mut bracket_depth =
@@ -1332,6 +1364,9 @@ fn draw_block_lines(
             let caches = state.render_caches.borrow();
             Cow::Borrowed(caches.offsets.line(block, line_index))
         };
+        let precomputed_tokens = block_highlight
+            .as_deref()
+            .map(|doc| doc.line_tokens(line_index));
         let visual = cached_line_visual(
             frame,
             state,
@@ -1341,18 +1376,21 @@ fn draw_block_lines(
             line.as_ref(),
             language,
             input_state,
+            precomputed_tokens,
             options.indent,
             options.clamped_font_size(),
         );
-        input_state = visual.next_state;
-        if resolved.exact {
-            state.render_caches.borrow_mut().states.remember_state(
-                &source,
-                source_revision,
-                language,
-                line_index + 1,
-                input_state,
-            );
+        if block_highlight.is_none() {
+            input_state = visual.next_state;
+            if resolved_exact {
+                state.render_caches.borrow_mut().states.remember_state(
+                    &source,
+                    source_revision,
+                    language,
+                    line_index + 1,
+                    input_state,
+                );
+            }
         }
         let positions = &visual.positions;
         if !options.word_wrap {

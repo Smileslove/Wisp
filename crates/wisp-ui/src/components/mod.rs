@@ -1034,13 +1034,13 @@ mod tests {
 
     #[test]
     fn deep_visible_state_uses_bounded_frames_and_converges_exactly() {
-        let content = std::iter::once("/* open".to_owned())
-            .chain((1..400).map(|line| format!("comment line {line}")))
+        let content = std::iter::once("```rust".to_owned())
+            .chain((1..400).map(|line| format!("let value_{line} = {line};")))
             .collect::<Vec<_>>()
             .join("\n");
         let mut model = MockModel::mixed();
         model.documents[0].blocks.truncate(1);
-        model.documents[0].blocks[0].language = "rust".to_owned();
+        model.documents[0].blocks[0].language = "markdown".to_owned();
         model.documents[0].blocks[0].text.clone_from(&content);
         model.documents[0].blocks[0].revision = 2;
         model.editor_text = MockText(content);
@@ -1078,6 +1078,43 @@ mod tests {
                 key.source.kind == TextSourceKind::ActiveEditor
                     && key.line > SYNTAX_STATE_BUDGET_PER_FRAME
                     && key.input_state.is_quoted()
+            }));
+    }
+
+    #[test]
+    fn block_highlight_resolves_deep_rust_comment_on_first_frame() {
+        let content = std::iter::once("/* open".to_owned())
+            .chain((1..400).map(|line| format!("comment line {line}")))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut model = MockModel::mixed();
+        model.documents[0].blocks.truncate(1);
+        model.documents[0].blocks[0].language = "rust".to_owned();
+        model.documents[0].blocks[0].text.clone_from(&content);
+        model.documents[0].blocks[0].revision = 2;
+        model.editor_text = MockText(content);
+        model.editor_revision = 2;
+        let mut state = ShellState::default();
+        state.scroll_y = LINE_HEIGHT * 250.0;
+
+        let (_, first) = offscreen_output_at(900.0, 320.0, 1.0, &model, &state);
+        assert!(
+            !first.syntax_pending,
+            "whole-block highlighting must settle on the first frame"
+        );
+        assert!(state
+            .render_caches
+            .borrow()
+            .visuals
+            .entries
+            .iter()
+            .any(|(key, visual)| {
+                key.source.kind == TextSourceKind::ActiveEditor
+                    && key.line > SYNTAX_STATE_BUDGET_PER_FRAME
+                    && visual
+                        .runs
+                        .iter()
+                        .any(|run| run.kind == wisp_syntax::TokenKind::Comment)
             }));
     }
 
