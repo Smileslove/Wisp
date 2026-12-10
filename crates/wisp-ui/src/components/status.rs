@@ -16,6 +16,7 @@ use super::editor::language_label;
 const STATUS_INSET: f32 = 5.0;
 const STATUS_CONTROL_GAP: f32 = 2.0;
 const STATUS_CONTROL_MAX_WIDTH: f32 = 104.0;
+const STATUS_POSITION_MAX_WIDTH: f32 = 210.0;
 const LANGUAGE_STATUS_CONTROL_MAX_WIDTH: f32 = 176.0;
 
 pub(super) fn draw_status(
@@ -142,11 +143,7 @@ pub(super) fn draw_status(
         }
 
         if let Some(editor) = model.active_editor() {
-            let position = format!(
-                "Ln {}  Col {}",
-                editor.selection.end.line + 1,
-                editor.selection.end.column + 1
-            );
+            let position = format_editor_position(editor.selection);
             if let Some(rect) = status_control_rect(
                 frame,
                 metrics,
@@ -155,7 +152,7 @@ pub(super) fn draw_status(
                 left,
                 &position,
                 false,
-                STATUS_CONTROL_MAX_WIDTH,
+                STATUS_POSITION_MAX_WIDTH,
             ) {
                 frame.text(
                     FontKind::Ui,
@@ -244,6 +241,61 @@ fn draw_status_control(
             Direction::Down,
             palette.text_dim,
             clip,
+        );
+    }
+}
+
+fn format_editor_position(selection: crate::SelectionView) -> String {
+    let line = selection.end.line + 1;
+    let col = selection.end.column + 1;
+    if selection.is_cursor() {
+        return format!("Ln {line}  Col {col}");
+    }
+    let (start, end) = selection.range();
+    if start.line == end.line {
+        let chars = end.column.saturating_sub(start.column);
+        format!("Ln {line}  Col {col}  ({chars} chars)")
+    } else {
+        let lines = if end.column == 0 {
+            end.line.saturating_sub(start.line)
+        } else {
+            end.line.saturating_sub(start.line) + 1
+        };
+        format!("Ln {line}  Col {col}  ({lines} lines)")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_editor_position;
+    use crate::{SelectionView, TextPosition};
+
+    #[test]
+    fn format_editor_position_reports_cursor_chars_and_lines() {
+        assert_eq!(
+            format_editor_position(SelectionView::cursor(TextPosition::new(2, 4))),
+            "Ln 3  Col 5"
+        );
+        assert_eq!(
+            format_editor_position(SelectionView::new(
+                TextPosition::new(1, 2),
+                TextPosition::new(1, 9),
+            )),
+            "Ln 2  Col 10  (7 chars)"
+        );
+        assert_eq!(
+            format_editor_position(SelectionView::new(
+                TextPosition::new(0, 0),
+                TextPosition::new(3, 5),
+            )),
+            "Ln 4  Col 6  (4 lines)"
+        );
+        assert_eq!(
+            format_editor_position(SelectionView::new(
+                TextPosition::new(0, 0),
+                TextPosition::new(3, 0),
+            )),
+            "Ln 4  Col 1  (3 lines)"
         );
     }
 }

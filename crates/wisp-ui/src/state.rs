@@ -1317,6 +1317,7 @@ pub struct ShellState {
     max_scroll_x: f32,
     max_sidebar_scroll_y: f32,
     last_tree: Rect,
+    last_top_bar: Rect,
     last_editor_viewport: Rect,
     last_text_clip: Rect,
     last_sidebar_splitter: Rect,
@@ -1384,6 +1385,7 @@ impl ShellState {
             max_scroll_x: 0.0,
             max_sidebar_scroll_y: 0.0,
             last_tree: Rect::default(),
+            last_top_bar: Rect::default(),
             last_editor_viewport: Rect::default(),
             last_text_clip: Rect::default(),
             last_sidebar_splitter: Rect::default(),
@@ -3368,6 +3370,7 @@ impl ShellState {
                 stale_settings_hits = true;
             }
             self.last_tree = layout.tree;
+            self.last_top_bar = layout.top_bar;
             self.last_editor_viewport = layout.editor_viewport;
             self.last_text_clip = result.text_clip;
             self.last_sidebar_splitter = if layout.sidebar_visible {
@@ -3402,6 +3405,17 @@ impl ShellState {
     /// Last painted editor text clip rectangle (excluding the line-number gutter).
     pub fn editor_text_clip(&self) -> Rect {
         self.last_text_clip
+    }
+
+    /// Whether the pointer currently rests over the top tab bar without a
+    /// modal or popup open.
+    pub fn pointer_in_top_bar(&self) -> bool {
+        !self.settings.open
+            && !self.language_menu_is_open()
+            && self.open_menu.is_none()
+            && self
+                .pointer
+                .is_some_and(|(x, y)| self.last_top_bar.contains(x, y))
     }
 
     /// Approximate number of editor lines visible in one viewport page.

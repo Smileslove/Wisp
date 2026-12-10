@@ -185,6 +185,7 @@ struct WispApp {
     font_catalog_started: bool,
     modifiers: ModifiersState,
     wheel_zoom_accum: f32,
+    tab_wheel_accum: f32,
     pinch_zoom_accum: f64,
     clipboard: Option<Clipboard>,
     clipboard_whole_line: Option<String>,
@@ -249,6 +250,7 @@ impl WispApp {
             font_catalog_started: false,
             modifiers: ModifiersState::empty(),
             wheel_zoom_accum: 0.0,
+            tab_wheel_accum: 0.0,
             pinch_zoom_accum: 0.0,
             clipboard: None,
             clipboard_whole_line: None,
@@ -295,6 +297,63 @@ impl WispApp {
         }
         self.wheel_zoom_accum -= steps as f32 * WHEEL_ZOOM_STEP;
         self.zoom_editor_font(steps)
+    }
+
+    fn handle_top_bar_wheel(&mut self, logical_x: f32, logical_y: f32) -> Result<bool> {
+        const TAB_WHEEL_STEP: f32 = 24.0;
+        let delta = if logical_x.abs() > logical_y.abs() {
+            logical_x
+        } else {
+            logical_y
+        };
+        if delta.abs() <= f32::EPSILON {
+            return Ok(false);
+        }
+        if self.tab_wheel_accum != 0.0 && self.tab_wheel_accum.signum() != delta.signum() {
+            self.tab_wheel_accum = 0.0;
+        }
+        self.tab_wheel_accum += delta;
+        if self.tab_wheel_accum.abs() < TAB_WHEEL_STEP {
+            return Ok(false);
+        }
+        let step: isize = if self.tab_wheel_accum < 0.0 { 1 } else { -1 };
+        self.tab_wheel_accum = 0.0;
+
+        let open_ids = self.session.model.open_document_ids();
+        if open_ids.len() < 2 {
+            return Ok(false);
+        }
+        let Some(active_id) = self
+            .session
+            .model
+            .workspace()
+            .current_document()
+            .map(|doc| doc.id.as_str())
+        else {
+            return Ok(false);
+        };
+        let Some(current_tab) = open_ids.iter().position(|id| id == active_id) else {
+            return Ok(false);
+        };
+        let target_tab = current_tab
+            .saturating_add_signed(step)
+            .min(open_ids.len() - 1);
+        if target_tab == current_tab {
+            return Ok(false);
+        }
+        let target_id = open_ids[target_tab].clone();
+        let Some(doc_index) = self
+            .session
+            .model
+            .workspace()
+            .documents
+            .iter()
+            .position(|doc| doc.id == target_id)
+        else {
+            return Ok(false);
+        };
+        self.apply_ui_action(wisp_ui::UiAction::SelectDocument(doc_index))?;
+        Ok(true)
     }
 
     fn handle_pinch_zoom(&mut self, delta: f64, phase: TouchPhase) -> bool {
@@ -749,21 +808,32 @@ impl ApplicationHandler<AppEvent> for WispApp {
                             (position.x as f32 / scale, position.y as f32 / scale)
                         }
                     };
-                    let mut changed = false;
-                    if self.modifiers.shift_key() && logical_x.abs() <= f32::EPSILON {
-                        changed |= self.shell.scroll_horizontal(logical_y);
+                    if self.shell.pointer_in_top_bar() {
+                        match self.handle_top_bar_wheel(logical_x, logical_y) {
+                            Ok(true) => {
+                                self.request_redraw();
+                                Ok(())
+                            }
+                            Ok(false) => Ok(()),
+                            Err(err) => Err(err),
+                        }
                     } else {
-                        if logical_y.abs() > f32::EPSILON {
-                            changed |= self.shell.wheel(logical_y);
+                        let mut changed = false;
+                        if self.modifiers.shift_key() && logical_x.abs() <= f32::EPSILON {
+                            changed |= self.shell.scroll_horizontal(logical_y);
+                        } else {
+                            if logical_y.abs() > f32::EPSILON {
+                                changed |= self.shell.wheel(logical_y);
+                            }
+                            if logical_x.abs() > f32::EPSILON {
+                                changed |= self.shell.scroll_horizontal(logical_x);
+                            }
                         }
-                        if logical_x.abs() > f32::EPSILON {
-                            changed |= self.shell.scroll_horizontal(logical_x);
+                        if changed {
+                            self.request_redraw();
                         }
+                        Ok(())
                     }
-                    if changed {
-                        self.request_redraw();
-                    }
-                    Ok(())
                 }
             }
             WindowEvent::PinchGesture { delta, phase, .. } => {
