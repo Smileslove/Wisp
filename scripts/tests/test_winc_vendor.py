@@ -42,7 +42,7 @@ class VendorTests(unittest.TestCase):
         (self.source / "Cargo.toml").write_text(WORKSPACE)
         for name in vendor.LICENSES:
             (self.source / name).write_text("Apache-2.0 fixture\n")
-        for crate in vendor.CRATES:
+        for crate in sorted(set(vendor.CRATES) | set(vendor.LEGACY_CRATES)):
             directory = self.source / "crates" / crate
             (directory / "src").mkdir(parents=True)
             manifest = f'[package]\nname = "{crate}"\nedition.workspace = true\nlicense.workspace = true\n'
@@ -77,7 +77,7 @@ class VendorTests(unittest.TestCase):
 
     def test_verify_detects_drift_without_rewriting_manifest(self):
         manifest = (self.current / vendor.MANIFEST).read_bytes()
-        (self.current / "crates/winc-render/src/lib.rs").write_text("local edit\n")
+        (self.current / "crates/winc-core/src/lib.rs").write_text("local edit\n")
         with self.assertRaisesRegex(vendor.VendorError, "Source drift"):
             vendor.verify(self.current)
         self.assertEqual((self.current / vendor.MANIFEST).read_bytes(), manifest)
@@ -87,7 +87,7 @@ class VendorTests(unittest.TestCase):
         (self.current / "target/debug/temporary").write_text("build artifact")
         (self.current / "Cargo.lock").write_text("generated")
         vendor.verify(self.current)
-        extra = self.current / "crates/winc-render/src/extra.rs"
+        extra = self.current / "crates/winc-core/src/extra.rs"
         extra.write_text("new source")
         with self.assertRaisesRegex(vendor.VendorError, "paths differ"):
             vendor.verify(self.current)
@@ -97,10 +97,10 @@ class VendorTests(unittest.TestCase):
             vendor.verify(self.current)
 
     def test_import_reads_commit_objects_and_minimal_dependency_closure(self):
-        (self.source / "crates/winc-render/src/lib.rs").write_text("uncommitted edit")
+        (self.source / "crates/winc-core/src/lib.rs").write_text("uncommitted edit")
         candidate = self.root / "candidate"
         vendor.stage(self.source, self.revision, candidate)
-        self.assertEqual((candidate / "crates/winc-render/src/lib.rs").read_text(), "pub fn original() {}\n")
+        self.assertEqual((candidate / "crates/winc-core/src/lib.rs").read_text(), "pub fn original() {}\n")
         self.assertNotIn("unrelated", (candidate / "Cargo.toml").read_text())
         workspace = (candidate / "Cargo.toml").read_text()
         self.assertIn('"crates/winc-core"', workspace)
@@ -114,7 +114,7 @@ class VendorTests(unittest.TestCase):
             vendor.pinned_commit(self.source, "HEAD")
 
     def test_new_internal_dependency_requires_policy_review(self):
-        path = self.source / "crates/winc-render/Cargo.toml"
+        path = self.source / "crates/winc-core/Cargo.toml"
         path.write_text(path.read_text() + "new-internal.workspace = true\n")
         root_manifest = self.source / "Cargo.toml"
         root_manifest.write_text(WORKSPACE.replace('unrelated = "9"', 'new-internal = { path = "crates/new-internal" }'))
@@ -124,14 +124,14 @@ class VendorTests(unittest.TestCase):
         vendor.verify(self.current, self.source, self.revision)
 
     def test_executable_source_requires_policy_review(self):
-        self.run_git("update-index", "--chmod=+x", "crates/winc-render/src/lib.rs")
+        self.run_git("update-index", "--chmod=+x", "crates/winc-core/src/lib.rs")
         self.run_git("commit", "-qm", "executable fixture")
         revision = self.run_git("rev-parse", "HEAD").decode().strip()
         with self.assertRaisesRegex(vendor.VendorError, "Executable files"):
             vendor.stage(self.source, revision, self.root / "candidate")
 
     def test_apply_preserves_backup_and_can_roll_back(self):
-        (self.source / "crates/winc-render/src/lib.rs").write_text("pub fn updated() {}\n")
+        (self.source / "crates/winc-core/src/lib.rs").write_text("pub fn updated() {}\n")
         new_revision = self.commit()
         candidate = self.root / "candidate"
         vendor.stage(self.source, new_revision, candidate)
@@ -152,7 +152,7 @@ class VendorTests(unittest.TestCase):
 
         legacy_manifest_hash = vendor.digest((legacy / vendor.MANIFEST).read_bytes())
         with (
-            patch.object(vendor, "REVIEWED_REVISION", self.revision),
+            patch.object(vendor, "LEGACY_REVISION", self.revision),
             patch.object(vendor, "LEGACY_MANIFEST_SHA256", legacy_manifest_hash),
         ):
             backup = vendor.apply(candidate, legacy, self.root / "backups")
@@ -170,7 +170,7 @@ class VendorTests(unittest.TestCase):
         (legacy / vendor.MANIFEST).write_text(json.dumps(record))
 
         with (
-            patch.object(vendor, "REVIEWED_REVISION", self.revision),
+            patch.object(vendor, "LEGACY_REVISION", self.revision),
             patch.object(vendor, "LEGACY_MANIFEST_SHA256", reviewed_hash),
             self.assertRaisesRegex(vendor.VendorError, "reviewed migration source"),
         ):
@@ -179,7 +179,7 @@ class VendorTests(unittest.TestCase):
     def test_apply_refuses_local_source_edits(self):
         candidate = self.root / "candidate"
         vendor.stage(self.source, self.revision, candidate)
-        edited = self.current / "crates/winc-render/src/lib.rs"
+        edited = self.current / "crates/winc-core/src/lib.rs"
         edited.write_text("user edit")
         with self.assertRaisesRegex(vendor.VendorError, "Source drift"):
             vendor.apply(candidate, self.current, self.root / "backups")

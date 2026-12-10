@@ -22,13 +22,14 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_VENDOR = ROOT / "vendor/winc"
 REPOSITORY = "https://github.com/DEEIX-AI/Winc"
-REVIEWED_REVISION = "d92e169e1ad59ee0512ce444d9adfd29a1ac541d"
-CRATES = ("winc-core", "winc-syntax", "winc-render", "winc-emoji")
-LEGACY_CRATES = ("winc-render", "winc-emoji")
+REVIEWED_REVISION = "d970d730568255b6fa55ad4e987540fe317bf66d"
+LEGACY_REVISION = "d92e169e1ad59ee0512ce444d9adfd29a1ac541d"
+CRATES = ("winc-core", "winc-syntax", "winc-emoji")
+LEGACY_CRATES = ("winc-core", "winc-syntax", "winc-render", "winc-emoji")
 KNOWN_CRATE_POLICIES = (LEGACY_CRATES, CRATES)
-# Trust anchor for the exact two-crate snapshot that preceded the syntax import.
-# An arbitrary manifest that merely names LEGACY_CRATES must not be migratable.
-LEGACY_MANIFEST_SHA256 = "ca2755fdbb3cd42fd3bd67a9a3565cfce572fa426cb15bbf0184c0ecce0c1231"
+# Trust anchor for the exact four-crate snapshot that preceded migrating the
+# renderer from vendored winc-render to crates.io cpui-render.
+LEGACY_MANIFEST_SHA256 = "e3c54f80b4ce3f99122b642f6e8bf2e4803d0b3629e931f0ec31c4ef6b54471a"
 LICENSES = ("LICENSE", "NOTICE")
 MANIFEST = "UPSTREAM.json"
 WORKSPACE_SOURCE = "UPSTREAM_WORKSPACE.toml"
@@ -262,18 +263,18 @@ def _verify(
 
 
 def verify(vendor: Path, source: Path | None = None, revision: str | None = None) -> dict:
-    """Verify a complete current-policy snapshot (all four reviewed crates)."""
+    """Verify a complete current-policy snapshot (all three reviewed crates)."""
     return _verify(vendor, source, revision, CRATES)
 
 
 def verify_legacy_for_migration(vendor: Path) -> dict:
-    """Verify only the exact reviewed two-crate snapshot eligible for migration."""
+    """Verify only the exact reviewed predecessor snapshot eligible for migration."""
     return _verify(
         vendor,
         None,
         None,
         LEGACY_CRATES,
-        required_revision=REVIEWED_REVISION,
+        required_revision=LEGACY_REVISION,
         manifest_sha256=LEGACY_MANIFEST_SHA256,
     )
 
