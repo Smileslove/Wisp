@@ -3670,21 +3670,22 @@ mod tests {
     static MANY_SHORTCUTS: [ShortcutView<'static>; 20] = [TEST_SHORTCUT; 20];
 
     #[test]
-    fn language_choices_cover_all_71_unique_rules_after_auto_and_text() {
+    fn language_choices_cover_all_supported_languages_after_auto_and_text() {
         let choices = language_choices();
-        assert_eq!(choices.len(), 75);
+        let expected_languages = Language::supported().len();
+        assert_eq!(expected_languages, 83);
+        assert_eq!(choices.len(), expected_languages + 4);
         assert_eq!(choices[0].hint, AUTO_LANGUAGE_HINT);
         assert_eq!(choices[1].hint, Language::Text.canonical_id());
         assert_eq!(choices[2].hint, MATH_LANGUAGE_HINT);
         assert_eq!(choices[3].hint, TODO_LANGUAGE_HINT);
-        assert_eq!(Language::supported().len(), 71);
         assert_eq!(
             choices
                 .iter()
                 .map(|choice| choice.hint)
                 .collect::<HashSet<_>>()
                 .len(),
-            75
+            expected_languages + 4
         );
         assert_eq!(
             choices[4..]

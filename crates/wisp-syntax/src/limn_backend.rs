@@ -68,6 +68,18 @@ pub(crate) fn grammar(language: Language) -> Option<&'static Grammar> {
         Language::Scss => lang::scss(),
         Language::Sass => lang::sass(),
         Language::Sql => lang::sql(),
+        Language::Nginx => lang::nginx(),
+        Language::Caddy => lang::caddy(),
+        Language::Prisma => lang::prisma(),
+        Language::Just => lang::just(),
+        Language::Cue => lang::cue(),
+        Language::Jq => lang::jq(),
+        Language::Kdl => lang::kdl(),
+        Language::Solidity => lang::solidity(),
+        Language::GitAttributes => lang::gitattributes(),
+        Language::Codeowners => lang::codeowners(),
+        Language::Cangjie => lang::cangjie(),
+        Language::Glsl => lang::glsl(),
         _ => return None,
     };
     Some(grammar)

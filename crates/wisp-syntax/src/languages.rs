@@ -114,6 +114,18 @@ language_catalog! {
     Log => "log",
     Csv => "csv",
     Tsv => "tsv",
+    Nginx => "nginx",
+    Caddy => "caddy",
+    Prisma => "prisma",
+    Just => "just",
+    Cue => "cue",
+    Jq => "jq",
+    Kdl => "kdl",
+    Solidity => "solidity",
+    GitAttributes => "gitattributes",
+    Codeowners => "codeowners",
+    Cangjie => "cangjie",
+    Glsl => "glsl",
 }
 
 /// Published Wisp compatibility hints grouped by their target language.
@@ -135,6 +147,10 @@ const HINT_ALIASES: &[(Language, &[&str])] = &[
     (Language::Bash, &["bash", "sh"]),
     (Language::Sql, &["sqlite", "postgres", "mysql"]),
     (Language::Markdown, &["md"]),
+    (Language::Caddy, &["caddyfile"]),
+    (Language::Just, &["justfile"]),
+    (Language::Solidity, &["sol"]),
+    (Language::Cangjie, &["cj"]),
     (Language::Text, &["txt"]),
 ];
 
@@ -159,6 +175,13 @@ impl Language {
 
         if let Some(language) = winc_syntax::find(hint).and_then(|rule| Self::from_winc_id(rule.id))
         {
+            return language;
+        }
+
+        if let Some(&language) = Self::SUPPORTED.iter().find(|language| {
+            language.canonical_id().eq_ignore_ascii_case(hint)
+                || language.display_name().eq_ignore_ascii_case(hint)
+        }) {
             return language;
         }
 
@@ -190,13 +213,25 @@ impl Language {
         Self::SUPPORTED
     }
 
-    /// Display name from the pinned WinC rule table.
+    /// Display name from the pinned WinC rule table or Wisp's extended catalog.
     pub fn display_name(self) -> &'static str {
         match self {
             // Preserve the existing UI/persistence label; plain text is outside
-            // WinC's 71 highlighted rules and therefore has no catalog identity.
+            // highlighted rules and therefore has no catalog identity.
             Self::Text => "Text",
             Self::Unknown => "Unknown",
+            Self::Nginx => "Nginx",
+            Self::Caddy => "Caddyfile",
+            Self::Prisma => "Prisma",
+            Self::Just => "Justfile",
+            Self::Cue => "CUE",
+            Self::Jq => "jq",
+            Self::Kdl => "KDL",
+            Self::Solidity => "Solidity",
+            Self::GitAttributes => "Git Attributes",
+            Self::Codeowners => "CODEOWNERS",
+            Self::Cangjie => "Cangjie",
+            Self::Glsl => "GLSL",
             _ => self
                 .rule()
                 .map_or(self.canonical_id(), |language| language.name),
@@ -215,12 +250,31 @@ impl Language {
     /// Line comments include a trailing space where conventional (`"// "`, `"# "`, `"-- "`).
     /// Plain text and unknown languages return empty delimiters so comment toggling is a no-op.
     pub fn comment_syntax(self) -> CommentSyntax {
-        let Some(rule) = self.rule() else {
-            return CommentSyntax::NONE;
-        };
-        CommentSyntax {
-            line: rule.comment_prefix(),
-            block: rule.block_comments.first().copied(),
+        if let Some(rule) = self.rule() {
+            return CommentSyntax {
+                line: rule.comment_prefix(),
+                block: rule.block_comments.first().copied(),
+            };
+        }
+        match self {
+            Self::Nginx
+            | Self::Caddy
+            | Self::Just
+            | Self::Jq
+            | Self::GitAttributes
+            | Self::Codeowners => CommentSyntax {
+                line: Some("# "),
+                block: None,
+            },
+            Self::Prisma | Self::Cue => CommentSyntax {
+                line: Some("// "),
+                block: None,
+            },
+            Self::Kdl | Self::Solidity | Self::Cangjie | Self::Glsl => CommentSyntax {
+                line: Some("// "),
+                block: Some(("/*", "*/")),
+            },
+            _ => CommentSyntax::NONE,
         }
     }
 }
@@ -275,7 +329,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn catalog_matches_all_71_unique_winc_rules() {
+    fn catalog_matches_all_winc_rules_and_extended_languages() {
         let host_ids = Language::supported()
             .iter()
             .map(|language| language.canonical_id())
@@ -285,9 +339,17 @@ mod tests {
             .map(|language| language.id)
             .collect::<Vec<_>>();
 
-        assert_eq!(host_ids.len(), 71);
-        assert_eq!(host_ids.iter().copied().collect::<HashSet<_>>().len(), 71);
-        assert_eq!(host_ids, upstream_ids);
+        assert_eq!(upstream_ids.len(), 71);
+        assert_eq!(host_ids.len(), 83);
+        assert_eq!(host_ids.iter().copied().collect::<HashSet<_>>().len(), 83);
+        assert_eq!(&host_ids[..71], upstream_ids.as_slice());
+        for &lang in &Language::supported()[71..] {
+            assert!(
+                crate::supports_document_highlight(lang),
+                "extended language {} should be backed by document highlighting",
+                lang.canonical_id()
+            );
+        }
     }
 
     #[test]
