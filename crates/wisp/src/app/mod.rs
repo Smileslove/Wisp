@@ -41,7 +41,6 @@ use wisp_ui::{
 };
 
 const CARET_BLINK: Duration = Duration::from_millis(530);
-const BLUR_HIDE_GRACE: Duration = Duration::from_millis(400);
 const MULTI_CLICK_INTERVAL: Duration = Duration::from_millis(400);
 const MULTI_CLICK_SLOP: f32 = 5.0;
 const DRAG_SCROLL_FRAME: Duration = Duration::from_millis(16);
@@ -196,7 +195,6 @@ struct WispApp {
     last_click: Option<(Instant, (f32, f32), u8)>,
     last_cursor_kind: CursorKind,
     window_focused: bool,
-    last_shown_at: Option<Instant>,
     occluded: bool,
     last_save_attempt: Instant,
     language_detection_due: Option<Instant>,
@@ -261,7 +259,6 @@ impl WispApp {
             last_click: None,
             last_cursor_kind: CursorKind::Default,
             window_focused: true,
-            last_shown_at: None,
             occluded: false,
             last_save_attempt: now,
             language_detection_due,

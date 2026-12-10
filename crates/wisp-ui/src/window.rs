@@ -340,8 +340,8 @@ mod macos {
     use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
     use objc2::{sel, Encode, MainThreadMarker};
     use objc2_app_kit::{
-        NSApplication, NSApplicationActivationPolicy, NSEvent, NSFloatingWindowLevel, NSScreen,
-        NSView, NSWindow, NSWindowCollectionBehavior,
+        NSApplication, NSApplicationActivationPolicy, NSEvent, NSFloatingWindowLevel,
+        NSNormalWindowLevel, NSScreen, NSView, NSWindow, NSWindowCollectionBehavior,
     };
     use objc2_foundation::{NSPoint, NSRect, NSSize};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -420,11 +420,14 @@ mod macos {
         let Some(ns_window) = ns_window_for(window) else {
             return;
         };
-        // Keep floating level and fullscreen-auxiliary behavior so hotkey popups can
-        // appear over fullscreen spaces without switching Spaces; when unpinned,
-        // `WindowEvent::Focused(false)` hides the window immediately on blur.
-        let _ = always_on_top;
-        ns_window.setLevel(NSFloatingWindowLevel);
+        // Use floating level only when pinned; when unpinned, use normal window
+        // level so clicking another app on the same screen naturally covers Wisp
+        // while clicking an app on another monitor leaves Wisp visible.
+        ns_window.setLevel(if always_on_top {
+            NSFloatingWindowLevel
+        } else {
+            NSNormalWindowLevel
+        });
         ns_window.setCollectionBehavior(
             NSWindowCollectionBehavior::CanJoinAllSpaces
                 | NSWindowCollectionBehavior::FullScreenAuxiliary

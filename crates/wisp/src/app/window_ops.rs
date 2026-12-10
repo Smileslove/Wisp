@@ -1,9 +1,7 @@
 //! Window lifecycle, focus/blur hiding, tray/hotkey wiring, persistence flushing,
 //! and shell-level toggles.
 
-use super::{
-    concise_error, AppEvent, WispApp, BLUR_HIDE_GRACE, CARET_BLINK, LANGUAGE_DETECT_DELAY,
-};
+use super::{concise_error, AppEvent, WispApp, CARET_BLINK, LANGUAGE_DETECT_DELAY};
 use crate::platform::hotkey;
 use crate::platform::tray::TrayAction;
 use anyhow::{Context, Result};
@@ -61,7 +59,6 @@ impl WispApp {
 
     pub(super) fn show_window(&mut self) {
         self.window_visible = true;
-        self.last_shown_at = Some(Instant::now());
         if let Some(window) = &self.window {
             window.present_popup(
                 self.session.config.always_on_top,
@@ -80,14 +77,6 @@ impl WispApp {
     }
 
     pub(super) fn hide_window(&mut self) {
-        self.hide_window_inner(true);
-    }
-
-    pub(super) fn hide_window_on_blur(&mut self) {
-        self.hide_window_inner(false);
-    }
-
-    pub(super) fn hide_window_inner(&mut self, deactivate_app: bool) {
         self.cancel_ime_composition();
         self.sidebar_dragging = false;
         self.editor_drag = None;
@@ -96,11 +85,7 @@ impl WispApp {
             tracing::error!(%error, "Background save failed while hiding Wisp");
         }
         if let Some(window) = &self.window {
-            if deactivate_app {
-                window.hide_to_background();
-            } else {
-                window.hide_without_deactivating();
-            }
+            window.hide_to_background();
         }
         self.window_visible = false;
         self.window_focused = false;
@@ -113,19 +98,14 @@ impl WispApp {
     pub(super) fn handle_window_focus_change(&mut self, focused: bool) {
         self.window_focused = focused;
         if !focused {
+            self.cancel_ime_composition();
             self.editor_drag = None;
             self.drag_scrolled_at = None;
             self.sidebar_dragging = false;
-            let within_show_grace = self
-                .last_shown_at
-                .is_some_and(|shown_at| shown_at.elapsed() < BLUR_HIDE_GRACE);
-            if !self.session.config.always_on_top
-                && self.window_visible
-                && !self.closing
-                && !within_show_grace
-            {
-                self.hide_window_on_blur();
-                return;
+            if self.session.needs_save() {
+                if let Err(error) = self.save_now() {
+                    tracing::error!(%error, "Background save failed when Wisp lost focus");
+                }
             }
         }
         self.shell.editor_focused = focused

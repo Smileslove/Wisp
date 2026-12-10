@@ -1424,27 +1424,32 @@ fn session_state_restores_tabs_cursor_and_collapsed_blocks_across_restart() -> R
 }
 
 #[test]
-fn unpinned_window_hides_on_blur_and_pinned_window_stays_visible() -> Result<()> {
+fn unpinned_window_stays_visible_on_blur_and_hotkey_refocuses_before_hiding() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let session = PersistentSession::load(Some(directory.path()))?;
     let mut app = WispApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
 
-    // Default is unpinned: losing focus hides the popup automatically.
+    // Default is unpinned: losing focus (e.g. clicking an app on another monitor)
+    // leaves Wisp visible at normal window z-order instead of hiding it.
     assert!(!app.session.config.always_on_top);
     assert!(app.window_visible);
     app.handle_window_focus_change(false);
+    assert!(app.window_visible);
+    assert!(!app.window_focused);
+
+    // Triggering the toggle hotkey while visible-but-unfocused brings Wisp to front.
+    app.toggle_window();
+    assert!(app.window_visible);
+    assert!(app.window_focused);
+
+    // Triggering the toggle hotkey while visible-and-focused hides Wisp to background.
+    app.toggle_window();
     assert!(!app.window_visible);
     assert!(!app.window_focused);
 
-    // Showing the window sets a short grace period so immediate spurious blur does not hide it.
+    // Pinned mode also keeps the window visible on blur.
     app.show_window();
-    assert!(app.window_visible);
-    app.handle_window_focus_change(false);
-    assert!(app.window_visible);
-
-    // Once pinned, losing focus keeps the window visible even after the grace period.
     app.apply_ui_action(UiAction::SetAlwaysOnTop(true))?;
-    app.last_shown_at = None;
     app.handle_window_focus_change(false);
     assert!(app.window_visible);
     assert!(!app.window_focused);

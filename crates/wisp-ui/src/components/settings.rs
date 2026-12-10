@@ -843,7 +843,7 @@ fn draw_setting_row(
         SettingKind::Sidebar => ("显示侧栏", std::borrow::Cow::Borrowed("显示笔记与搜索区域")),
         SettingKind::AlwaysOnTop => (
             "始终置顶",
-            std::borrow::Cow::Borrowed("钉住窗口悬浮上方；关闭时点击其他软件自动隐藏"),
+            std::borrow::Cow::Borrowed("钉住窗口悬浮在其他应用上方；关闭时按普通窗口层级显示"),
         ),
         SettingKind::FollowCursorScreen => (
             "跟随鼠标屏幕",
