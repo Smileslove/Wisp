@@ -729,7 +729,11 @@ impl ApplicationHandler<AppEvent> for WispApp {
                 let mut result = Ok(());
                 if !self.shell.settings_is_open() && self.session.model.has_open_documents() {
                     if let Some((x, y)) = self.pointer {
-                        if self.shell.editor_viewport_rect().contains(x, y) {
+                        if let Some(document_index) = self.shell.tab_slot_document_at(x, y) {
+                            self.cancel_ime_composition();
+                            self.shell.open_tab_context_menu(document_index, x, y);
+                            self.request_redraw();
+                        } else if self.shell.editor_viewport_rect().contains(x, y) {
                             self.cancel_ime_composition();
                             if let Some((block_index, line, column)) =
                                 self.shell.editor_position_at(x, y, None)
@@ -959,9 +963,20 @@ impl ApplicationHandler<AppEvent> for WispApp {
             self.last_animation_tick = None;
         }
 
+        if self.shell.expire_undo_banner(now) {
+            self.request_redraw();
+        }
+
         let mut wake_at = None;
+        if let Some(deadline) = self.shell.undo_banner_deadline() {
+            wake_at = Some(deadline);
+        }
         if self.shell.has_active_animations() {
-            wake_at = Some(now + Duration::from_millis(16));
+            let deadline = now + Duration::from_millis(16);
+            wake_at = Some(match wake_at {
+                Some(current) => current.min(deadline),
+                None => deadline,
+            });
         }
         if self.editor_drag.is_some() && self.drag_scrolled_at.is_some() {
             let deadline = now + DRAG_SCROLL_FRAME;

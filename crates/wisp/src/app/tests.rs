@@ -2641,3 +2641,85 @@ fn double_clicking_top_tab_renames_inline_without_opening_sidebar() -> Result<()
     assert_eq!(app.session.model.workspace().documents[0].name, "Renamed");
     Ok(())
 }
+
+#[test]
+fn tab_context_actions_and_delete_note_undo_work_end_to_end() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    {
+        let session = PersistentSession::load(Some(directory.path()))?;
+        let mut app = WispApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+        app.renderer = Some(
+            UiRenderer::offscreen(1100.0, 740.0, 1.0, ThemeMode::Dark)
+                .map_err(anyhow::Error::msg)?,
+        );
+
+        app.session.model.rename_document(0, "Alpha")?;
+        app.apply_ui_action(UiAction::NewDocument)?;
+        app.session.model.rename_document(1, "Beta")?;
+        app.session.model.insert("important beta note")?;
+        app.apply_ui_action(UiAction::NewDocument)?;
+        app.session.model.rename_document(2, "Gamma")?;
+
+        // 1. Duplicate Beta: creates "Beta 副本" right after Beta with identical content.
+        app.apply_ui_action(UiAction::DuplicateDocument(1))?;
+        assert_eq!(app.session.model.workspace().documents.len(), 4);
+        assert_eq!(app.session.model.workspace().documents[2].name, "Beta 副本");
+        assert_eq!(
+            app.session.model.workspace().documents[2].blocks[0].content,
+            "important beta note"
+        );
+
+        // 2. Close tabs to the right of Beta (closes "Beta 副本" and "Gamma").
+        app.apply_ui_action(UiAction::CloseDocumentsToRight(1))?;
+        assert_eq!(app.session.model.open_document_ids().len(), 2);
+
+        // 3. Reopen restores the most recently closed tab; CloseOtherDocuments keeps only Beta.
+        app.apply_ui_action(UiAction::ReopenClosedDocument)?;
+        assert_eq!(app.session.model.open_document_ids().len(), 3);
+        app.apply_ui_action(UiAction::CloseOtherDocuments(1))?;
+        assert_eq!(app.session.model.open_document_ids().len(), 1);
+        assert_eq!(
+            app.session
+                .model
+                .workspace()
+                .current_document()
+                .map(|doc| doc.name.as_str()),
+            Some("Beta")
+        );
+
+        // 4. Delete Beta and verify undo banner appears, then Cmd+Z restores Beta completely.
+        app.apply_ui_action(UiAction::ConfirmDeleteDocument(1))?;
+        assert_eq!(app.session.model.workspace().documents.len(), 3);
+        assert!(app.shell.has_undo_delete_banner());
+
+        // Save after deletion so block files are removed on disk, then undo and save again.
+        app.session.save()?;
+        app.handle_key_input(
+            &Key::Character("z".into()),
+            PhysicalKey::Code(KeyCode::KeyZ),
+            None,
+        )?;
+        // Without Cmd modifier, plain "z" does not trigger Undo; invoke Command::Undo directly.
+        app.run_command(Command::Undo)?;
+        assert!(!app.shell.has_undo_delete_banner());
+        assert_eq!(app.session.model.workspace().documents.len(), 4);
+        assert_eq!(app.session.model.workspace().documents[1].name, "Beta");
+        assert_eq!(
+            app.session.model.workspace().documents[1].blocks[0].content,
+            "important beta note"
+        );
+        app.session.save()?;
+    }
+
+    // 5. Reload from disk and verify the restored note persisted intact.
+    let reloaded = PersistentSession::load(Some(directory.path()))?;
+    let beta = reloaded
+        .model
+        .workspace()
+        .documents
+        .iter()
+        .find(|doc| doc.name == "Beta")
+        .expect("restored Beta note should persist on disk");
+    assert_eq!(beta.blocks[0].content, "important beta note");
+    Ok(())
+}

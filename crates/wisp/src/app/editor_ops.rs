@@ -359,10 +359,18 @@ impl WispApp {
             Command::ReopenTab => self.apply_ui_action(UiAction::ReopenClosedDocument)?,
             Command::Save => self.save_now()?,
             _ if self.shell.search_focused => self.handle_search_command(command)?,
+            Command::Undo
+                if (!self.shell.editor_focused || !self.session.model.has_open_documents())
+                    && self.session.model.has_deleted_documents() =>
+            {
+                self.apply_ui_action(UiAction::UndoDeleteDocument)?;
+            }
             _ if self.shell.editor_focused && self.session.model.has_open_documents() => {
                 match command {
                     Command::Undo => {
-                        self.session.model.undo()?;
+                        if !self.session.model.undo()? && self.shell.has_undo_delete_banner() {
+                            self.apply_ui_action(UiAction::UndoDeleteDocument)?;
+                        }
                     }
                     Command::Redo => {
                         self.session.model.redo()?;

@@ -559,16 +559,28 @@ pub enum UiAction {
     MoveBlockDown(usize),
     /// Begin inline renaming for a workspace document in the sidebar.
     StartRenameDocument(usize),
-    /// Keep keyboard/IME focus on the active sidebar inline rename field.
+    /// Begin inline renaming directly inside a top-bar document tab.
+    StartRenameTab(usize),
+    /// Keep keyboard/IME focus on the active inline rename field.
     FocusRenameInput,
     /// Commit the active inline rename for a workspace document.
     CommitRenameDocument(usize),
+    /// Duplicate a workspace document right after the source document.
+    DuplicateDocument(usize),
+    /// Close every open tab except the target document.
+    CloseOtherDocuments(usize),
+    /// Close every open tab to the right of the target document.
+    CloseDocumentsToRight(usize),
     /// Request inline delete confirmation for a workspace document in the sidebar.
     RequestDeleteDocument(usize),
-    /// Confirm permanent deletion of a workspace document.
+    /// Confirm deletion of a workspace document (reversible via undo).
     ConfirmDeleteDocument(usize),
     /// Cancel pending inline delete confirmation.
     CancelDeleteDocument,
+    /// Restore the most recently deleted workspace document.
+    UndoDeleteDocument,
+    /// Dismiss the floating delete-undo banner.
+    DismissUndoBanner,
     /// Switch between light and dark themes locally.
     ToggleTheme,
     /// Select the high-level appearance mode (follow system, light, or dark).

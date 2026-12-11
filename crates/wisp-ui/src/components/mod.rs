@@ -795,6 +795,66 @@ mod tests {
     }
 
     #[test]
+    fn tab_context_menu_and_undo_delete_banner_expose_expected_hits() {
+        let model = MockModel {
+            documents: vec![
+                MockDocument {
+                    id: "doc-0".to_owned(),
+                    name: "First".to_owned(),
+                    blocks: vec![MockBlock::new("b-0", "text", "a")],
+                    current_block: 0,
+                    dirty: false,
+                },
+                MockDocument {
+                    id: "doc-1".to_owned(),
+                    name: "Second".to_owned(),
+                    blocks: vec![MockBlock::new("b-1", "text", "b")],
+                    current_block: 0,
+                    dirty: false,
+                },
+            ],
+            active_document: Some(0),
+            open_tabs: vec![0, 1],
+            ..MockModel::default()
+        };
+        let mut state = ShellState::default();
+        state.open_tab_context_menu(0, 240.0, 28.0);
+        let (_, menu_output) = offscreen_output(1.0, &model, &state);
+        for expected in [
+            HitTarget::StartRenameTab(0),
+            HitTarget::DuplicateDocument(0),
+            HitTarget::CloseDocument(0),
+            HitTarget::CloseOtherDocuments(0),
+            HitTarget::CloseDocumentsToRight(0),
+            HitTarget::ConfirmDeleteDocument(0),
+        ] {
+            assert!(
+                menu_output
+                    .hits
+                    .iter()
+                    .any(|(_, target)| *target == expected),
+                "expected tab context menu item {expected:?}"
+            );
+        }
+
+        state.close_popup_menu();
+        state.show_undo_delete_banner("Second");
+        assert!(state.has_undo_delete_banner());
+        let (_, banner_output) = offscreen_output(1.0, &model, &state);
+        assert!(banner_output
+            .hits
+            .iter()
+            .any(|(_, target)| *target == HitTarget::UndoDeleteDocument));
+        assert!(banner_output
+            .hits
+            .iter()
+            .any(|(_, target)| *target == HitTarget::DismissUndoBanner));
+        let deadline = state.undo_banner_deadline().expect("undo banner deadline");
+        assert!(state.expire_undo_banner(deadline));
+        assert!(!state.has_undo_delete_banner());
+    }
+
+    #[test]
     fn early_inactive_block_stays_visible_past_offset_cache_capacity() {
         let blocks = (0..LINE_OFFSET_CACHE_LIMIT + 2)
             .map(|index| MockBlock::new(format!("block-{index}"), "text", "a界"))

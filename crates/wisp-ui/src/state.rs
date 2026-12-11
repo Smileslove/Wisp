@@ -1202,12 +1202,29 @@ pub(crate) fn setting_row_height(setting: SettingKind, ui_font_size: u32) -> f32
     }
 }
 
+const UNDO_BANNER_DURATION: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// Ephemeral floating banner offering one-click undo after deleting a note.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UndoBanner {
+    pub(crate) message: String,
+    pub(crate) expires_at: std::time::Instant,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OpenMenu {
     Language,
     LineEnding,
     Indent,
-    EditorContext { x: i32, y: i32 },
+    EditorContext {
+        x: i32,
+        y: i32,
+    },
+    TabContext {
+        document_index: usize,
+        x: i32,
+        y: i32,
+    },
     BlockActions(usize),
 }
 
@@ -1404,6 +1421,7 @@ pub struct ShellState {
     search_all_selected: bool,
     pub(crate) renaming_document: Option<RenameState>,
     pub(crate) pending_delete_document: Option<usize>,
+    pub(crate) undo_banner: Option<UndoBanner>,
     hits: Vec<HitRegion>,
     tab_slots: Vec<(Rect, usize)>,
     tab_drag: Option<TabDrag>,
@@ -1474,6 +1492,7 @@ impl ShellState {
             search_all_selected: false,
             renaming_document: None,
             pending_delete_document: None,
+            undo_banner: None,
             hits: Vec::new(),
             tab_slots: Vec::new(),
             tab_drag: None,
@@ -1922,6 +1941,10 @@ impl ShellState {
                 self.settings.close_choice();
                 self.clear_preedit();
                 false
+            }
+            HitTarget::DismissUndoBanner => {
+                self.dismiss_undo_banner();
+                true
             }
             HitTarget::ShowNotes => {
                 self.close_open_menu();
@@ -2613,12 +2636,17 @@ impl ShellState {
             .map_or("", |state| state.text.as_str())
     }
 
+    /// Workspace document index of the rendered top-bar tab containing `(x, y)`.
+    pub fn tab_slot_document_at(&self, x: f32, y: f32) -> Option<usize> {
+        self.tab_slots
+            .iter()
+            .find_map(|(rect, index)| rect.contains(x, y).then_some(*index))
+    }
+
     /// Whether the given window coordinate falls inside the rendered top-bar tab
     /// slot for `document_index`.
     pub fn is_tab_slot_at(&self, x: f32, y: f32, document_index: usize) -> bool {
-        self.tab_slots
-            .iter()
-            .any(|(rect, index)| *index == document_index && rect.contains(x, y))
+        self.tab_slot_document_at(x, y) == Some(document_index)
     }
 
     /// Begin inline renaming for a sidebar note row.
@@ -2831,6 +2859,60 @@ impl ShellState {
             x: x.round() as i32,
             y: y.round() as i32,
         });
+    }
+
+    /// Open the top-bar tab context menu for `document_index` at `(x, y)`.
+    pub fn open_tab_context_menu(&mut self, document_index: usize, x: f32, y: f32) {
+        self.clear_preedit();
+        self.search_focused = false;
+        self.tab_drag = None;
+        self.sidebar_drag = None;
+        self.open_menu = Some(OpenMenu::TabContext {
+            document_index,
+            x: x.round() as i32,
+            y: y.round() as i32,
+        });
+    }
+
+    /// Show the transient bottom banner allowing one-click undo after deleting a note.
+    pub fn show_undo_delete_banner(&mut self, document_name: &str) {
+        let display = if document_name.trim().is_empty() {
+            "未命名笔记"
+        } else {
+            document_name
+        };
+        self.undo_banner = Some(UndoBanner {
+            message: format!("已删除“{display}”"),
+            expires_at: std::time::Instant::now() + UNDO_BANNER_DURATION,
+        });
+    }
+
+    /// Dismiss the transient delete-undo banner if visible.
+    pub fn dismiss_undo_banner(&mut self) {
+        self.undo_banner = None;
+    }
+
+    /// Whether the transient delete-undo banner is currently visible.
+    pub fn has_undo_delete_banner(&self) -> bool {
+        self.undo_banner.is_some()
+    }
+
+    /// Next expiration deadline for the transient delete-undo banner, if active.
+    pub fn undo_banner_deadline(&self) -> Option<std::time::Instant> {
+        self.undo_banner.as_ref().map(|banner| banner.expires_at)
+    }
+
+    /// Hide the delete-undo banner once `now` passes its deadline.
+    pub fn expire_undo_banner(&mut self, now: std::time::Instant) -> bool {
+        if self
+            .undo_banner
+            .as_ref()
+            .is_some_and(|banner| now >= banner.expires_at)
+        {
+            self.undo_banner = None;
+            return true;
+        }
+        false
     }
 
     /// Close any open popup menu (language, line ending, indent, or context menu).
@@ -4113,6 +4195,14 @@ fn is_overlay_action(action: HitTarget) -> bool {
             | HitTarget::NewDocument
             | HitTarget::ReopenClosedDocument
             | HitTarget::ShowAllDocuments
+            | HitTarget::StartRenameTab(_)
+            | HitTarget::DuplicateDocument(_)
+            | HitTarget::CloseDocument(_)
+            | HitTarget::CloseOtherDocuments(_)
+            | HitTarget::CloseDocumentsToRight(_)
+            | HitTarget::ConfirmDeleteDocument(_)
+            | HitTarget::UndoDeleteDocument
+            | HitTarget::DismissUndoBanner
             | HitTarget::SetLanguage(_)
             | HitTarget::SetLineEnding(_)
             | HitTarget::SetIndent(_)
@@ -4132,6 +4222,12 @@ fn is_menu_selection(action: HitTarget) -> bool {
         HitTarget::NewDocument
             | HitTarget::ReopenClosedDocument
             | HitTarget::ShowAllDocuments
+            | HitTarget::StartRenameTab(_)
+            | HitTarget::DuplicateDocument(_)
+            | HitTarget::CloseDocument(_)
+            | HitTarget::CloseOtherDocuments(_)
+            | HitTarget::CloseDocumentsToRight(_)
+            | HitTarget::ConfirmDeleteDocument(_)
             | HitTarget::SetLanguage(_)
             | HitTarget::SetLineEnding(_)
             | HitTarget::SetIndent(_)

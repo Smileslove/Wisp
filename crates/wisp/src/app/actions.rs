@@ -166,6 +166,10 @@ impl WispApp {
                 self.reset_caret();
                 return Ok(());
             }
+            UiAction::StartRenameTab(index) => {
+                self.start_rename_tab(index);
+                return Ok(());
+            }
             UiAction::FocusRenameInput => {
                 self.shell.clear_rename_selection();
                 self.reset_caret();
@@ -178,6 +182,26 @@ impl WispApp {
                 self.session.model.rename_document(index, new_name)?;
                 self.shell.editor_focused = self.session.model.has_open_documents();
             }
+            UiAction::DuplicateDocument(index) => {
+                self.cancel_ime_composition();
+                if self.session.model.duplicate_document(index)?.is_some() {
+                    self.shell.scroll_y = 0.0;
+                    self.shell.scroll_x = 0.0;
+                    self.shell.editor_focused = self.session.model.has_open_documents();
+                }
+            }
+            UiAction::CloseOtherDocuments(index) => {
+                self.cancel_ime_composition();
+                if self.session.model.close_other_documents(index)? {
+                    self.shell.editor_focused = self.session.model.has_open_documents();
+                }
+            }
+            UiAction::CloseDocumentsToRight(index) => {
+                self.cancel_ime_composition();
+                if self.session.model.close_documents_to_right(index)? {
+                    self.shell.editor_focused = self.session.model.has_open_documents();
+                }
+            }
             UiAction::RequestDeleteDocument(index) => {
                 self.cancel_ime_composition();
                 self.shell.request_delete_document(index);
@@ -187,13 +211,29 @@ impl WispApp {
             UiAction::ConfirmDeleteDocument(index) => {
                 self.cancel_ime_composition();
                 self.shell.clear_pending_delete();
-                self.session.model.delete_document(index)?;
+                if let Some(deleted_name) = self.session.model.delete_document(index)? {
+                    self.shell.show_undo_delete_banner(&deleted_name);
+                }
                 self.shell.scroll_y = 0.0;
                 self.shell.scroll_x = 0.0;
                 self.shell.editor_focused = self.session.model.has_open_documents();
             }
             UiAction::CancelDeleteDocument => {
                 self.shell.clear_pending_delete();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::UndoDeleteDocument => {
+                self.cancel_ime_composition();
+                self.shell.dismiss_undo_banner();
+                if self.session.model.undo_delete_document()?.is_some() {
+                    self.shell.scroll_y = 0.0;
+                    self.shell.scroll_x = 0.0;
+                    self.shell.editor_focused = self.session.model.has_open_documents();
+                }
+            }
+            UiAction::DismissUndoBanner => {
+                self.shell.dismiss_undo_banner();
                 self.request_redraw();
                 return Ok(());
             }

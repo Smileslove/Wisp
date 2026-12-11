@@ -40,6 +40,17 @@ pub enum IndentStyle {
     Spaces(u8),
 }
 
+const MAX_DELETED_DOCUMENT_HISTORY: usize = 20;
+
+/// Snapshot of a deleted note kept in memory for lightweight one-step undo.
+#[derive(Debug, Clone)]
+struct DeletedDocumentSnapshot {
+    document: Document,
+    workspace_index: usize,
+    tab_position: Option<usize>,
+    was_active: bool,
+}
+
 /// In-memory note and editor state.
 ///
 /// Editors are keyed by stable block IDs so switching notes or blocks preserves each
@@ -59,6 +70,7 @@ pub struct AppModel {
     document_indices: HashMap<String, usize>,
     block_indices: HashMap<String, (usize, usize)>,
     closed_document_ids: Vec<String>,
+    deleted_documents: Vec<DeletedDocumentSnapshot>,
     line_endings: HashMap<String, LineEnding>,
     content_revision: u64,
     search_revision: u64,
@@ -140,6 +152,7 @@ impl AppModel {
             document_indices,
             block_indices,
             closed_document_ids: Vec::new(),
+            deleted_documents: Vec::new(),
             line_endings,
             content_revision: 0,
             search_revision: u64::MAX,
@@ -675,12 +688,13 @@ impl AppModel {
         Ok(true)
     }
 
-    /// Permanently delete a note and schedule removal of its block files.
-    pub fn delete_document(&mut self, index: usize) -> Result<bool> {
+    /// Delete a note and keep an in-memory snapshot for lightweight undo.
+    pub fn delete_document(&mut self, index: usize) -> Result<Option<String>> {
         if index >= self.workspace.documents.len() {
-            return Ok(false);
+            return Ok(None);
         }
         self.sync_active_block()?;
+        let was_active = index == self.workspace.current_document_index;
         let removed_id = self.workspace.documents[index].id.clone();
         let tab_pos = self
             .open_document_ids
@@ -690,6 +704,7 @@ impl AppModel {
             .workspace
             .remove_document(index)
             .with_context(|| format!("failed to delete note {index}"))?;
+        let removed_name = removed.name.clone();
         self.open_document_ids.retain(|id| id != &removed.id);
         self.closed_document_ids.retain(|id| id != &removed.id);
         self.dirty_documents.remove(&removed.id);
@@ -698,6 +713,15 @@ impl AppModel {
             self.purge_block_state(&block.id);
             self.removed_block_ids.insert(block.id.clone());
         }
+        if self.deleted_documents.len() >= MAX_DELETED_DOCUMENT_HISTORY {
+            self.deleted_documents.remove(0);
+        }
+        self.deleted_documents.push(DeletedDocumentSnapshot {
+            document: removed,
+            workspace_index: index,
+            tab_position: tab_pos,
+            was_active,
+        });
         self.rebuild_indices();
         self.active_unsynced = false;
         if !self.workspace.documents.is_empty() {
@@ -729,7 +753,115 @@ impl AppModel {
         }
         self.revision += 1;
         self.content_revision += 1;
-        Ok(true)
+        Ok(Some(removed_name))
+    }
+
+    /// Whether at least one deleted note can be restored via undo.
+    pub fn has_deleted_documents(&self) -> bool {
+        !self.deleted_documents.is_empty()
+    }
+
+    /// Restore the most recently deleted note to its previous workspace and tab positions.
+    pub fn undo_delete_document(&mut self) -> Result<Option<String>> {
+        let Some(snapshot) = self.deleted_documents.pop() else {
+            return Ok(None);
+        };
+        if !self.workspace.documents.is_empty() {
+            self.sync_active_block()?;
+        }
+        let restored_name = snapshot.document.name.clone();
+        let restored_id = snapshot.document.id.clone();
+        let insert_at = snapshot.workspace_index.min(self.workspace.documents.len());
+        self.revision += 1;
+        self.content_revision += 1;
+        let rev = self.revision;
+        for block in &snapshot.document.blocks {
+            self.removed_block_ids.remove(&block.id);
+            self.dirty_blocks.insert(block.id.clone(), rev);
+            self.block_revisions.insert(block.id.clone(), rev);
+            self.line_endings.insert(
+                block.id.clone(),
+                detect_line_ending(&block.content).unwrap_or(LineEnding::Lf),
+            );
+        }
+        self.dirty_documents.insert(restored_id.clone(), rev);
+        self.dirty_document_ids.insert(restored_id.clone());
+        self.workspace
+            .documents
+            .insert(insert_at, snapshot.document);
+        if let Some(tab_pos) = snapshot.tab_position {
+            let tab_at = tab_pos.min(self.open_document_ids.len());
+            if !self.open_document_ids.contains(&restored_id) {
+                self.open_document_ids.insert(tab_at, restored_id.clone());
+            }
+        } else if snapshot.was_active && !self.open_document_ids.contains(&restored_id) {
+            self.open_document_ids.push(restored_id.clone());
+        }
+        self.rebuild_indices();
+        self.workspace.current_document_index = insert_at;
+        self.active_unsynced = false;
+        self.ensure_current_editor()?;
+        self.queue_current_document_auto_blocks();
+        Ok(Some(restored_name))
+    }
+
+    /// Duplicate a note (all blocks, languages, and content) right after the source note.
+    pub fn duplicate_document(&mut self, index: usize) -> Result<Option<usize>> {
+        if index >= self.workspace.documents.len() {
+            return Ok(None);
+        }
+        self.sync_active_block()?;
+        let source = &self.workspace.documents[index];
+        let source_id = source.id.clone();
+        let mut copy = Document::new(format!("{} 副本", source.name));
+        copy.blocks.clear();
+        for src_block in &source.blocks {
+            let mut block = match src_block.language_mode {
+                LanguageMode::Auto => Block::new_auto(),
+                LanguageMode::Manual => Block::new(&src_block.language),
+            };
+            block.content = src_block.content.clone();
+            copy.blocks.push(block);
+        }
+        if copy.blocks.is_empty() {
+            copy.blocks.push(Block::new_auto());
+        }
+        copy.current_block_index = source
+            .current_block_index
+            .min(copy.blocks.len().saturating_sub(1));
+
+        let insert_at = (index + 1).min(self.workspace.documents.len());
+        let copy_id = copy.id.clone();
+        self.revision += 1;
+        self.content_revision += 1;
+        let rev = self.revision;
+        for block in &copy.blocks {
+            self.dirty_blocks.insert(block.id.clone(), rev);
+            self.block_revisions.insert(block.id.clone(), rev);
+            self.line_endings.insert(
+                block.id.clone(),
+                detect_line_ending(&block.content).unwrap_or(LineEnding::Lf),
+            );
+        }
+        self.dirty_documents.insert(copy_id.clone(), rev);
+        self.dirty_document_ids.insert(copy_id.clone());
+        self.workspace.documents.insert(insert_at, copy);
+
+        if let Some(tab_pos) = self
+            .open_document_ids
+            .iter()
+            .position(|id| id == &source_id)
+        {
+            self.open_document_ids.insert(tab_pos + 1, copy_id);
+        } else {
+            self.open_document_ids.push(copy_id);
+        }
+        self.rebuild_indices();
+        self.workspace.current_document_index = insert_at;
+        self.active_unsynced = false;
+        self.ensure_current_editor()?;
+        self.queue_current_document_auto_blocks();
+        Ok(Some(insert_at))
     }
 
     /// Move cursor up, crossing to the previous block's last line when at line 0.
@@ -1656,6 +1788,73 @@ impl AppModel {
                     .context("open tab has no document")?;
                 self.select_document(next_index)?;
             }
+        }
+        Ok(true)
+    }
+
+    /// Close every open tab except `keep_index`, preserving closed tabs for reopen.
+    pub fn close_other_documents(&mut self, keep_index: usize) -> Result<bool> {
+        let Some(keep_id) = self
+            .workspace
+            .documents
+            .get(keep_index)
+            .map(|doc| doc.id.clone())
+        else {
+            return Ok(false);
+        };
+        if !self.open_document_ids.iter().any(|id| id != &keep_id) {
+            return Ok(false);
+        }
+        self.sync_active_block()?;
+        let closing: Vec<String> = self
+            .open_document_ids
+            .iter()
+            .filter(|id| *id != &keep_id)
+            .cloned()
+            .collect();
+        self.open_document_ids.retain(|id| id == &keep_id);
+        for id in closing {
+            self.closed_document_ids.retain(|closed| closed != &id);
+            self.closed_document_ids.push(id);
+        }
+        if self.workspace.current_document_index != keep_index {
+            self.select_document(keep_index)?;
+        }
+        Ok(true)
+    }
+
+    /// Close every open tab to the right of `index` in the tab strip.
+    pub fn close_documents_to_right(&mut self, index: usize) -> Result<bool> {
+        let Some(anchor_id) = self
+            .workspace
+            .documents
+            .get(index)
+            .map(|doc| doc.id.clone())
+        else {
+            return Ok(false);
+        };
+        let Some(anchor_pos) = self
+            .open_document_ids
+            .iter()
+            .position(|id| id == &anchor_id)
+        else {
+            return Ok(false);
+        };
+        if anchor_pos + 1 >= self.open_document_ids.len() {
+            return Ok(false);
+        }
+        self.sync_active_block()?;
+        let closing: Vec<String> = self.open_document_ids.drain((anchor_pos + 1)..).collect();
+        let active_was_closed = self
+            .workspace
+            .current_document()
+            .is_some_and(|doc| closing.iter().any(|id| id == &doc.id));
+        for id in closing {
+            self.closed_document_ids.retain(|closed| closed != &id);
+            self.closed_document_ids.push(id);
+        }
+        if active_was_closed {
+            self.select_document(index)?;
         }
         Ok(true)
     }

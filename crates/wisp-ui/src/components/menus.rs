@@ -54,6 +54,9 @@ pub(super) fn draw_overlays(
     if state.find.open && !state.settings_is_open() {
         draw_find_bar(frame, layout, state, palette, output);
     }
+    if state.undo_banner.is_some() && !state.settings_is_open() {
+        draw_undo_banner(frame, layout, state, palette, output);
+    }
     let Some(menu) = state.open_menu else {
         return;
     };
@@ -136,6 +139,23 @@ pub(super) fn draw_overlays(
         OpenMenu::EditorContext { x, y } => {
             draw_editor_context_menu(
                 frame, layout, model, state, palette, output, x as f32, y as f32,
+            );
+        }
+        OpenMenu::TabContext {
+            document_index,
+            x,
+            y,
+        } => {
+            draw_tab_context_menu(
+                frame,
+                layout,
+                model,
+                state,
+                palette,
+                output,
+                document_index,
+                x as f32,
+                y as f32,
             );
         }
         OpenMenu::BlockActions(block_index) => {
@@ -227,6 +247,166 @@ fn draw_editor_context_menu(
         layout.metrics.scale(200.0),
         false,
     );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_tab_context_menu(
+    frame: &mut Painter<'_, '_>,
+    layout: &Layout,
+    model: &dyn UiModel,
+    state: &ShellState,
+    palette: &Palette,
+    output: &mut DrawOutput,
+    document_index: usize,
+    anchor_x: f32,
+    anchor_y: f32,
+) {
+    let open_docs: Vec<usize> = (0..model.open_tab_count())
+        .filter_map(|tab| model.open_tab_document(tab))
+        .collect();
+    let tab_pos = open_docs.iter().position(|&idx| idx == document_index);
+    let has_others = open_docs.len() > 1;
+    let has_right = tab_pos.is_some_and(|pos| pos + 1 < open_docs.len());
+
+    let mut items: Vec<Option<(&'static str, &'static str, HitTarget)>> = vec![
+        Some(("重命名", "", HitTarget::StartRenameTab(document_index))),
+        Some(("复制笔记", "", HitTarget::DuplicateDocument(document_index))),
+        None,
+        Some(("关闭标签", "", HitTarget::CloseDocument(document_index))),
+    ];
+    if has_others {
+        items.push(Some((
+            "关闭其他标签",
+            "",
+            HitTarget::CloseOtherDocuments(document_index),
+        )));
+    }
+    if has_right {
+        items.push(Some((
+            "关闭右侧标签",
+            "",
+            HitTarget::CloseDocumentsToRight(document_index),
+        )));
+    }
+    items.push(None);
+    items.push(Some((
+        "删除笔记",
+        "",
+        HitTarget::ConfirmDeleteDocument(document_index),
+    )));
+
+    draw_context_menu_card(
+        frame,
+        layout,
+        state,
+        palette,
+        output,
+        &items,
+        anchor_x,
+        anchor_y,
+        layout.metrics.scale(172.0),
+        false,
+    );
+}
+
+fn draw_undo_banner(
+    frame: &mut Painter<'_, '_>,
+    layout: &Layout,
+    state: &ShellState,
+    palette: &Palette,
+    output: &mut DrawOutput,
+) {
+    let Some(banner) = state.undo_banner.as_ref() else {
+        return;
+    };
+    let metrics = layout.metrics;
+    let main = layout.main_island();
+    let pad_x = metrics.scale(12.0);
+    let gap = metrics.scale(10.0);
+    let undo_label = "撤销";
+    let undo_text_w = frame.measure(FontKind::Ui, metrics.ui_font_small, undo_label);
+    let undo_btn_w = (undo_text_w + metrics.scale(16.0)).ceil();
+    let undo_btn_h = metrics.scale(22.0);
+    let close_size = metrics.scale(20.0);
+    let banner_h = metrics.scale(34.0);
+    let max_banner_w = (main.w - metrics.scale(24.0)).max(metrics.scale(180.0));
+    let msg_natural_w = frame.measure(FontKind::Ui, metrics.ui_font_small, &banner.message);
+    let chrome_w = pad_x * 2.0 + gap * 2.0 + undo_btn_w + close_size;
+    let banner_w = (msg_natural_w + chrome_w).min(max_banner_w);
+    let banner_x = main.x + ((main.w - banner_w) / 2.0).max(metrics.scale(8.0));
+    let banner_y = (layout.status.y - banner_h - metrics.scale(10.0)).max(layout.top_bar.bottom());
+    let card = Rect::new(banner_x, banner_y, banner_w, banner_h);
+
+    draw_popup(frame, card, palette, layout.window);
+
+    let msg_x = card.x + pad_x;
+    let msg_max_w = (card.w - chrome_w).max(0.0);
+    let baseline = centered_baseline(frame, FontKind::Ui, metrics.ui_font_small, card);
+    draw_elided(
+        frame,
+        FontKind::Ui,
+        metrics.ui_font_small,
+        msg_x,
+        baseline,
+        &banner.message,
+        msg_max_w,
+        palette.text,
+        card,
+    );
+
+    let close_rect = Rect::new(
+        card.right() - pad_x + metrics.scale(4.0) - close_size,
+        card.y + (card.h - close_size) / 2.0,
+        close_size,
+        close_size,
+    );
+    let undo_rect = Rect::new(
+        close_rect.x - gap - undo_btn_w,
+        card.y + (card.h - undo_btn_h) / 2.0,
+        undo_btn_w,
+        undo_btn_h,
+    );
+
+    let undo_hovered = hovered(state, undo_rect);
+    let undo_fill = if undo_hovered {
+        palette.accent
+    } else {
+        palette.selected
+    };
+    let undo_fg = if undo_hovered {
+        palette.editor_bg
+    } else {
+        palette.accent
+    };
+    frame.rect_clipped(undo_rect, undo_fill, RADIUS_ROW, card);
+    let undo_baseline = centered_baseline(frame, FontKind::Ui, metrics.ui_font_small, undo_rect);
+    frame.text(
+        FontKind::Ui,
+        metrics.ui_font_small,
+        undo_rect.x + (undo_rect.w - undo_text_w) / 2.0,
+        undo_baseline,
+        undo_label,
+        undo_fg,
+        undo_rect,
+    );
+    output.hits.push((undo_rect, HitTarget::UndoDeleteDocument));
+
+    let close_hovered = hovered(state, close_rect);
+    if close_hovered {
+        frame.rect_clipped(close_rect, palette.hover, RADIUS_ROW, card);
+    }
+    icons::close(
+        frame,
+        center(close_rect),
+        metrics.scale(6.0),
+        if close_hovered {
+            palette.text
+        } else {
+            palette.text_muted
+        },
+        card,
+    );
+    output.hits.push((close_rect, HitTarget::DismissUndoBanner));
 }
 
 fn draw_block_actions_menu(

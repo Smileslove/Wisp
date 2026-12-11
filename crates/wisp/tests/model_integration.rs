@@ -281,7 +281,7 @@ fn delete_block_rename_and_delete_document_persist_and_clean_up_files() -> Resul
 
     // Delete the last document and ensure AppView projects an empty state safely.
     let doc0_block_id = reloaded.model.workspace().documents[0].blocks[0].id.clone();
-    assert!(reloaded.model.delete_document(0)?);
+    assert!(reloaded.model.delete_document(0)?.is_some());
     assert!(reloaded.model.workspace().documents.is_empty());
     let view = AppView::from_config(&reloaded.model, &reloaded.config)?;
     assert_eq!(view.document_count(), 0);
