@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-11
+
+### Added
+- **Whole-Block Syntax Highlighting & 12 New Languages (`limn-hl 0.9.0`, MIT)**: Upgraded general-language highlighting to a bounded whole-block engine with automatic lazy line-by-line fallback for oversized blocks and specialized formats, expanding total supported languages to **83** (adding Nginx, Caddyfile, Prisma, Justfile, CUE, jq, KDL, Solidity, Git Attributes, CODEOWNERS, Cangjie, and GLSL).
+- **Color Swatches, Boundary Whitespace & Caret Blink Controls**: Added inline color swatch previews under `#hex` / `rgb()` / `rgba()` literals, optional leading/trailing whitespace markers, and a caret blink toggle in **Settings → Editor** (static caret also stops periodic wakeups).
+- **Tab & Sidebar Drag-to-Reorder + Top-Bar Wheel Switching**: Fixed top-bar tab drag reordering, added independent drag-to-reorder for notes in the sidebar, and enabled mouse-wheel / trackpad tab switching over the top bar.
+- **Editor & Search Ergonomics**: Added CJK/Latin word boundary navigation, single-punctuation word crossing, paragraph jump/select (`⌥[` / `⌥]` and `⇧⌥[` / `⇧⌥]`), block comment toggling (`⇧⌥A` / `Shift+Alt+A`), empty-line commenting, string-prefix quote auto-pairing (`f""`, `r""`, `rb""`), multiline & tab-preserving Find/Replace (`⌥↵` for newline), and $O(1)$ status-bar selection character/line counts.
+- **Native Window Polish**: Synchronized native OS window theme appearance with the active Wisp theme and added empty titlebar double-click to maximize/restore.
+
+### Changed
+- **Rendering Backend Migrated to `cpui-render 0.2.1` (`Apache-2.0`)**: Replaced vendored `winc-render` with `cpui-render 0.2.1` and upgraded the `vendor/winc` core snapshot to `d970d730` (keeping Wisp strictly `MIT OR Apache-2.0`).
+- **Natural Multi-Monitor Window Layering**: Removed unconditional auto-hide on focus loss when unpinned — unpinned windows now use normal OS window z-order so clicking an app on another monitor keeps Wisp visible, while clicking an app on the same screen covers it naturally; pressing the global hotkey refocuses or hides Wisp cleanly.
+
+### Fixed
+- **Adjacent Block Contrast & Active Indicator**: Enhanced alternating block contrast, subtle hairline separators, and the active-block accent bar across all 6 light and dark themes.
+- **External & Network Volume Save Resilience**: Added tolerant `fsync` fallback for `ENOTSUP` / `EINVAL` errors on external drives, FUSE mounts, and network shares without masking real disk errors.
+
 ## [0.2.0] - 2026-12-06
 
 ### Added

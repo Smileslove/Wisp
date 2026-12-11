@@ -21,7 +21,7 @@
 
 ---
 
-**Wisp** 是一款本地优先、键盘优先的原生桌面开发者工作台。它常驻系统菜单栏 / 托盘，按下全局快捷键即可在任意桌面或全屏应用上方瞬间呼出；查看或记完笔记后点击其他软件自动隐去，也可通过右上角图钉一键固定置顶。
+**Wisp** 是一款本地优先、键盘优先的原生桌面开发者工作台。它常驻系统菜单栏 / 托盘，按下全局快捷键即可在任意桌面或全屏应用上方瞬间呼出；默认按普通窗口层级自然协作（双屏切到另一块屏幕不会突然消失），也可通过右上角图钉一键固定置顶。
 
 与传统笔记软件不同，Wisp 专为开发者的碎片化工作流打造：**同一份笔记内自由混排多语言代码块、按时间分组的结构化待办块、实时 Math 计算块、覆盖 15 种语言的零依赖离线代码格式化、支持跟随系统的 6 套专属主题，以及内置 7 大实用工具的开发者工具箱（Pro 级文本对比、文本处理、编解码与哈希、时间/Cron、JWT、URL、正则测试）**——全部基于纯 Rust 原生渲染，零 Electron、启动迅速、内存克制。
 
@@ -68,12 +68,12 @@
 
 * **瞬时浮窗 & 托盘常驻**
   * 全局快捷键一键呼出 / 隐藏，支持在 macOS 全屏 Space 上方无切换浮现。
-  * 默认「失焦自动隐藏」——切出来看一眼、复制或速记，点击其他窗口即悄然退场；右上角图钉按钮可随时切换「始终置顶」。
-  * 单实例文件锁与 IPC 唤醒，支持开机自动启动与会话恢复。
+  * 自然的多屏窗口层级：未置顶时按普通窗口层级显示，点击另一块屏幕的应用不会导致 Wisp 消失，点击同屏应用则自然覆盖；右上角图钉按钮可随时切换「始终置顶」。
+  * 同步原生窗口系统外观主题、支持双击标题栏空白处最大化/还原、单实例文件锁与 IPC 唤醒，以及开机自动启动与会话恢复。
 
 * **多块混合语言笔记**
-  * 一篇笔记由多个独立「块（Block）」无缝纵向拼接，每块可独立指定语言或交给 `Auto` 自动检测（内置三层漏斗识别引擎支持 **31 种语言**自动检测，并支持 **70+ 编程语言**语法高亮）。
-  * 紧凑无多余留白的块排版，支持彩虹括号、括号匹配高亮、选中同词高亮、按语言一键行注释（`⌘/` / `Ctrl+/`）、选中自动包裹、字号缩放、块级上下文菜单、块折叠、一键复制、快捷删除、跨块导航、两段式全选、自定义行高以及行号自适应与自动换行。
+  * 一篇笔记由多个独立「块（Block）」无缝纵向拼接，每块可独立指定语言或交给 `Auto` 自动检测（内置三层漏斗识别引擎支持 **31 种语言**自动检测，并支持 **83 种编程语言与配置格式**语法高亮，通用语言采用 `limn-hl` 块级缓存与大块懒加载回退）。
+  * 紧凑无多余留白的块排版，支持颜色字面量色块预览（`#hex` / `rgb()`）、可选首尾空白字符标记、光标闪烁开关、彩虹括号、括号匹配高亮、选中同词高亮、中英文分词边界、行注释与块注释（`⌘/` / `⇧⌥A`）、按段跳转扩选（`⌥[` / `⌥]`）、多行与保留 Tab 查找替换、顶栏与侧栏独立拖拽排序（含顶栏滚轮切页）、状态栏选区行数/字符数统计、字号缩放、块级上下文菜单、块折叠、一键复制、快捷删除、跨块导航、两段式全选、自定义行高以及行号自适应与自动换行。
 
 * **结构化时间分组待办块（`Todo`）**
   * 通过 `+ 待办块` 或切换块语言为 `Todo` 创建，条目按创建时间自动归类为 **今天 / 昨天 / 更早**，已完成项自动沉底。
@@ -120,7 +120,7 @@
 
 ### 预编译发包与自动化发布
 
-推送符合 `Cargo.toml` 版本号的语义化标签（如 `git tag v0.2.0 && git push origin v0.2.0`）会自动触发 GitHub Actions [release.yml](.github/workflows/release.yml)，构建并发布以下三端产物与 `SHA256SUMS.txt`：
+推送符合 `Cargo.toml` 版本号的语义化标签（如 `git tag v0.2.1 && git push origin v0.2.1`）会自动触发 GitHub Actions [release.yml](.github/workflows/release.yml)，构建并发布以下三端产物与 `SHA256SUMS.txt`：
 
 * **macOS (Apple Silicon / Intel)**：`Wisp-v<ver>-macos-arm64.dmg` / `.zip`、`Wisp-v<ver>-macos-x86_64.dmg` / `.zip`
 * **Windows (x64)**：`Wisp-v<ver>-windows-x86_64.zip`（含 `Wisp.exe`）
@@ -170,6 +170,8 @@ cargo run -p wisp -- --preview target/preview-appearance.png --scene settings-ap
 | 新建笔记 | `⌘N` | `Ctrl+N` |
 | 新建块 | `⌘↵` / `⌘⇧N` | `Ctrl+Enter` / `Ctrl+Shift+N` |
 | 切换行注释 | `⌘/` | `Ctrl+/` |
+| 切换块注释 | `⇧⌥A` | `Shift+Alt+A` |
+| 按段跳转 / 扩选 | `⌥[` / `⌥]`（`⇧⌥[` / `⇧⌥]`） | `Alt+[` / `Alt+]`（`Shift+Alt+[` / `]`） |
 | 格式化当前块 / 选区 | `⇧⌥F` | `Shift+Alt+F` |
 | 放大 / 缩小 / 重置字号 | `⌘=` / `⌘-` / `⌘0` | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |
 | 全部笔记搜索 | `⌘F` | `Ctrl+F` |
@@ -202,7 +204,7 @@ crates/
 ├── wisp/           桌面主入口、事件循环、托盘常驻、全局快捷键、Diff/Math/Todo/工具箱集成
 ├── wisp-core/      Block / Document / Todo / Workspace 数据模型、原子持久化与配置管理
 ├── wisp-editor/    基于 Ropey 的编辑引擎、选区、撤销栈与窄 Diff 适配层
-├── wisp-syntax/    70+ 语言定义、31 语言三层漏斗 Auto 自动检测与语义 Token 适配层
+├── wisp-syntax/    83 种语言定义、limn-hl 块级高亮与懒加载回退、31 语言三层漏斗 Auto 自动检测
 ├── wisp-format/    纯 Rust 离线格式化引擎注册表（JSON/JSONC、SQL、大括号系、标记语言、CSS 共 15 语言）
 ├── wisp-tools/     纯领域开发者工具算法（Diff、Math、文本处理、编解码/哈希、时间/Cron、JWT、URL、正则）
 └── wisp-ui/        原生 CPU 渲染外壳、双岛布局、6 套令牌主题系统、控件与工具箱视图
@@ -228,9 +230,12 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 Wisp 的诞生深度受益于以下优秀的开源项目，特此诚挚致谢并说明代码与设计思想来源：
 
-* **[WinC](https://github.com/DEEIX-AI/Winc)**（Copyright 2026 Chenyme and DEEIX AI，[Apache-2.0](vendor/winc/LICENSE)）
-  * Wisp 直接复用并基于 WinC 的纯 Rust 原生渲染与编辑基础组件（`winc-render`、`winc-syntax`、`winc-core`、`winc-emoji`），包括 Swash 文本渲染管线、70+ 语言语法高亮规则、Myers 文本差异与严格 JSON 格式化内核，以及克制高效的双岛桌面布局与设置面板交互设计。
+* **[WinC](https://github.com/DEEIX-AI/Winc)**（Copyright 2026 Chenyme and DEEIX AI，[Apache-2.0](vendor/winc/LICENSE)）& **[cpui-render](https://crates.io/crates/cpui-render)**（[Apache-2.0](LICENSE-APACHE)）
+  * Wisp 采用 `cpui-render` 进行纯 Rust 原生 CPU 渲染，并复用 WinC 的 Apache-2.0 核心组件（`winc-core`、`winc-syntax`、`winc-emoji`），涵盖文本排版、特色语法规则、Myers 文本差异与严格 JSON 格式化内核，以及克制高效的双岛桌面布局与设置面板交互设计。
   * 上游源码快照与修改说明均按规范记录于 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)、[vendor/winc/UPSTREAM.json](vendor/winc/UPSTREAM.json)，并完整保留了上游 [LICENSE](vendor/winc/LICENSE) 与 [NOTICE](vendor/winc/NOTICE)。
+
+* **[limn-hl](https://crates.io/crates/limn-hl)**（[MIT](LICENSE-MIT)）
+  * 零依赖纯 Rust 语法高亮引擎，驱动 Wisp 的通用编程与配置语言块级高亮。
 
 * **[Heynote](https://github.com/heyman/heynote)**（by Jonatan Heyman，[MIT](https://github.com/heyman/heynote/blob/main/LICENSE)）
   * Wisp 的核心产品理念——**「为开发者打造的专属随手速记本」**——深受 Heynote 启发，包括单文档内多语言连续代码块（Block-based notes）、内置实时 Math 计算块以及面向开发者的快捷文本变换工作流。

@@ -21,7 +21,7 @@
 
 ---
 
-**Wisp** is a local-first, keyboard-first native desktop workbench built for developers. It lives quietly in your menu bar / system tray and appears instantly over any desktop or fullscreen Space with a global shortcut; once you're done jotting or copying, clicking away dismisses it automatically — or click the top-right pin to keep it always on top.
+**Wisp** is a local-first, keyboard-first native desktop workbench built for developers. It lives quietly in your menu bar / system tray and appears instantly over any desktop or fullscreen Space with a global shortcut; unpinned windows behave naturally across multi-monitor setups without vanishing when you click another screen, and the top-right pin keeps Wisp floating always on top.
 
 Unlike traditional note-taking apps, Wisp is designed around fragmented developer workflows: **multi-language code blocks inside a single note, structured time-grouped Todo blocks, live inline Math blocks, built-in zero-dependency offline code formatting across 15 languages, 6 curated themes with Follow System mode, and a 7-utility Developer Toolbox (Pro Text Diff, Text Processing, Codec & Hash, Time & Cron, JWT, URL, Regex)** — all rendered natively in pure Rust with zero Electron, fast startup, and minimal memory footprint.
 
@@ -68,12 +68,12 @@ Unlike traditional note-taking apps, Wisp is designed around fragmented develope
 
 * **Instant Floating Window & Tray Resident**
   * Summon or dismiss from anywhere via a configurable global hotkey, including directly over macOS fullscreen Spaces without switching desktops.
-  * Auto-hides on focus loss by default; toggle "Always on Top" anytime with the top-right pin button.
-  * Single-instance file lock with IPC wake-up, launch-at-login support, and automatic session restore.
+  * Natural multi-monitor window layering: unpinned windows stay visible at normal z-order when you click apps on another display (and yield naturally when covered on the same screen); toggle "Always on Top" anytime with the top-right pin button.
+  * Native OS window theme synchronization, double-click empty titlebar to maximize/restore, single-instance file lock with IPC wake-up, launch-at-login support, and automatic session restore.
 
 * **Multi-Block Mixed-Language Notes**
-  * Each note is composed of seamless vertical blocks — assign a language per block or leave it on `Auto` for automatic detection (**31 languages** detected via a three-stage funnel engine, plus **70+ languages** for syntax highlighting).
-  * Compact zero-gap block layout with rainbow brackets, matching bracket highlight, same-word selection highlight, language-aware commenting (`⌘/` / `Ctrl+/`), selection auto-wrapping, font zoom, block context menus, folding, one-click copy, quick delete, cross-block navigation, two-stage Select All, adaptive line numbers, and word wrap.
+  * Each note is composed of seamless vertical blocks — assign a language per block or leave it on `Auto` for automatic detection (**31 languages** detected via a three-stage funnel engine, plus **83 languages** for syntax highlighting powered by whole-block `limn-hl` caching with bounded lazy fallback).
+  * Compact zero-gap block layout with inline color swatches (`#hex` / `rgb()`), optional boundary whitespace markers, caret blink toggle, rainbow brackets, matching bracket highlight, same-word selection highlight, CJK/Latin word boundaries, line & block commenting (`⌘/` / `⇧⌥A`), paragraph jump/select (`⌥[` / `⌥]`), multiline & tab-preserving Find/Replace, top-bar & sidebar drag-to-reorder (with wheel tab switching), status-bar selection line/char counts, font zoom, block context menus, folding, one-click copy, quick delete, cross-block navigation, two-stage Select All, adaptive line numbers, and word wrap.
 
 * **Structured Time-Grouped Todo Blocks (`Todo`)**
   * Create a dedicated todo block via `+ 待办块` or switch any block to `Todo` — tasks are automatically grouped by creation date into **Today / Yesterday / Earlier** with completed items sinking to the bottom.
@@ -120,7 +120,7 @@ Unlike traditional note-taking apps, Wisp is designed around fragmented develope
 
 ### Prebuilt Releases & Automated Packaging
 
-Pushing a semantic version tag matching `Cargo.toml` (e.g. `git tag v0.2.0 && git push origin v0.2.0`) triggers GitHub Actions [release.yml](.github/workflows/release.yml) to build and publish three-platform archives with `SHA256SUMS.txt`:
+Pushing a semantic version tag matching `Cargo.toml` (e.g. `git tag v0.2.1 && git push origin v0.2.1`) triggers GitHub Actions [release.yml](.github/workflows/release.yml) to build and publish three-platform archives with `SHA256SUMS.txt`:
 
 * **macOS (Apple Silicon / Intel)**: `Wisp-v<ver>-macos-arm64.dmg` / `.zip`, `Wisp-v<ver>-macos-x86_64.dmg` / `.zip`
 * **Windows (x64)**: `Wisp-v<ver>-windows-x86_64.zip` (includes `Wisp.exe`)
@@ -170,6 +170,8 @@ cargo run -p wisp -- --preview target/preview-appearance.png --scene settings-ap
 | New note | `⌘N` | `Ctrl+N` |
 | New block | `⌘↵` / `⌘⇧N` | `Ctrl+Enter` / `Ctrl+Shift+N` |
 | Toggle line comment | `⌘/` | `Ctrl+/` |
+| Toggle block comment | `⇧⌥A` | `Shift+Alt+A` |
+| Jump / select by paragraph | `⌥[` / `⌥]` (`⇧⌥[` / `⇧⌥]`) | `Alt+[` / `Alt+]` (`Shift+Alt+[` / `]`) |
 | Format current block / selection | `⇧⌥F` | `Shift+Alt+F` |
 | Zoom editor font in / out / reset | `⌘=` / `⌘-` / `⌘0` | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |
 | Search all notes | `⌘F` | `Ctrl+F` |
@@ -202,7 +204,7 @@ crates/
 ├── wisp/           Desktop entry point, event loop, tray, global hotkeys, Diff/Math/Todo/Toolbox integration
 ├── wisp-core/      Block / Document / Todo / Workspace models, atomic persistence, and configuration
 ├── wisp-editor/    Ropey-based editing engine, selection, undo stack, and narrow diff adapter
-├── wisp-syntax/    70+ language definitions, 31-language three-stage Auto detection, semantic tokens
+├── wisp-syntax/    83 language definitions, whole-block `limn-hl` + lazy fallback, 31-language Auto detection
 ├── wisp-format/    Pure-Rust offline formatter registry (JSON/JSONC, SQL, Brace, Markup, CSS — 15 languages)
 ├── wisp-tools/     Pure domain developer tools (Diff, Math, Text, Codec/Hash, Time/Cron, JWT, URL, Regex)
 └── wisp-ui/        Native CPU renderer shell, dual-island layout, 6-theme token system, widgets & toolbox
@@ -228,9 +230,12 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 Wisp stands on the shoulders of the following open-source projects:
 
-* **[WinC](https://github.com/DEEIX-AI/Winc)** (Copyright 2026 Chenyme and DEEIX AI, [Apache-2.0](vendor/winc/LICENSE))
-  * Wisp reuses and builds upon WinC's pure-Rust native rendering and editing primitives (`winc-render`, `winc-syntax`, `winc-core`, `winc-emoji`), including the Swash text pipeline, 70+ language syntax rules, Myers diff and strict JSON formatter kernels, and clean dual-island desktop shell design.
+* **[WinC](https://github.com/DEEIX-AI/Winc)** (Copyright 2026 Chenyme and DEEIX AI, [Apache-2.0](vendor/winc/LICENSE)) & **[cpui-render](https://crates.io/crates/cpui-render)** ([Apache-2.0](LICENSE-APACHE))
+  * Wisp uses `cpui-render` for pure-Rust native CPU rendering and reuses WinC's Apache-2.0 core crates (`winc-core`, `winc-syntax`, `winc-emoji`) for text layout, specialized syntax rules, Myers diff, strict JSON formatting, and the clean dual-island desktop shell design.
   * Upstream snapshots and modifications are documented in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [vendor/winc/UPSTREAM.json](vendor/winc/UPSTREAM.json), with original [LICENSE](vendor/winc/LICENSE) and [NOTICE](vendor/winc/NOTICE) preserved intact.
+
+* **[limn-hl](https://crates.io/crates/limn-hl)** ([MIT](LICENSE-MIT))
+  * Zero-dependency pure-Rust syntax highlighting engine powering Wisp's bounded whole-block highlighter across general-purpose programming and configuration languages.
 
 * **[Heynote](https://github.com/heyman/heynote)** (by Jonatan Heyman, [MIT](https://github.com/heyman/heynote/blob/main/LICENSE))
   * Wisp's core product philosophy — a dedicated scratchpad built specifically for developers — is deeply inspired by Heynote, including multi-language block-based notes, inline live Math blocks, and developer-oriented quick text transforms.
