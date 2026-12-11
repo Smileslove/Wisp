@@ -19,6 +19,9 @@ enum ClauseContext {
     GroupBy,
     OrderBy,
     Set,
+    Values,
+    InsertInto,
+    With,
     CreateTableHeader,
 }
 
@@ -131,7 +134,7 @@ pub(super) fn format_sql(
             let kind = classify_open_paren(&tokens, i, clause);
             match kind {
                 ParenKind::Inline => {
-                    if needs_space_before_open_paren(&out, prev) {
+                    if needs_space_before_open_paren(&out, prev, clause) {
                         out.push(' ');
                     }
                     out.push('(');
@@ -207,7 +210,7 @@ pub(super) fn format_sql(
                 .last()
                 .is_some_and(|(k, _, _)| *k == ParenKind::TableDef);
 
-            if in_table_def {
+            if in_table_def || (!in_inline_paren && clause == ClauseContext::With) {
                 consume_trailing_line_comment(&tokens, &mut i, &mut out);
                 push_newline(&mut out, base_indent, &indent_unit);
             } else if !in_inline_paren
@@ -215,6 +218,7 @@ pub(super) fn format_sql(
                     clause,
                     ClauseContext::Select
                         | ClauseContext::Set
+                        | ClauseContext::Values
                         | ClauseContext::GroupBy
                         | ClauseContext::OrderBy
                 )
@@ -244,22 +248,27 @@ pub(super) fn format_sql(
             .is_some_and(|(k, _, _)| *k == ParenKind::Inline);
 
         if !in_inline_paren && tok.kind == TokenKind::Word {
-            if let Some((consumed, text, next_clause, indent_body_after)) =
-                match_major_clause(&tokens, i)
-            {
-                if !out.is_empty() && !out.ends_with('\n') && !is_line_only_indent(&out) {
-                    push_newline(&mut out, base_indent, &indent_unit);
-                }
-                out.push_str(text);
-                clause = next_clause;
-                between_pending_and = false;
+            let after_dot_or_op =
+                prev.is_some_and(|p| matches!(p.kind, TokenKind::Dot | TokenKind::Operator));
+            if !after_dot_or_op {
+                if let Some((consumed, text, next_clause, indent_body_after)) =
+                    match_major_clause(&tokens, i)
+                {
+                    if !out.is_empty() && !out.ends_with('\n') && !is_line_only_indent(&out) {
+                        push_newline(&mut out, base_indent, &indent_unit);
+                    }
+                    out.push_str(text);
+                    clause = next_clause;
+                    between_pending_and = false;
 
-                // For multi-item SELECT / SET clauses, break to indented body unless trivial.
-                if indent_body_after && should_break_clause_body(&tokens, i + consumed) {
-                    push_newline(&mut out, base_indent + 1, &indent_unit);
+                    // For multi-item SELECT / SET / VALUES / GROUP BY / ORDER BY clauses,
+                    // break to indented body unless trivial.
+                    if indent_body_after && should_break_clause_body(&tokens, i + consumed) {
+                        push_newline(&mut out, base_indent + 1, &indent_unit);
+                    }
+                    i += consumed;
+                    continue;
                 }
-                i += consumed;
-                continue;
             }
 
             if let Some((consumed, text)) = match_join_clause(&tokens, i) {
@@ -325,7 +334,8 @@ pub(super) fn format_sql(
         if needs_space_before(&out, prev, tok) {
             out.push(' ');
         }
-        if tok.kind == TokenKind::Word && is_sql_keyword(&tok.upper) {
+        let after_dot = prev.is_some_and(|p| p.kind == TokenKind::Dot);
+        if tok.kind == TokenKind::Word && !after_dot && is_sql_keyword(&tok.upper) {
             out.push_str(&tok.upper);
         } else {
             out.push_str(&tok.text);
@@ -480,6 +490,7 @@ fn format_table_def_body(
     // Compute aligned column-name and column-type widths across ordinary column definitions.
     const MAX_ALIGN_COL_NAME: usize = 24;
     const MAX_ALIGN_TYPE_WIDTH: usize = 18;
+    const MAX_ALIGN_INLINE_COMMENT_COL: usize = 108;
     const MAX_ALIGN_COMMENT_COL: usize = 56;
     let mut col_def_count = 0usize;
     let mut max_name_width = 0usize;
@@ -489,7 +500,7 @@ fn format_table_def_body(
     for entry in &entries {
         if let TableDefEntry::Definition { tokens: def, .. } = entry {
             if def.len() >= 2 && !is_table_constraint_start(&def[0]) {
-                let w = def[0].text.chars().count();
+                let w = display_width(&def[0].text);
                 if w <= MAX_ALIGN_COL_NAME {
                     col_def_count += 1;
                     max_name_width = max_name_width.max(w);
@@ -497,7 +508,7 @@ fn format_table_def_body(
                 let type_end = column_type_end(def);
                 if type_end > 1 && type_end < def.len() {
                     let type_str = render_sql_slice(&def[1..type_end]);
-                    let tw = type_str.chars().count();
+                    let tw = display_width(&type_str);
                     if tw <= MAX_ALIGN_TYPE_WIDTH {
                         constrained_type_count += 1;
                         max_type_width = max_type_width.max(tw);
@@ -517,6 +528,29 @@ fn format_table_def_body(
         None
     };
 
+    // Compute aligned inline `COMMENT '...'` column across ordinary column definitions.
+    let mut inline_comment_count = 0usize;
+    let mut max_inline_comment_prefix_width = 0usize;
+    for entry in &entries {
+        if let TableDefEntry::Definition { tokens: def, .. } = entry {
+            if let Some(prefix_width) =
+                table_def_inline_comment_prefix_width(def, align_name_to, align_type_to)
+            {
+                inline_comment_count += 1;
+                if prefix_width <= MAX_ALIGN_INLINE_COMMENT_COL {
+                    max_inline_comment_prefix_width =
+                        max_inline_comment_prefix_width.max(prefix_width);
+                }
+            }
+        }
+    }
+    let align_inline_comment_to =
+        if inline_comment_count >= 2 && max_inline_comment_prefix_width > 0 {
+            Some(max_inline_comment_prefix_width + 2)
+        } else {
+            None
+        };
+
     // Pre-render each definition body so trailing comments can align cleanly.
     let mut rendered: Vec<Option<String>> = Vec::with_capacity(entries.len());
     let mut trailing_count = 0usize;
@@ -530,10 +564,16 @@ fn format_table_def_body(
                 trailing_comment,
                 ..
             } => {
-                let body = render_table_def_line(def, *has_comma, align_name_to, align_type_to);
+                let body = render_table_def_line(
+                    def,
+                    *has_comma,
+                    align_name_to,
+                    align_type_to,
+                    align_inline_comment_to,
+                );
                 if trailing_comment.is_some() {
                     trailing_count += 1;
-                    let w = body.chars().count();
+                    let w = display_width(&body);
                     if w <= MAX_ALIGN_COMMENT_COL {
                         max_comment_body_width = max_comment_body_width.max(w);
                     }
@@ -568,7 +608,7 @@ fn format_table_def_body(
                 let body = rendered[idx].as_deref().unwrap_or("");
                 out.push_str(body);
                 if let Some(comment) = trailing_comment {
-                    let body_len = body.chars().count();
+                    let body_len = display_width(body);
                     let pad = match align_comment_to {
                         Some(target) if body_len < target => target - body_len,
                         _ => 2,
@@ -652,7 +692,7 @@ fn render_sql_slice(slice: &[SqlToken]) -> String {
         if idx > 0 {
             match tok.kind {
                 TokenKind::OpenParen => {
-                    if needs_space_before_open_paren(&out, prev) {
+                    if needs_space_before_open_paren(&out, prev, ClauseContext::None) {
                         out.push(' ');
                     }
                 }
@@ -670,7 +710,8 @@ fn render_sql_slice(slice: &[SqlToken]) -> String {
                 }
             }
         }
-        if tok.kind == TokenKind::Word && is_sql_keyword(&tok.upper) {
+        let after_dot = prev.is_some_and(|p| p.kind == TokenKind::Dot);
+        if tok.kind == TokenKind::Word && !after_dot && is_sql_keyword(&tok.upper) {
             out.push_str(&tok.upper);
         } else {
             out.push_str(&tok.text);
@@ -683,11 +724,85 @@ fn render_sql_slice(slice: &[SqlToken]) -> String {
     out
 }
 
+/// Return the token index of a top-level inline `COMMENT` clause inside a column definition
+/// (starting at `type_end`), e.g. `NOT NULL DEFAULT 0 COMMENT '数量'`.
+fn find_inline_comment_start(def: &[SqlToken], type_end: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (offset, tok) in def.get(type_end..)?.iter().enumerate() {
+        match tok.kind {
+            TokenKind::OpenParen => depth += 1,
+            TokenKind::CloseParen => depth = depth.saturating_sub(1),
+            TokenKind::Word if depth == 0 && tok.is_word("COMMENT") => {
+                let idx = type_end + offset;
+                if idx + 1 < def.len() {
+                    return Some(idx);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn render_table_def_prefix(
+    def: &[SqlToken],
+    type_end: usize,
+    constraint_end: usize,
+    align_name_to: Option<usize>,
+    align_type_to: Option<usize>,
+) -> String {
+    let mut line = String::new();
+    let name_text = &def[0].text;
+    line.push_str(name_text);
+    let name_len = display_width(name_text);
+    let name_pad = match align_name_to {
+        Some(target) if name_len < target => target - name_len,
+        _ => 1,
+    };
+    for _ in 0..name_pad {
+        line.push(' ');
+    }
+
+    let type_str = render_sql_slice(&def[1..type_end]);
+    line.push_str(&type_str);
+
+    if type_end < constraint_end {
+        let type_len = display_width(&type_str);
+        let type_pad = match align_type_to {
+            Some(target) if type_len < target => target - type_len,
+            _ => 1,
+        };
+        for _ in 0..type_pad {
+            line.push(' ');
+        }
+        line.push_str(&render_sql_slice(&def[type_end..constraint_end]));
+    }
+
+    trim_trailing_spaces(&mut line);
+    line
+}
+
+fn table_def_inline_comment_prefix_width(
+    def: &[SqlToken],
+    align_name_to: Option<usize>,
+    align_type_to: Option<usize>,
+) -> Option<usize> {
+    if def.len() < 2 || is_table_constraint_start(&def[0]) {
+        return None;
+    }
+    let type_end = column_type_end(def);
+    let comment_start = find_inline_comment_start(def, type_end)?;
+    let prefix =
+        render_table_def_prefix(def, type_end, comment_start, align_name_to, align_type_to);
+    Some(display_width(&prefix))
+}
+
 fn render_table_def_line(
     def: &[SqlToken],
     has_comma: bool,
     align_name_to: Option<usize>,
     align_type_to: Option<usize>,
+    align_inline_comment_to: Option<usize>,
 ) -> String {
     let is_col_def = def.len() >= 2 && !is_table_constraint_start(&def[0]);
     if !is_col_def {
@@ -698,32 +813,30 @@ fn render_table_def_line(
         return line;
     }
 
-    let mut line = String::new();
-    let name_text = &def[0].text;
-    line.push_str(name_text);
-    let name_len = name_text.chars().count();
-    let name_pad = match align_name_to {
-        Some(target) if name_len < target => target - name_len,
-        _ => 1,
-    };
-    for _ in 0..name_pad {
-        line.push(' ');
-    }
-
     let type_end = column_type_end(def);
-    let type_str = render_sql_slice(&def[1..type_end]);
-    line.push_str(&type_str);
+    let inline_comment = find_inline_comment_start(def, type_end);
+    let constraint_end = inline_comment.unwrap_or(def.len());
+    let mut line =
+        render_table_def_prefix(def, type_end, constraint_end, align_name_to, align_type_to);
 
-    if type_end < def.len() {
-        let type_len = type_str.chars().count();
-        let type_pad = match align_type_to {
-            Some(target) if type_len < target => target - type_len,
-            _ => 1,
+    if let Some(comment_start) = inline_comment {
+        let prefix_len = display_width(&line);
+        let comment_pad = match align_inline_comment_to {
+            Some(target) if prefix_len < target => target - prefix_len,
+            _ if type_end == comment_start => {
+                let type_str = render_sql_slice(&def[1..type_end]);
+                let type_len = display_width(&type_str);
+                match align_type_to {
+                    Some(target) if type_len < target => target - type_len,
+                    _ => 1,
+                }
+            }
+            _ => 2,
         };
-        for _ in 0..type_pad {
+        for _ in 0..comment_pad {
             line.push(' ');
         }
-        line.push_str(&render_sql_slice(&def[type_end..]));
+        line.push_str(&render_sql_slice(&def[comment_start..]));
     }
 
     trim_trailing_spaces(&mut line);
@@ -748,6 +861,7 @@ fn active_indent(
         ClauseContext::Select
         | ClauseContext::Where
         | ClauseContext::Set
+        | ClauseContext::Values
         | ClauseContext::GroupBy
         | ClauseContext::OrderBy => base_indent + 1,
         _ => base_indent,
@@ -794,6 +908,7 @@ fn should_break_clause_body(tokens: &[SqlToken], start: usize) -> bool {
                         | "LIMIT"
                         | "UNION"
                         | "RETURNING"
+                        | "ON"
                 ) {
                     break;
                 }
@@ -804,7 +919,7 @@ fn should_break_clause_body(tokens: &[SqlToken], start: usize) -> bool {
         if commas >= 1 {
             return true;
         }
-        if count > 24 {
+        if count > 256 {
             break;
         }
     }
@@ -834,13 +949,18 @@ fn match_major_clause(
         ("CREATE", Some("TABLE"), _) => {
             Some((2, "CREATE TABLE", ClauseContext::CreateTableHeader, false))
         }
-        ("INSERT", Some("INTO"), _) => Some((2, "INSERT INTO", ClauseContext::None, false)),
+        ("INSERT", Some("INTO"), _) => Some((2, "INSERT INTO", ClauseContext::InsertInto, false)),
         ("DELETE", Some("FROM"), _) => Some((2, "DELETE FROM", ClauseContext::From, false)),
-        ("GROUP", Some("BY"), _) => Some((2, "GROUP BY", ClauseContext::GroupBy, false)),
-        ("ORDER", Some("BY"), _) => Some((2, "ORDER BY", ClauseContext::OrderBy, false)),
+        ("GROUP", Some("BY"), _) => Some((2, "GROUP BY", ClauseContext::GroupBy, true)),
+        ("ORDER", Some("BY"), _) => Some((2, "ORDER BY", ClauseContext::OrderBy, true)),
         ("UNION", Some("ALL"), _) => Some((2, "UNION ALL", ClauseContext::None, false)),
         ("INTERSECT", Some("ALL"), _) => Some((2, "INTERSECT ALL", ClauseContext::None, false)),
         ("EXCEPT", Some("ALL"), _) => Some((2, "EXCEPT ALL", ClauseContext::None, false)),
+        ("ON", Some("DUPLICATE"), Some("KEY"))
+            if tokens.get(i + 3).is_some_and(|t| t.is_word("UPDATE")) =>
+        {
+            Some((4, "ON DUPLICATE KEY UPDATE", ClauseContext::Set, true))
+        }
         ("ON", Some("CONFLICT"), _) => Some((2, "ON CONFLICT", ClauseContext::None, false)),
         ("DO", Some("UPDATE"), _) => Some((2, "DO UPDATE", ClauseContext::None, false)),
         ("DO", Some("NOTHING"), _) => Some((2, "DO NOTHING", ClauseContext::None, false)),
@@ -854,11 +974,11 @@ fn match_major_clause(
         ("LIMIT", _, _) => Some((1, "LIMIT", ClauseContext::None, false)),
         ("OFFSET", _, _) => Some((1, "OFFSET", ClauseContext::None, false)),
         ("RETURNING", _, _) => Some((1, "RETURNING", ClauseContext::Select, true)),
-        ("VALUES", _, _) => Some((1, "VALUES", ClauseContext::None, false)),
+        ("VALUES", _, _) => Some((1, "VALUES", ClauseContext::Values, true)),
         ("UPDATE", _, _) => Some((1, "UPDATE", ClauseContext::None, false)),
         ("SET", _, _) => Some((1, "SET", ClauseContext::Set, true)),
-        ("WITH", Some("RECURSIVE"), _) => Some((2, "WITH RECURSIVE", ClauseContext::None, false)),
-        ("WITH", _, _) => Some((1, "WITH", ClauseContext::None, false)),
+        ("WITH", Some("RECURSIVE"), _) => Some((2, "WITH RECURSIVE", ClauseContext::With, false)),
+        ("WITH", _, _) => Some((1, "WITH", ClauseContext::With, false)),
         ("UNION", _, _) => Some((1, "UNION", ClauseContext::None, false)),
         ("INTERSECT", _, _) => Some((1, "INTERSECT", ClauseContext::None, false)),
         ("EXCEPT", _, _) => Some((1, "EXCEPT", ClauseContext::None, false)),
@@ -886,7 +1006,11 @@ fn match_join_clause(tokens: &[SqlToken], i: usize) -> Option<(usize, &'static s
     }
 }
 
-fn needs_space_before_open_paren(out: &str, prev: Option<&SqlToken>) -> bool {
+fn needs_space_before_open_paren(
+    out: &str,
+    prev: Option<&SqlToken>,
+    clause: ClauseContext,
+) -> bool {
     if out.is_empty()
         || out.ends_with('\n')
         || out.ends_with(' ')
@@ -901,23 +1025,31 @@ fn needs_space_before_open_paren(out: &str, prev: Option<&SqlToken>) -> bool {
     // Function call `COUNT(...)`, `COALESCE(...)` has no space before `(`.
     // Keywords like `IN (...)`, `VALUES (...)`, `EXISTS (...)`, `AND (...)` do.
     match prev.kind {
-        TokenKind::Word => matches!(
-            prev.upper.as_str(),
-            "IN" | "NOT"
-                | "AND"
-                | "OR"
-                | "VALUES"
-                | "AS"
-                | "ON"
-                | "USING"
-                | "OVER"
-                | "WHERE"
-                | "HAVING"
-                | "CASE"
-                | "WHEN"
-                | "THEN"
-                | "ELSE"
-        ),
+        TokenKind::Word => {
+            if clause == ClauseContext::InsertInto {
+                return true;
+            }
+            if prev.upper == "VALUES" && clause == ClauseContext::Set {
+                return false;
+            }
+            matches!(
+                prev.upper.as_str(),
+                "IN" | "NOT"
+                    | "AND"
+                    | "OR"
+                    | "VALUES"
+                    | "AS"
+                    | "ON"
+                    | "USING"
+                    | "OVER"
+                    | "WHERE"
+                    | "HAVING"
+                    | "CASE"
+                    | "WHEN"
+                    | "THEN"
+                    | "ELSE"
+            )
+        }
         TokenKind::Operator | TokenKind::Comma => true,
         _ => false,
     }
@@ -968,6 +1100,35 @@ fn is_line_only_indent(out: &str) -> bool {
     match out.rfind('\n') {
         Some(pos) => out[pos + 1..].bytes().all(|b| b == b' ' || b == b'\t'),
         None => out.bytes().all(|b| b == b' ' || b == b'\t'),
+    }
+}
+
+/// Approximate monospace display column width (CJK / fullwidth characters = 2 columns).
+fn display_width(text: &str) -> usize {
+    text.chars().map(char_display_width).sum()
+}
+
+fn char_display_width(ch: char) -> usize {
+    if ch.is_ascii() {
+        return 1;
+    }
+    let code = ch as u32;
+    if matches!(
+        code,
+        0x1100..=0x115F
+            | 0x2E80..=0x303E
+            | 0x3040..=0xA4CF
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE10..=0xFE19
+            | 0xFE30..=0xFE6F
+            | 0xFF01..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x20000..=0x3FFFD
+    ) {
+        2
+    } else {
+        1
     }
 }
 
@@ -1065,5 +1226,25 @@ fn is_sql_keyword(upper: &str) -> bool {
             | "COLUMN"
             | "RENAME"
             | "TO"
+            | "COMMENT"
+            | "AUTO_INCREMENT"
+            | "UNSIGNED"
+            | "SIGNED"
+            | "ZEROFILL"
+            | "CURRENT_TIMESTAMP"
+            | "CURRENT_DATE"
+            | "CURRENT_TIME"
+            | "COLLATE"
+            | "CHARACTER"
+            | "CHARSET"
+            | "ENGINE"
+            | "GENERATED"
+            | "ALWAYS"
+            | "STORED"
+            | "VIRTUAL"
+            | "DUPLICATE"
+            | "PRECISION"
+            | "VARYING"
+            | "WITHOUT"
     )
 }
