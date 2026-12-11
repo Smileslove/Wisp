@@ -23,7 +23,7 @@
 
 **Wisp** is a local-first, keyboard-first native desktop workbench built for developers. It lives quietly in your menu bar / system tray and appears instantly over any desktop or fullscreen Space with a global shortcut; unpinned windows behave naturally across multi-monitor setups without vanishing when you click another screen, and the top-right pin keeps Wisp floating always on top.
 
-Unlike traditional note-taking apps, Wisp is designed around fragmented developer workflows: **multi-language code blocks inside a single note, structured time-grouped Todo blocks, live inline Math blocks, built-in zero-dependency offline code formatting across 15 languages, 6 curated themes with Follow System mode, and a 7-utility Developer Toolbox (Pro Text Diff, Text Processing, Codec & Hash, Time & Cron, JWT, URL, Regex)** — all rendered natively in pure Rust with zero Electron, fast startup, and minimal memory footprint.
+Unlike traditional note-taking apps, Wisp is designed around fragmented developer workflows: **multi-language code blocks inside a single note, structured time-grouped Todo blocks, live inline Math blocks, built-in zero-dependency offline code formatting across 15 languages, 6 curated themes with Follow System mode, and an 8-utility Developer Toolbox (Pro Text Diff, JSON Workbench, Text Processing, Codec & Hash, Time & Cron, JWT, URL, Regex)** — all rendered natively in pure Rust with zero Electron, fast startup, and minimal memory footprint.
 
 ---
 
@@ -41,7 +41,7 @@ Unlike traditional note-taking apps, Wisp is designed around fragmented develope
   <img src="assets/screenshots/todo-block-dark.png" alt="Wisp Structured Todo Block" width="100%" />
 </p>
 
-### Developer Toolbox · Pro-Grade Live Text Diff & 7 Built-In Utilities
+### Developer Toolbox · Pro-Grade Live Text Diff & 8 Built-In Utilities
 
 <p align="center">
   <img src="assets/screenshots/tools-diff-light.png" alt="Wisp Developer Toolbox" width="100%" />
@@ -93,9 +93,10 @@ Unlike traditional note-taking apps, Wisp is designed around fragmented develope
 * **Pure-Rust Live Math Blocks**
   * Switch any block to `Math` to evaluate line-by-line expressions with variable bindings, unit conversions (bytes / time), radix literals, and common math functions — with live inline results on the right.
 
-* **Developer Toolbox (7 Built-In Pure-Rust Utilities)**
+* **Developer Toolbox (8 Built-In Pure-Rust Utilities)**
   * **Pro Text Diff**: Myers line-level + word-level diff engine with Split / Unified views, live dual-pane editing, IME support, undo/redo, collapsible context, hunk jumping (`F7` / `⌥↓`), syntax highlighting, and a clickable overview minimap.
-  * **Text Processing**: Deduplicate, sort, clean, and join lines for SQL / JSON.
+  * **JSON Workbench**: Live validation, relaxed repair, pretty/compact formatting with key sorting, deep nested JSON expansion, JSONPath queries, and typed codegen (TypeScript, Rust, Go, Java, Python).
+  * **Text Processing**: Clean (trim, collapse spaces, strip ANSI, dedent, line numbers), dedupe & natural sort, line filter, literal find/replace, identifier case conversion, and live statistics.
   * **Codec & Hash**: Base64, URL, Unicode, Hex encoding/decoding and cryptographic hashes.
   * **Time & Cron**: Unix timestamp ↔ local date conversion and Cron schedule trigger preview.
   * **JWT Inspector**: Offline Header / Payload decoding and expiration inspection.
@@ -120,7 +121,7 @@ Unlike traditional note-taking apps, Wisp is designed around fragmented develope
 
 ### Prebuilt Releases & Automated Packaging
 
-Pushing a semantic version tag matching `Cargo.toml` (e.g. `git tag v0.2.1 && git push origin v0.2.1`) triggers GitHub Actions [release.yml](.github/workflows/release.yml) to build and publish three-platform archives with `SHA256SUMS.txt`:
+Pushing a semantic version tag matching `Cargo.toml` (e.g. `git tag v0.2.2 && git push origin v0.2.2`) triggers GitHub Actions [release.yml](.github/workflows/release.yml) to build and publish three-platform archives with `SHA256SUMS.txt` and `latest.json`:
 
 * **macOS (Apple Silicon / Intel)**: `Wisp-v<ver>-macos-arm64.dmg` / `.zip`, `Wisp-v<ver>-macos-x86_64.dmg` / `.zip`
 * **Windows (x64)**: `Wisp-v<ver>-windows-x86_64.zip` (includes `Wisp.exe`)

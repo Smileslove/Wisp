@@ -23,7 +23,7 @@
 
 **Wisp** 是一款本地优先、键盘优先的原生桌面开发者工作台。它常驻系统菜单栏 / 托盘，按下全局快捷键即可在任意桌面或全屏应用上方瞬间呼出；默认按普通窗口层级自然协作（双屏切到另一块屏幕不会突然消失），也可通过右上角图钉一键固定置顶。
 
-与传统笔记软件不同，Wisp 专为开发者的碎片化工作流打造：**同一份笔记内自由混排多语言代码块、按时间分组的结构化待办块、实时 Math 计算块、覆盖 15 种语言的零依赖离线代码格式化、支持跟随系统的 6 套专属主题，以及内置 7 大实用工具的开发者工具箱（Pro 级文本对比、文本处理、编解码与哈希、时间/Cron、JWT、URL、正则测试）**——全部基于纯 Rust 原生渲染，零 Electron、启动迅速、内存克制。
+与传统笔记软件不同，Wisp 专为开发者的碎片化工作流打造：**同一份笔记内自由混排多语言代码块、按时间分组的结构化待办块、实时 Math 计算块、覆盖 15 种语言的零依赖离线代码格式化、支持跟随系统的 6 套专属主题，以及内置 8 大实用工具的开发者工具箱（Pro 级文本对比、JSON 工具箱、文本处理、编解码与哈希、时间/Cron、JWT、URL、正则测试）**——全部基于纯 Rust 原生渲染，零 Electron、启动迅速、内存克制。
 
 ---
 
@@ -41,7 +41,7 @@
   <img src="assets/screenshots/todo-block-dark.png" alt="Wisp Structured Todo Block" width="100%" />
 </p>
 
-### 开发者工具箱 · Pro 级实时文本对比与 7 大内置工具
+### 开发者工具箱 · Pro 级实时文本对比与 8 大内置工具
 
 <p align="center">
   <img src="assets/screenshots/tools-diff-light.png" alt="Wisp Developer Toolbox" width="100%" />
@@ -93,9 +93,10 @@
 * **纯 Rust 实时 Math 计算块**
   * 切换块语言为 `Math`，即可逐行编写变量赋值、单位换算（字节 / 时间）、进制字面量与常用函数，右侧实时显示内联计算结果。
 
-* **开发者工具箱（7 大纯 Rust 离线实用工具）**
+* **开发者工具箱（8 大纯 Rust 离线实用工具）**
   * **Pro 级文本对比**：内置 **Myers 行级 + 词级** 对比引擎，支持双栏 / 统一视图切换、左右实时编辑、IME 输入法、撤销/重做、相同上下文折叠、差异跳转（`F7` / `⌥↓`）、语法高亮与可点击差异概览条。
-  * **文本处理**：行去重、排序、清洗与 SQL / JSON 拼接。
+  * **JSON 工具箱**：实时校验、宽容修复、格式化排序、深度展开嵌套 JSON、JSONPath 查询与多语言类型代码生成（TypeScript / Rust / Go / Java / Python）。
+  * **文本处理**：清洗整理（去空白/ANSI/公共缩进/加行号）、行去重与自然排序、行过滤、字面量查找替换、命名风格转换与实时统计。
   * **编解码 & 哈希**：Base64、URL、Unicode、Hex 编解码与常用哈希计算。
   * **时间 & Cron**：时间戳 ↔ 本地日期互转与 Cron 触发时间预览。
   * **JWT 解析**：离线拆解 Header / Payload 与过期时间状态。
@@ -120,7 +121,7 @@
 
 ### 预编译发包与自动化发布
 
-推送符合 `Cargo.toml` 版本号的语义化标签（如 `git tag v0.2.1 && git push origin v0.2.1`）会自动触发 GitHub Actions [release.yml](.github/workflows/release.yml)，构建并发布以下三端产物与 `SHA256SUMS.txt`：
+推送符合 `Cargo.toml` 版本号的语义化标签（如 `git tag v0.2.2 && git push origin v0.2.2`）会自动触发 GitHub Actions [release.yml](.github/workflows/release.yml)，构建并发布以下三端产物、`SHA256SUMS.txt` 与 `latest.json`：
 
 * **macOS (Apple Silicon / Intel)**：`Wisp-v<ver>-macos-arm64.dmg` / `.zip`、`Wisp-v<ver>-macos-x86_64.dmg` / `.zip`
 * **Windows (x64)**：`Wisp-v<ver>-windows-x86_64.zip`（含 `Wisp.exe`）

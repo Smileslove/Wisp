@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-12
+
+### Added
+- **Built-In Update Checker, In-App Installer & What's New Modal**: Added a lightweight background update checker (24h throttled auto-check + manual trigger from Settings and system tray), real-time download progress with SHA-256 verification, cross-platform safe in-place installation & restart (macOS `.app` atomic swap, Windows rename-and-swap, Linux writable atomic swap with browser fallback), subtle status-bar update badges, and an automatic post-upgrade **"What's New"** release-notes modal powered by bundled changelogs and CI-generated `latest.json`.
+- **Standalone JSON Workbench (`Tools → JSON 工具箱`)**: Added a dedicated dual-pane JSON utility featuring live validation with line/column diagnostics, relaxed JSON repair (comments, single quotes, unquoted keys, trailing commas, Python literals), 2-space/4-space/Tab/compact formatting with recursive key sorting, Escape/Unescape/Deep nested JSON expansion, pure-Rust JSONPath live querying, local typed model codegen (**TypeScript**, **Rust `serde`**, **Go**, **Java**, **Python `@dataclass`**), and one-click save-as-note.
+- **Double-Click Top-Bar Tab Inline Rename & Tab Context Menu**: Double-click any open tab in the top bar to rename notes inline with full IME support; right-click any tab for `重命名`, `复制笔记`, `关闭标签`, `关闭其他标签`, `关闭右侧标签`, and `删除笔记`.
+- **Lightweight Note Delete Undo Banner**: Deleting a note keeps an in-memory snapshot (up to 20) and shows an 8-second floating bottom undo banner (`撤销` or `⌘Z` / `Ctrl+Z`) that cleanly restores the note and its blocks.
+- **Smooth Drag-Reorder Animations & macOS Dock Icon Toggle**: Added spring-like neighbor slide and drop-settle animations when dragging top-bar tabs or sidebar notes, plus an instant **Show Dock Icon** toggle in **Settings → General** on macOS.
+
+### Changed
+- **Redesigned Text Processing Workbench**: Replaced ad-hoc SQL/JSON join presets with a structured 4-row pure-text pipeline: **Cleaning & Formatting** (trim, remove empty, collapse spaces, strip ANSI codes, dedent common indentation, aligned line numbers), **Line Dedupe & Sorting** (unique, duplicates-only, A→Z, Z→A, natural numeric order, reverse), **Case & Identifier Styles** (`UPPER`, `lower`, `camelCase`, `snake_case`, `PascalCase`, `kebab-case`, `CONSTANT`), **Literal Line Filter & Find/Replace** (`Aa` case sensitivity), and live line/word/char/byte statistics.
+
+### Fixed
+- **macOS Window Traffic Lights Alignment**: Attached a native Unified `NSToolbar` (with no baseline separator) so macOS traffic lights align cleanly with the 40pt top-bar center and window corner inset.
+- **SQL `CREATE TABLE` `COMMENT` Alignment**: Improved column comment alignment and common SQL clause formatting in the bundled offline SQL formatter.
+
 ## [0.2.1] - 2026-12-11
 
 ### Added
