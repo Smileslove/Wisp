@@ -9,6 +9,7 @@ pub mod preview;
 pub mod save;
 mod shortcuts;
 pub mod ui_bridge;
+mod updater;
 
 use anyhow::Result;
 use cli::{CliOptions, USAGE};

@@ -169,6 +169,11 @@ impl WispApp {
                 }
                 self.request_redraw();
             }
+            TrayAction::CheckForUpdates => {
+                self.show_window();
+                self.start_update_check(true);
+                self.request_redraw();
+            }
             TrayAction::OpenSettings => {
                 self.show_window();
                 if !self.shell.settings_is_open() {

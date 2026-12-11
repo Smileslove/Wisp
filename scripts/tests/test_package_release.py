@@ -108,6 +108,29 @@ class PackageReleaseTests(unittest.TestCase):
         self.assertIn("## 简体中文更新说明", repo_notes)
         self.assertIn("### 新增", repo_notes)
 
+    def test_generates_latest_update_manifest_with_sha256_and_notes(self) -> None:
+        repo_root = SCRIPTS_DIR.parent
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = Path(tmp)
+            arm_zip = dist / "Wisp-v0.1.0-macos-arm64.zip"
+            win_zip = dist / "Wisp-v0.1.0-windows-x86_64.zip"
+            arm_zip.write_bytes(b"fake-macos-zip")
+            win_zip.write_bytes(b"fake-win-zip")
+
+            manifest = package_release.build_latest_manifest(
+                repo_root, dist, "v0.1.0", published_at="2026-12-12T00:00:00Z"
+            )
+            self.assertEqual(manifest["version"], "0.1.0")
+            self.assertEqual(manifest["tag"], "v0.1.0")
+            platforms = manifest["platforms"]
+            assert isinstance(platforms, dict)
+            self.assertIn("macos-arm64", platforms)
+            self.assertIn("windows-x86_64", platforms)
+            self.assertEqual(platforms["macos-arm64"]["size"], len(b"fake-macos-zip"))
+            self.assertEqual(len(platforms["macos-arm64"]["sha256"]), 64)
+            self.assertTrue(manifest["notes_zh"])
+            self.assertTrue(manifest["notes_en"])
+
 
 if __name__ == "__main__":
     unittest.main()

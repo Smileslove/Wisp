@@ -21,6 +21,7 @@ mod status;
 mod tabs;
 mod todo_block;
 mod tools;
+mod update_modal;
 
 use editor::draw_blocks;
 use menus::draw_overlays;
@@ -29,6 +30,7 @@ use sidebar::draw_sidebar;
 use status::draw_status;
 use tabs::draw_top_bar;
 use tools::draw_tools_workspace;
+use update_modal::draw_update_modal;
 
 pub(crate) use editor::{active_caret_content_rect, document_content_height};
 
@@ -43,6 +45,8 @@ pub(crate) struct DrawOutput {
     pub(crate) max_scroll_x: f32,
     pub(crate) max_sidebar_scroll_y: f32,
     pub(crate) max_tool_scroll_y: f32,
+    pub(crate) max_update_scroll_y: f32,
+    pub(crate) update_modal_open: bool,
     pub(crate) caret_rect: Option<Rect>,
     pub(crate) text_clip: Rect,
     pub(crate) active_caret_x: Option<f32>,
@@ -108,6 +112,14 @@ pub(crate) fn draw_shell(
         output.overlay_hit_start = 0;
         output.caret_rect = None;
         draw_settings(frame, layout.window, model, state, palette, &mut output);
+    }
+    if model.update_view().modal_open {
+        output.hits.clear();
+        output.tab_slots.clear();
+        output.sidebar_slots.clear();
+        output.overlay_hit_start = 0;
+        output.caret_rect = None;
+        draw_update_modal(frame, layout.window, model, state, palette, &mut output);
     }
 
     output

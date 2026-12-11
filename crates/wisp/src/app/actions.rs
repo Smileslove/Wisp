@@ -303,6 +303,12 @@ impl WispApp {
                     window.request_focus();
                 }
             }
+            UiAction::SetAutoCheckUpdates(enabled) => {
+                self.session.set_auto_check_updates(enabled);
+            }
+            UiAction::Update(action) => {
+                self.apply_update_action(action)?;
+            }
             UiAction::CloseDocument(index) => {
                 self.cancel_ime_composition();
                 self.session.model.close_document(index)?;

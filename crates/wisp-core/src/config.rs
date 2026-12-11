@@ -126,6 +126,22 @@ pub struct Config {
     /// Stable block IDs that were collapsed in the previous session
     #[serde(default)]
     pub collapsed_block_ids: Vec<String>,
+
+    /// Whether Wisp checks GitHub Releases for updates in the background (at most once per 24h)
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+
+    /// Unix timestamp (seconds) of the last automatic update check
+    #[serde(default)]
+    pub last_update_check_epoch: Option<u64>,
+
+    /// Last app version whose release notes were seen (drives post-upgrade What's New)
+    #[serde(default)]
+    pub last_seen_version: Option<String>,
+
+    /// Version string explicitly skipped by the user (suppresses status-bar badge for that version)
+    #[serde(default)]
+    pub skipped_update_version: Option<String>,
 }
 
 impl Default for Config {
@@ -167,6 +183,10 @@ impl Default for Config {
             last_cursor_line: 0,
             last_cursor_column: 0,
             collapsed_block_ids: Vec::new(),
+            auto_check_updates: true,
+            last_update_check_epoch: None,
+            last_seen_version: None,
+            skipped_update_version: None,
         }
     }
 }

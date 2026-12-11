@@ -11,6 +11,7 @@ pub(crate) enum TrayAction {
     ToggleWindow,
     NewNote,
     ToggleAlwaysOnTop,
+    CheckForUpdates,
     OpenSettings,
     Quit,
 }
@@ -18,6 +19,7 @@ pub(crate) enum TrayAction {
 const MENU_TOGGLE_ID: &str = "wisp.tray.toggle";
 const MENU_NEW_NOTE_ID: &str = "wisp.tray.new_note";
 const MENU_ALWAYS_ON_TOP_ID: &str = "wisp.tray.always_on_top";
+const MENU_CHECK_UPDATES_ID: &str = "wisp.tray.check_updates";
 const MENU_SETTINGS_ID: &str = "wisp.tray.settings";
 const MENU_QUIT_ID: &str = "wisp.tray.quit";
 
@@ -49,6 +51,8 @@ impl TrayController {
             always_on_top,
             None,
         );
+        let check_updates_item =
+            MenuItem::with_id(MenuId::new(MENU_CHECK_UPDATES_ID), "检查更新…", true, None);
         let settings_item = MenuItem::with_id(MenuId::new(MENU_SETTINGS_ID), "设置…", true, None);
         let quit_item = MenuItem::with_id(MenuId::new(MENU_QUIT_ID), "退出 Wisp", true, None);
 
@@ -61,6 +65,8 @@ impl TrayController {
             .map_err(|error| anyhow!("无法添加托盘分隔线：{error}"))?;
         menu.append(&always_on_top_item)
             .map_err(|error| anyhow!("无法添加托盘置顶菜单项：{error}"))?;
+        menu.append(&check_updates_item)
+            .map_err(|error| anyhow!("无法添加托盘检查更新菜单项：{error}"))?;
         menu.append(&settings_item)
             .map_err(|error| anyhow!("无法添加托盘设置菜单项：{error}"))?;
         menu.append(&PredefinedMenuItem::separator())
@@ -89,6 +95,7 @@ impl TrayController {
                 MENU_TOGGLE_ID => Some(TrayAction::ToggleWindow),
                 MENU_NEW_NOTE_ID => Some(TrayAction::NewNote),
                 MENU_ALWAYS_ON_TOP_ID => Some(TrayAction::ToggleAlwaysOnTop),
+                MENU_CHECK_UPDATES_ID => Some(TrayAction::CheckForUpdates),
                 MENU_SETTINGS_ID => Some(TrayAction::OpenSettings),
                 MENU_QUIT_ID => Some(TrayAction::Quit),
                 _ => None,

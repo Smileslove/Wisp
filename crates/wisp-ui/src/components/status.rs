@@ -57,6 +57,48 @@ pub(super) fn draw_status(
         left = theme.right() + metrics.scale(8.0);
     }
 
+    let update = model.update_view();
+    if update.show_status_badge {
+        let (badge_label, target) = match update.status {
+            crate::UpdateStatusKind::ReadyToRestart => (
+                "重启完成更新".to_owned(),
+                HitTarget::Update(crate::UpdateAction::RestartToApply),
+            ),
+            _ => (
+                update
+                    .latest_version
+                    .map(|ver| format!("新版本 v{ver}"))
+                    .unwrap_or_else(|| "发现新版本".to_owned()),
+                HitTarget::Update(crate::UpdateAction::OpenUpdates),
+            ),
+        };
+        let pad_x = metrics.scale(7.0);
+        let text_w = frame.measure(FontKind::Ui, metrics.ui_font_small, &badge_label);
+        let badge_w = text_w + pad_x * 2.0;
+        let badge_h = (layout.status.h - metrics.scale(6.0)).max(16.0);
+        if left + badge_w + metrics.scale(8.0) < layout.status.right() - metrics.scale(80.0) {
+            let badge = Rect::new(
+                left,
+                layout.status.y + (layout.status.h - badge_h) * 0.5,
+                badge_w,
+                badge_h,
+            );
+            frame.rect_clipped(badge, palette.selected, metrics.scale(4.0), layout.status);
+            let baseline = centered_baseline(frame, FontKind::Ui, metrics.ui_font_small, badge);
+            frame.text(
+                FontKind::Ui,
+                metrics.ui_font_small,
+                badge.x + pad_x,
+                baseline,
+                &badge_label,
+                palette.accent,
+                layout.status,
+            );
+            hits.push((badge, target));
+            left = badge.right() + metrics.scale(8.0);
+        }
+    }
+
     let status_baseline =
         centered_baseline(frame, FontKind::Ui, metrics.ui_font_small, layout.status);
     let mut right = layout.status.right() - metrics.scale(6.0);

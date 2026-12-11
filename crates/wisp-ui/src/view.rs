@@ -218,6 +218,8 @@ pub struct WindowOptions {
     pub launch_at_login: bool,
     /// Whether Wisp shows an application icon in the macOS Dock.
     pub show_dock_icon: bool,
+    /// Whether Wisp automatically checks for updates in the background.
+    pub auto_check_updates: bool,
 }
 
 impl Default for WindowOptions {
@@ -227,8 +229,36 @@ impl Default for WindowOptions {
             follow_cursor_screen: true,
             launch_at_login: false,
             show_dock_icon: false,
+            auto_check_updates: true,
         }
     }
+}
+
+/// Read-only projection of updater state and What's New modal content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct UpdateView<'a> {
+    /// Whether the update / What's New modal is currently visible.
+    pub modal_open: bool,
+    /// Active modal mode (Update center vs. What's New).
+    pub modal_mode: crate::UpdateModalMode,
+    /// Currently running application version string (e.g. `"0.2.1"`).
+    pub current_version: &'a str,
+    /// High-level updater lifecycle state.
+    pub status: crate::UpdateStatusKind,
+    /// Available or staged target version string, if any.
+    pub latest_version: Option<&'a str>,
+    /// Short human-readable status / error message shown in the modal.
+    pub status_message: &'a str,
+    /// Formatted release-note lines shown in the modal body.
+    pub notes_lines: &'a [String],
+    /// Bytes downloaded so far during `UpdateStatusKind::Downloading`.
+    pub downloaded_bytes: u64,
+    /// Expected archive byte size, when known.
+    pub total_bytes: Option<u64>,
+    /// Whether an archive asset is available for in-app download on this platform.
+    pub can_download: bool,
+    /// Whether the status bar should show a subtle update badge.
+    pub show_status_badge: bool,
 }
 
 /// Active editor rendering options.
@@ -871,6 +901,10 @@ pub trait UiModel {
         _block_index: usize,
     ) -> Option<TodoBlockView> {
         None
+    }
+    /// Read-only state projection for the in-app updater and What's New modal.
+    fn update_view(&self) -> UpdateView<'_> {
+        UpdateView::default()
     }
 }
 

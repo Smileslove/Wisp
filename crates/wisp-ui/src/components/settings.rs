@@ -849,6 +849,18 @@ fn draw_setting_row(
             "在程序坞中显示图标",
             std::borrow::Cow::Borrowed("开启后在 Dock 和 ⌘Tab 切换器中显示，即时生效"),
         ),
+        SettingKind::AutoCheckUpdates => (
+            "自动检查更新",
+            std::borrow::Cow::Borrowed("启动后每 24 小时静默检查一次 GitHub 新版本"),
+        ),
+        SettingKind::CheckUpdates => (
+            "软件更新",
+            std::borrow::Cow::Borrowed(concat!(
+                "当前版本 v",
+                env!("CARGO_PKG_VERSION"),
+                "，可检查更新或查看更新日志"
+            )),
+        ),
         SettingKind::UiFont => (
             "界面字体",
             std::borrow::Cow::Borrowed("使用已安装的系统字体"),
@@ -891,6 +903,7 @@ fn draw_setting_row(
         | SettingKind::FollowCursorScreen
         | SettingKind::LaunchAtLogin
         | SettingKind::ShowDockIcon
+        | SettingKind::AutoCheckUpdates
         | SettingKind::LineNumbers
         | SettingKind::WordWrap
         | SettingKind::ColorSwatches
@@ -900,6 +913,7 @@ fn draw_setting_row(
         SettingKind::UiFontSize | SettingKind::EditorFontSize => metrics.scale(98.0),
         SettingKind::EditorLineHeight => metrics.scale(106.0),
         SettingKind::Indent => metrics.scale(112.0),
+        SettingKind::CheckUpdates => metrics.scale(96.0),
     }
     .min((row.w * 0.62).max(0.0));
     let control_height = metrics.grow(28.0);
@@ -1000,6 +1014,52 @@ fn draw_setting_row(
             clip,
             hits,
         ),
+        SettingKind::AutoCheckUpdates => draw_toggle(
+            frame,
+            control,
+            metrics,
+            state.settings.window_options.auto_check_updates,
+            state.settings.keyboard && state.settings.focused == SettingsFocus::AutoCheckUpdates,
+            HitTarget::SetAutoCheckUpdates(!state.settings.window_options.auto_check_updates),
+            palette,
+            clip,
+            hits,
+        ),
+        SettingKind::CheckUpdates => {
+            let focused =
+                state.settings.keyboard && state.settings.focused == SettingsFocus::CheckUpdates;
+            let is_hovered = hovered(state, control.intersect(clip));
+            let bg = if is_hovered {
+                palette.hover
+            } else {
+                palette.group_bg
+            };
+            let border = if focused {
+                palette.accent
+            } else {
+                palette.border
+            };
+            frame.rect_clipped(control, bg, metrics.radius(), clip);
+            draw_outline(frame, control, border, metrics.radius(), clip);
+            let label = "检查更新";
+            let label_w = frame.measure(FontKind::Ui, metrics.small_font(), label);
+            let baseline = centered_baseline(frame, FontKind::Ui, metrics.small_font(), control);
+            frame.text(
+                FontKind::Ui,
+                metrics.small_font(),
+                control.x + (control.w - label_w) * 0.5,
+                baseline,
+                label,
+                palette.text,
+                clip,
+            );
+            push_clipped_hit(
+                hits,
+                control,
+                clip,
+                HitTarget::Update(crate::UpdateAction::OpenUpdates),
+            );
+        }
         SettingKind::UiFont => {
             draw_font_control(
                 frame,

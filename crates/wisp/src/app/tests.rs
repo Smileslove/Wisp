@@ -2829,3 +2829,61 @@ fn json_workbench_end_to_end_repair_expand_query_codegen_and_save() -> Result<()
         .contains("pub struct Root"));
     Ok(())
 }
+
+#[test]
+fn updater_whats_new_skip_version_and_auto_check_setting_work_end_to_end() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    // 1. Fresh install records current version without interrupting via What's New.
+    {
+        let session = PersistentSession::load(Some(directory.path()))?;
+        let mut app = WispApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+        assert!(!app.update_modal_open);
+        assert_eq!(
+            app.session.config.last_seen_version.as_deref(),
+            Some(crate::updater::CURRENT_VERSION)
+        );
+        // Simulate an older recorded version on disk for the next launch.
+        app.session.mark_version_seen("0.1.0");
+        app.apply_ui_action(UiAction::SetAutoCheckUpdates(false))?;
+        app.session.save()?;
+    }
+
+    // 2. Upgraded launch opens What's New automatically and persists the new version.
+    let session = PersistentSession::load(Some(directory.path()))?;
+    assert!(!session.config.auto_check_updates);
+    let mut app = WispApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+    assert!(app.update_modal_open);
+    assert_eq!(app.update_modal_mode, wisp_ui::UpdateModalMode::WhatsNew);
+    assert!(!app.update_notes_lines.is_empty());
+    assert_eq!(
+        app.session.config.last_seen_version.as_deref(),
+        Some(crate::updater::CURRENT_VERSION)
+    );
+
+    // 3. Escape closes the What's New modal cleanly.
+    app.handle_key_input(
+        &Key::Named(NamedKey::Escape),
+        PhysicalKey::Code(KeyCode::Escape),
+        None,
+    )?;
+    assert!(!app.update_modal_open);
+
+    // 4. Simulated available release shows status badge until skipped.
+    app.update_state = crate::updater::UpdateState::Available(crate::updater::UpdateRelease {
+        version: "9.9.9".to_owned(),
+        tag: "v9.9.9".to_owned(),
+        release_url: "https://example.com/releases/v9.9.9".to_owned(),
+        notes: "### 新增\n- 测试版本".to_owned(),
+        asset: None,
+    });
+    app.refresh_update_display();
+    assert!(app.update_view().show_status_badge);
+
+    app.apply_ui_action(UiAction::Update(wisp_ui::UpdateAction::SkipVersion))?;
+    assert!(!app.update_view().show_status_badge);
+    assert_eq!(
+        app.session.config.skipped_update_version.as_deref(),
+        Some("9.9.9")
+    );
+    Ok(())
+}

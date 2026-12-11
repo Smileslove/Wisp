@@ -177,12 +177,28 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Generate SHA256SUMS.txt
+      - name: Generate SHA256SUMS.txt and latest.json
         shell: bash
         run: |
           cd dist
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
+          cd ..
+          python3 - <<'PY'
+          import os, sys
+          from pathlib import Path
+          sys.path.insert(0, "scripts")
+          import package_release
+          out = package_release.write_latest_manifest(
+              Path("."),
+              Path("dist"),
+              os.environ["RELEASE_TAG"],
+              repo_slug=os.environ.get("GITHUB_REPOSITORY", "smileslove/wisp"),
+          )
+          print(f"Wrote {out}")
+          PY
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
 
       - name: Upload consolidated release bundle
         uses: actions/upload-artifact@v4

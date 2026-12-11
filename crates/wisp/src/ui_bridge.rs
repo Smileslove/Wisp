@@ -16,7 +16,7 @@ use wisp_ui::{
     DiffSummaryView, DocumentView, EditorOptions, EditorView, IndentStyle, JsonToolView,
     JwtToolView, LineEnding, RegexToolView, SearchResultView, SelectionView, ShortcutView,
     SyntaxLine, TextLines, TextPosition, TextToolView, TimeToolView, TypographyOptions, UiModel,
-    UrlToolView, WindowOptions,
+    UpdateView, UrlToolView, WindowOptions,
 };
 
 /// Visible-line adapter over the active editor's Rope.
@@ -113,6 +113,7 @@ pub struct AppView<'a> {
     json_tool_view: JsonToolView<'a>,
     json_tool_input: Option<EditorText<'a>>,
     json_tool_output_lines: &'a [String],
+    update_view: UpdateView<'a>,
     editor_text: Option<EditorText<'a>>,
 }
 
@@ -166,6 +167,7 @@ impl<'a> AppView<'a> {
             json_tool_view: JsonToolView::default(),
             json_tool_input: None,
             json_tool_output_lines: &[],
+            update_view: UpdateView::default(),
             editor_text,
         })
     }
@@ -284,6 +286,12 @@ impl<'a> AppView<'a> {
         self
     }
 
+    /// Attach the in-app updater and What's New modal projection.
+    pub(crate) fn with_update_view(mut self, view: UpdateView<'a>) -> Self {
+        self.update_view = view;
+        self
+    }
+
     /// Attach the formatted global hotkey label and optional status message for settings UI.
     pub fn with_global_hotkey(mut self, display: &'a str, status: Option<&'a str>) -> Self {
         self.global_hotkey_display = display;
@@ -306,6 +314,7 @@ impl<'a> AppView<'a> {
             follow_cursor_screen: config.follow_cursor_screen,
             launch_at_login: config.launch_at_login,
             show_dock_icon: config.show_dock_icon,
+            auto_check_updates: config.auto_check_updates,
         };
         view.typography = TypographyOptions {
             editor_font_family: &config.editor_font_family,
@@ -675,6 +684,10 @@ impl UiModel for AppView<'_> {
 
     fn json_tool_output_line(&self, index: usize) -> Option<&str> {
         self.json_tool_output_lines.get(index).map(String::as_str)
+    }
+
+    fn update_view(&self) -> UpdateView<'_> {
+        self.update_view
     }
 }
 

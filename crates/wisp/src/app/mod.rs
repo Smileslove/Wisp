@@ -22,6 +22,10 @@ use crate::platform::tray::{TrayAction, TrayController};
 use crate::save::SaveWorker;
 use crate::shortcuts;
 use crate::ui_bridge::AppView;
+use crate::updater::{
+    self, InstallOutcome, UpdateEvent, UpdateState, UpdateWorker, AUTO_CHECK_INTERVAL_SECS,
+    CURRENT_VERSION, RELEASES_PAGE_URL,
+};
 use anyhow::{bail, Context, Result};
 use arboard::Clipboard;
 use std::collections::HashMap;
@@ -37,7 +41,8 @@ use winit::window::WindowId;
 use wisp_core::Storage;
 use wisp_tools::math::MathBlockCache;
 use wisp_ui::{
-    AppearanceMode, CursorKind, DiffPane, ShellState, SidebarView, ThemeMode, UiRenderer, Window,
+    AppearanceMode, CursorKind, DiffPane, ShellState, SidebarView, ThemeMode, UiRenderer,
+    UpdateAction, UpdateModalMode, UpdateStatusKind, UpdateView, Window,
 };
 
 const CARET_BLINK: Duration = Duration::from_millis(530);
@@ -71,6 +76,7 @@ pub fn run_desktop(data_dir: Option<PathBuf>) -> Result<()> {
     };
 
     let mut session = PersistentSession::load(data_dir.as_deref())?;
+    updater::cleanup_old_binary();
     session.config.launch_at_login = autostart::is_enabled();
     let event_loop = EventLoop::<AppEvent>::with_user_event()
         .build()
@@ -93,9 +99,15 @@ pub fn run_desktop(data_dir: Option<PathBuf>) -> Result<()> {
     hotkey::install_event_handler(Arc::clone(&hotkey_dispatch), move || {
         let _ = hotkey_proxy.send_event(AppEvent::GlobalHotkeyToggle);
     });
+    let update_proxy = proxy.clone();
+    let updater = UpdateWorker::new(move || {
+        let _ = update_proxy.send_event(AppEvent::UpdateEvent);
+    })?;
     let mut app = WispApp::new(session, worker, format_worker);
+    app.updater = Some(updater);
     app.hotkey_dispatch = Some(hotkey_dispatch);
     app.event_proxy = Some(proxy);
+    app.maybe_auto_check_updates();
     let event_result = event_loop.run_app(&mut app);
 
     // Formatting never applies after the event loop has stopped. Cancel and join its
@@ -131,12 +143,18 @@ pub fn run_desktop(data_dir: Option<PathBuf>) -> Result<()> {
     if let Some(error) = format_error {
         return Err(error).context("background formatter stopped unexpectedly");
     }
+    if let Some(target) = app.pending_restart_target.take() {
+        if let Err(error) = updater::launch_updated_app(&target) {
+            tracing::error!(%error, path = %target.display(), "Failed to relaunch updated Wisp");
+        }
+    }
     event_result.context("native event loop failed")
 }
 
 enum AppEvent {
     SaveComplete,
     FormatComplete,
+    UpdateEvent,
     FontsLoaded,
     GlobalHotkeyToggle,
     ActivateInstance,
@@ -180,6 +198,13 @@ struct WispApp {
     hotkey_status: Option<String>,
     math_cache: MathBlockCache,
     tools: ToolsController,
+    updater: Option<UpdateWorker>,
+    update_state: UpdateState,
+    update_modal_open: bool,
+    update_modal_mode: UpdateModalMode,
+    update_notes_lines: Vec<String>,
+    update_status_message: String,
+    pending_restart_target: Option<PathBuf>,
     tray: Option<TrayController>,
     font_catalog_started: bool,
     modifiers: ModifiersState,
@@ -206,7 +231,11 @@ struct WispApp {
 }
 
 impl WispApp {
-    fn new(session: PersistentSession, worker: SaveWorker, format_worker: FormatWorker) -> Self {
+    fn new(
+        mut session: PersistentSession,
+        worker: SaveWorker,
+        format_worker: FormatWorker,
+    ) -> Self {
         let appearance_mode = AppearanceMode::from_id(&session.config.appearance_mode);
         let light_theme = ThemeMode::light_from_id(&session.config.light_theme);
         let dark_theme = ThemeMode::dark_from_id(&session.config.dark_theme);
@@ -218,6 +247,23 @@ impl WispApp {
         shell.dark_theme = dark_theme;
         shell.sidebar_visible = session.config.sidebar_visible;
         shell.restore_collapsed_blocks(&session.config.collapsed_block_ids);
+        let show_whats_new = updater::should_show_whats_new(
+            session.config.last_seen_version.as_deref(),
+            CURRENT_VERSION,
+        );
+        if session.config.last_seen_version.as_deref() != Some(CURRENT_VERSION) {
+            session.mark_version_seen(CURRENT_VERSION);
+        }
+        let update_notes_lines = if show_whats_new {
+            updater::format_release_notes_lines(&updater::current_version_release_notes())
+        } else {
+            Vec::new()
+        };
+        let update_status_message = if show_whats_new {
+            format!("已升级至 Wisp v{CURRENT_VERSION}，以下是本版本的主要更新：")
+        } else {
+            String::new()
+        };
         let now = Instant::now();
         let language_detection_due = session
             .model
@@ -245,6 +291,17 @@ impl WispApp {
             hotkey_status: None,
             math_cache: HashMap::new(),
             tools: ToolsController::new(),
+            updater: None,
+            update_state: UpdateState::Idle,
+            update_modal_open: show_whats_new,
+            update_modal_mode: if show_whats_new {
+                UpdateModalMode::WhatsNew
+            } else {
+                UpdateModalMode::Updates
+            },
+            update_notes_lines,
+            update_status_message,
+            pending_restart_target: None,
             tray: None,
             font_catalog_started: false,
             modifiers: ModifiersState::empty(),
@@ -443,7 +500,15 @@ impl WispApp {
                 self.tools.json.view(),
                 &self.tools.json.input_editor,
                 &self.tools.json.output_lines,
-            );
+            )
+            .with_update_view(Self::build_update_view(
+                &self.update_state,
+                self.session.config.skipped_update_version.as_deref(),
+                self.update_modal_open,
+                self.update_modal_mode,
+                &self.update_status_message,
+                &self.update_notes_lines,
+            ));
         let drawn = self.shell.draw(renderer, &view, &status);
         if !drawn {
             self.request_redraw();
@@ -463,12 +528,416 @@ impl WispApp {
         }
         Ok(())
     }
+    pub(super) fn maybe_auto_check_updates(&mut self) {
+        if !self.session.config.auto_check_updates {
+            return;
+        }
+        let now = updater::now_epoch_secs();
+        if let Some(last) = self.session.config.last_update_check_epoch {
+            if now.saturating_sub(last) < AUTO_CHECK_INTERVAL_SECS {
+                return;
+            }
+        }
+        self.session.record_update_check(now);
+        self.start_update_check(false);
+    }
+
+    pub(super) fn start_update_check(&mut self, open_modal: bool) {
+        if open_modal {
+            self.shell.dismiss_overlays();
+            self.update_modal_open = true;
+            self.update_modal_mode = UpdateModalMode::Updates;
+            self.shell.update_scroll_y = 0.0;
+        }
+        if matches!(
+            self.update_state,
+            UpdateState::Checking | UpdateState::Downloading { .. } | UpdateState::Verifying { .. }
+        ) {
+            return;
+        }
+        self.update_state = UpdateState::Checking;
+        self.refresh_update_display();
+        if let Some(worker) = &self.updater {
+            worker.request_check();
+        }
+    }
+
+    pub(super) fn open_whats_new_modal(&mut self) {
+        self.shell.dismiss_overlays();
+        self.update_modal_open = true;
+        self.update_modal_mode = UpdateModalMode::WhatsNew;
+        self.shell.update_scroll_y = 0.0;
+        self.update_notes_lines =
+            updater::format_release_notes_lines(&updater::current_version_release_notes());
+        self.update_status_message = format!("当前版本 Wisp v{CURRENT_VERSION} 的更新内容：");
+    }
+
+    pub(super) fn close_update_modal(&mut self) {
+        self.update_modal_open = false;
+        self.shell.update_scroll_y = 0.0;
+    }
+
+    pub(super) fn apply_update_action(&mut self, action: UpdateAction) -> Result<()> {
+        match action {
+            UpdateAction::OpenUpdates => {
+                self.shell.dismiss_overlays();
+                self.update_modal_open = true;
+                self.update_modal_mode = UpdateModalMode::Updates;
+                self.shell.update_scroll_y = 0.0;
+                if matches!(
+                    self.update_state,
+                    UpdateState::Idle | UpdateState::Error { .. }
+                ) {
+                    self.start_update_check(true);
+                } else {
+                    self.refresh_update_display();
+                }
+            }
+            UpdateAction::OpenWhatsNew => {
+                self.open_whats_new_modal();
+            }
+            UpdateAction::CloseModal => {
+                self.close_update_modal();
+            }
+            UpdateAction::CheckNow => {
+                self.start_update_check(true);
+            }
+            UpdateAction::DownloadAndInstall => {
+                if let UpdateState::Available(release) = self.update_state.clone() {
+                    let total = release.asset.as_ref().and_then(|a| a.size);
+                    self.update_state = UpdateState::Downloading {
+                        release: release.clone(),
+                        downloaded_bytes: 0,
+                        total_bytes: total,
+                    };
+                    self.refresh_update_display();
+                    if let Some(worker) = &self.updater {
+                        worker.request_download_and_install(release);
+                    }
+                }
+            }
+            UpdateAction::CancelDownload => {
+                if let Some(worker) = &self.updater {
+                    worker.cancel_active();
+                }
+                if let UpdateState::Downloading { release, .. } = self.update_state.clone() {
+                    self.update_state = UpdateState::Available(release);
+                    self.refresh_update_display();
+                }
+            }
+            UpdateAction::RestartToApply => {
+                if let UpdateState::ReadyToRestart { restart_target, .. } = &self.update_state {
+                    self.pending_restart_target = Some(restart_target.clone());
+                    self.quit_requested = true;
+                }
+            }
+            UpdateAction::OpenReleasePage => {
+                let url = match &self.update_state {
+                    UpdateState::Available(r)
+                    | UpdateState::Downloading { release: r, .. }
+                    | UpdateState::Verifying { release: r } => r.release_url.as_str(),
+                    UpdateState::ManualInstallReady { release_url, .. } => release_url.as_str(),
+                    UpdateState::Error { fallback_url, .. } => fallback_url.as_str(),
+                    _ => RELEASES_PAGE_URL,
+                };
+                if let Err(err) = updater::open_external(url) {
+                    self.action_error = Some(concise_error(&err));
+                }
+            }
+            UpdateAction::OpenDownloadedArchive => {
+                if let UpdateState::ManualInstallReady { archive_path, .. } = &self.update_state {
+                    let dir = archive_path
+                        .parent()
+                        .unwrap_or(archive_path.as_path())
+                        .to_string_lossy()
+                        .into_owned();
+                    if let Err(err) = updater::open_external(&dir) {
+                        self.action_error = Some(concise_error(&err));
+                    }
+                }
+            }
+            UpdateAction::SkipVersion => {
+                if let UpdateState::Available(release) = &self.update_state {
+                    let ver = release.version.clone();
+                    self.session.skip_update_version(&ver);
+                }
+                self.close_update_modal();
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn drain_update_events(&mut self) {
+        let Some(worker) = &self.updater else {
+            return;
+        };
+        let events = worker.drain_events();
+        if events.is_empty() {
+            return;
+        }
+        for event in events {
+            match event {
+                UpdateEvent::CheckFinished(Ok(Some(release))) => {
+                    self.session.record_update_check(updater::now_epoch_secs());
+                    self.update_state = UpdateState::Available(release);
+                }
+                UpdateEvent::CheckFinished(Ok(None)) => {
+                    self.session.record_update_check(updater::now_epoch_secs());
+                    self.update_state = UpdateState::UpToDate;
+                }
+                UpdateEvent::CheckFinished(Err(msg)) => {
+                    self.update_state = UpdateState::Error {
+                        message: msg,
+                        fallback_url: RELEASES_PAGE_URL.to_owned(),
+                    };
+                }
+                UpdateEvent::DownloadProgress {
+                    downloaded_bytes,
+                    total_bytes,
+                } => {
+                    if let UpdateState::Downloading {
+                        downloaded_bytes: ref mut d,
+                        total_bytes: ref mut t,
+                        ..
+                    } = self.update_state
+                    {
+                        *d = downloaded_bytes;
+                        if total_bytes.is_some() {
+                            *t = total_bytes;
+                        }
+                    }
+                }
+                UpdateEvent::Verifying => {
+                    if let UpdateState::Downloading { release, .. } = self.update_state.clone() {
+                        self.update_state = UpdateState::Verifying { release };
+                    }
+                }
+                UpdateEvent::InstallFinished(Ok(InstallOutcome::ReadyToRestart {
+                    version,
+                    restart_target,
+                })) => {
+                    let notes = match &self.update_state {
+                        UpdateState::Downloading { release, .. }
+                        | UpdateState::Verifying { release } => release.notes.clone(),
+                        _ => String::new(),
+                    };
+                    self.update_state = UpdateState::ReadyToRestart {
+                        version,
+                        restart_target,
+                        notes,
+                    };
+                }
+                UpdateEvent::InstallFinished(Ok(InstallOutcome::ManualRequired {
+                    archive_path,
+                    reason,
+                })) => {
+                    let (version, release_url, notes) = match &self.update_state {
+                        UpdateState::Downloading { release, .. }
+                        | UpdateState::Verifying { release } => (
+                            release.version.clone(),
+                            release.release_url.clone(),
+                            release.notes.clone(),
+                        ),
+                        _ => (
+                            CURRENT_VERSION.to_owned(),
+                            RELEASES_PAGE_URL.to_owned(),
+                            String::new(),
+                        ),
+                    };
+                    self.update_state = UpdateState::ManualInstallReady {
+                        version,
+                        archive_path,
+                        reason,
+                        release_url,
+                        notes,
+                    };
+                }
+                UpdateEvent::InstallFinished(Err(msg)) => {
+                    let fallback_url = match &self.update_state {
+                        UpdateState::Downloading { release, .. }
+                        | UpdateState::Verifying { release } => release.release_url.clone(),
+                        _ => RELEASES_PAGE_URL.to_owned(),
+                    };
+                    self.update_state = UpdateState::Error {
+                        message: msg,
+                        fallback_url,
+                    };
+                }
+            }
+        }
+        self.refresh_update_display();
+        self.request_redraw();
+    }
+
+    pub(super) fn refresh_update_display(&mut self) {
+        if self.update_modal_mode == UpdateModalMode::WhatsNew {
+            self.update_notes_lines =
+                updater::format_release_notes_lines(&updater::current_version_release_notes());
+            self.update_status_message = format!("当前版本 Wisp v{CURRENT_VERSION} 的更新内容：");
+            return;
+        }
+        match &self.update_state {
+            UpdateState::Idle => {
+                self.update_status_message = format!("当前版本 Wisp v{CURRENT_VERSION}");
+                self.update_notes_lines.clear();
+            }
+            UpdateState::Checking => {
+                self.update_status_message = "正在连接 GitHub Releases 检查更新…".to_owned();
+                self.update_notes_lines.clear();
+            }
+            UpdateState::UpToDate => {
+                self.update_status_message = format!("当前已是最新版本（v{CURRENT_VERSION}）");
+                self.update_notes_lines =
+                    updater::format_release_notes_lines(&updater::current_version_release_notes());
+            }
+            UpdateState::Available(release) => {
+                self.update_status_message = format!(
+                    "发现新版本 v{}（当前 v{}）",
+                    release.version, CURRENT_VERSION
+                );
+                self.update_notes_lines = updater::format_release_notes_lines(&release.notes);
+            }
+            UpdateState::Downloading {
+                release,
+                downloaded_bytes,
+                total_bytes,
+            } => {
+                let progress = match total_bytes.filter(|&t| t > 0) {
+                    Some(total) => {
+                        let pct = ((*downloaded_bytes as f64 / total as f64) * 100.0).min(100.0);
+                        format!(
+                            "正在下载 v{}… {:.0}%（{:.1} / {:.1} MB）",
+                            release.version,
+                            pct,
+                            *downloaded_bytes as f64 / (1024.0 * 1024.0),
+                            total as f64 / (1024.0 * 1024.0)
+                        )
+                    }
+                    None => format!(
+                        "正在下载 v{}… {:.1} MB",
+                        release.version,
+                        *downloaded_bytes as f64 / (1024.0 * 1024.0)
+                    ),
+                };
+                self.update_status_message = progress;
+                self.update_notes_lines = updater::format_release_notes_lines(&release.notes);
+            }
+            UpdateState::Verifying { release } => {
+                self.update_status_message =
+                    format!("正在校验 SHA-256 并安装 v{}…", release.version);
+                self.update_notes_lines = updater::format_release_notes_lines(&release.notes);
+            }
+            UpdateState::ReadyToRestart { version, notes, .. } => {
+                self.update_status_message = format!("Wisp v{version} 已安装完成，重启即可生效");
+                self.update_notes_lines = updater::format_release_notes_lines(notes);
+            }
+            UpdateState::ManualInstallReady {
+                version,
+                reason,
+                notes,
+                ..
+            } => {
+                self.update_status_message = format!("v{version}：{reason}");
+                self.update_notes_lines = updater::format_release_notes_lines(notes);
+            }
+            UpdateState::Error { message, .. } => {
+                self.update_status_message = format!("更新检查或安装失败：{message}");
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn update_view(&self) -> UpdateView<'_> {
+        Self::build_update_view(
+            &self.update_state,
+            self.session.config.skipped_update_version.as_deref(),
+            self.update_modal_open,
+            self.update_modal_mode,
+            &self.update_status_message,
+            &self.update_notes_lines,
+        )
+    }
+
+    fn build_update_view<'a>(
+        update_state: &'a UpdateState,
+        skipped_version: Option<&str>,
+        modal_open: bool,
+        modal_mode: UpdateModalMode,
+        status_message: &'a str,
+        notes_lines: &'a [String],
+    ) -> UpdateView<'a> {
+        let (status, latest_version, downloaded_bytes, total_bytes, can_download) =
+            match update_state {
+                UpdateState::Idle => (UpdateStatusKind::Idle, None, 0, None, false),
+                UpdateState::Checking => (UpdateStatusKind::Checking, None, 0, None, false),
+                UpdateState::UpToDate => (UpdateStatusKind::UpToDate, None, 0, None, false),
+                UpdateState::Available(r) => (
+                    UpdateStatusKind::Available,
+                    Some(r.version.as_str()),
+                    0,
+                    r.asset.as_ref().and_then(|a| a.size),
+                    r.asset.is_some(),
+                ),
+                UpdateState::Downloading {
+                    release,
+                    downloaded_bytes,
+                    total_bytes,
+                } => (
+                    UpdateStatusKind::Downloading,
+                    Some(release.version.as_str()),
+                    *downloaded_bytes,
+                    *total_bytes,
+                    false,
+                ),
+                UpdateState::Verifying { release } => (
+                    UpdateStatusKind::Verifying,
+                    Some(release.version.as_str()),
+                    0,
+                    None,
+                    false,
+                ),
+                UpdateState::ReadyToRestart { version, .. } => (
+                    UpdateStatusKind::ReadyToRestart,
+                    Some(version.as_str()),
+                    0,
+                    None,
+                    false,
+                ),
+                UpdateState::ManualInstallReady { version, .. } => (
+                    UpdateStatusKind::ManualInstallReady,
+                    Some(version.as_str()),
+                    0,
+                    None,
+                    false,
+                ),
+                UpdateState::Error { .. } => (UpdateStatusKind::Error, None, 0, None, false),
+            };
+        let show_status_badge = match update_state {
+            UpdateState::ReadyToRestart { .. } => true,
+            UpdateState::Available(r) => skipped_version != Some(r.version.as_str()),
+            _ => false,
+        };
+        UpdateView {
+            modal_open,
+            modal_mode,
+            current_version: CURRENT_VERSION,
+            status,
+            latest_version,
+            status_message,
+            notes_lines,
+            downloaded_bytes,
+            total_bytes,
+            can_download,
+            show_status_badge,
+        }
+    }
 }
 
 impl ApplicationHandler<AppEvent> for WispApp {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: AppEvent) {
         match event {
             AppEvent::FontsLoaded => self.request_redraw(),
+            AppEvent::UpdateEvent => self.drain_update_events(),
             AppEvent::FormatComplete => {
                 if let Err(error) = self.finish_format() {
                     tracing::error!(%error, "Background formatting failed");

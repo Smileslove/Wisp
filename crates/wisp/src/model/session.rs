@@ -366,6 +366,38 @@ impl PersistentSession {
         }
     }
 
+    /// Persist whether Wisp checks GitHub Releases automatically in the background.
+    pub fn set_auto_check_updates(&mut self, enabled: bool) {
+        if self.config.auto_check_updates != enabled {
+            self.config.auto_check_updates = enabled;
+            self.config_revision += 1;
+        }
+    }
+
+    /// Persist the Unix timestamp (seconds) of the latest automatic update check.
+    pub fn record_update_check(&mut self, epoch_secs: u64) {
+        if self.config.last_update_check_epoch != Some(epoch_secs) {
+            self.config.last_update_check_epoch = Some(epoch_secs);
+            self.config_revision += 1;
+        }
+    }
+
+    /// Persist the latest app version whose What's New notes were acknowledged.
+    pub fn mark_version_seen(&mut self, version: &str) {
+        if self.config.last_seen_version.as_deref() != Some(version) {
+            self.config.last_seen_version = Some(version.to_owned());
+            self.config_revision += 1;
+        }
+    }
+
+    /// Persist a skipped update version so the status-bar badge stays hidden for it.
+    pub fn skip_update_version(&mut self, version: &str) {
+        if self.config.skipped_update_version.as_deref() != Some(version) {
+            self.config.skipped_update_version = Some(version.to_owned());
+            self.config_revision += 1;
+        }
+    }
+
     /// Snapshot open tab order, active cursor position, and collapsed block IDs into config.
     pub fn sync_session_state(&mut self, collapsed_block_ids: Vec<String>) {
         let open_tabs = self.model.open_document_ids().to_vec();

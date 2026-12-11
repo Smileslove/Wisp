@@ -144,6 +144,8 @@ pub(crate) enum SettingKind {
     FollowCursorScreen,
     LaunchAtLogin,
     ShowDockIcon,
+    AutoCheckUpdates,
+    CheckUpdates,
     UiFont,
     UiFontSize,
     EditorFont,
@@ -163,6 +165,8 @@ pub(crate) const GENERAL_SETTINGS: &[SettingKind] = &[
     SettingKind::FollowCursorScreen,
     SettingKind::LaunchAtLogin,
     SettingKind::ShowDockIcon,
+    SettingKind::AutoCheckUpdates,
+    SettingKind::CheckUpdates,
 ];
 
 #[cfg(not(target_os = "macos"))]
@@ -170,6 +174,8 @@ pub(crate) const GENERAL_SETTINGS: &[SettingKind] = &[
     SettingKind::AlwaysOnTop,
     SettingKind::FollowCursorScreen,
     SettingKind::LaunchAtLogin,
+    SettingKind::AutoCheckUpdates,
+    SettingKind::CheckUpdates,
 ];
 
 impl SettingKind {
@@ -178,7 +184,9 @@ impl SettingKind {
             Self::AlwaysOnTop
             | Self::FollowCursorScreen
             | Self::LaunchAtLogin
-            | Self::ShowDockIcon => SettingsPage::General,
+            | Self::ShowDockIcon
+            | Self::AutoCheckUpdates
+            | Self::CheckUpdates => SettingsPage::General,
             Self::Theme | Self::Sidebar | Self::UiFont | Self::UiFontSize => {
                 SettingsPage::Appearance
             }
@@ -285,6 +293,28 @@ pub(crate) fn setting_matches_query(setting: SettingKind, query: &str) -> bool {
             "general",
             "icon",
             "switcher",
+        ],
+        SettingKind::AutoCheckUpdates => &[
+            "通用",
+            "更新",
+            "自动检查更新",
+            "版本",
+            "update",
+            "updates",
+            "auto update",
+            "general",
+        ],
+        SettingKind::CheckUpdates => &[
+            "通用",
+            "更新",
+            "检查更新",
+            "版本",
+            "更新日志",
+            "changelog",
+            "whats new",
+            "release",
+            "update",
+            "version",
         ],
         SettingKind::UiFont => &["外观", "界面字体", "字体", "interface font", "ui font"],
         SettingKind::UiFontSize => &[
@@ -438,6 +468,8 @@ pub(crate) enum SettingsFocus {
     FollowCursorScreen,
     LaunchAtLogin,
     ShowDockIcon,
+    AutoCheckUpdates,
+    CheckUpdates,
     UiFont,
     UiFontSizeDecrease,
     UiFontSizeIncrease,
@@ -786,6 +818,12 @@ impl SettingsState {
         if visible(SettingKind::ShowDockIcon) {
             values.push(SettingsFocus::ShowDockIcon);
         }
+        if visible(SettingKind::AutoCheckUpdates) {
+            values.push(SettingsFocus::AutoCheckUpdates);
+        }
+        if visible(SettingKind::CheckUpdates) {
+            values.push(SettingsFocus::CheckUpdates);
+        }
         if visible(SettingKind::Theme) {
             values.extend(
                 AppearanceMode::ALL
@@ -871,6 +909,10 @@ impl SettingsState {
             SettingsFocus::ShowDockIcon => {
                 HitTarget::SetShowDockIcon(!self.window_options.show_dock_icon)
             }
+            SettingsFocus::AutoCheckUpdates => {
+                HitTarget::SetAutoCheckUpdates(!self.window_options.auto_check_updates)
+            }
+            SettingsFocus::CheckUpdates => HitTarget::Update(crate::UpdateAction::OpenUpdates),
             SettingsFocus::UiFont => HitTarget::ToggleSettingsChoice(SettingsChoice::UiFont),
             SettingsFocus::UiFontSizeDecrease if ui_size > 10 => {
                 HitTarget::SetUiFontSize(ui_size - 1)
@@ -973,6 +1015,8 @@ impl SettingsState {
             HitTarget::SetFollowCursorScreen(_) => SettingsFocus::FollowCursorScreen,
             HitTarget::SetLaunchAtLogin(_) => SettingsFocus::LaunchAtLogin,
             HitTarget::SetShowDockIcon(_) => SettingsFocus::ShowDockIcon,
+            HitTarget::SetAutoCheckUpdates(_) => SettingsFocus::AutoCheckUpdates,
+            HitTarget::Update(_) => SettingsFocus::CheckUpdates,
             HitTarget::ToggleSettingsChoice(SettingsChoice::UiFont) => SettingsFocus::UiFont,
             HitTarget::SetUiFontSize(value) if value < self.ui_font_size.clamp(10, 24) => {
                 SettingsFocus::UiFontSizeDecrease
@@ -1021,6 +1065,8 @@ impl SettingsState {
             SettingsFocus::FollowCursorScreen => Some(SettingKind::FollowCursorScreen),
             SettingsFocus::LaunchAtLogin => Some(SettingKind::LaunchAtLogin),
             SettingsFocus::ShowDockIcon => Some(SettingKind::ShowDockIcon),
+            SettingsFocus::AutoCheckUpdates => Some(SettingKind::AutoCheckUpdates),
+            SettingsFocus::CheckUpdates => Some(SettingKind::CheckUpdates),
             SettingsFocus::UiFont => Some(SettingKind::UiFont),
             SettingsFocus::UiFontSizeDecrease | SettingsFocus::UiFontSizeIncrease => {
                 Some(SettingKind::UiFontSize)
@@ -1414,6 +1460,10 @@ pub struct ShellState {
     /// Vertical scroll offset inside the active Tools workspace.
     pub tool_scroll_y: f32,
     max_tool_scroll_y: f32,
+    /// Vertical scroll offset inside the update / What's New modal.
+    pub update_scroll_y: f32,
+    max_update_scroll_y: f32,
+    update_modal_open: bool,
     /// Search query edited by keyboard and IME routing in the application.
     pub search_query: String,
     /// Whether keyboard/IME input currently belongs to the search field.
@@ -1487,6 +1537,9 @@ impl ShellState {
             diff_view_mode: crate::DiffViewMode::Split,
             tool_scroll_y: 0.0,
             max_tool_scroll_y: 0.0,
+            update_scroll_y: 0.0,
+            max_update_scroll_y: 0.0,
+            update_modal_open: false,
             search_query: String::new(),
             search_focused: false,
             search_all_selected: false,
@@ -1651,6 +1704,14 @@ impl ShellState {
                 return false;
             }
             self.settings.scroll_y = next;
+            return true;
+        }
+        if self.update_modal_open {
+            let next = (self.update_scroll_y - delta_y).clamp(0.0, self.max_update_scroll_y);
+            if (next - self.update_scroll_y).abs() <= f32::EPSILON {
+                return false;
+            }
+            self.update_scroll_y = next;
             return true;
         }
         if self.language_menu_is_open() {
@@ -3967,6 +4028,11 @@ impl ShellState {
             self.max_scroll_x = result.max_scroll_x;
             self.max_sidebar_scroll_y = result.max_sidebar_scroll_y;
             self.max_tool_scroll_y = result.max_tool_scroll_y;
+            self.max_update_scroll_y = result.max_update_scroll_y;
+            self.update_modal_open = result.update_modal_open;
+            if !self.update_modal_open {
+                self.update_scroll_y = 0.0;
+            }
             self.settings.max_scroll_y = result.max_settings_scroll_y;
             self.settings.last_card = result.settings_card;
             self.settings.last_body = result.settings_body;
@@ -3983,6 +4049,7 @@ impl ShellState {
             self.scroll_x = self.scroll_x.clamp(0.0, self.max_scroll_x);
             self.sidebar_scroll_y = self.sidebar_scroll_y.clamp(0.0, self.max_sidebar_scroll_y);
             self.tool_scroll_y = self.tool_scroll_y.clamp(0.0, self.max_tool_scroll_y);
+            self.update_scroll_y = self.update_scroll_y.clamp(0.0, self.max_update_scroll_y);
             self.settings.scroll_y = self
                 .settings
                 .scroll_y

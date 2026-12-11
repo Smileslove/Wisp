@@ -30,7 +30,7 @@ impl WispApp {
         };
         // Modal input must be resolved before the background sidebar resize area.
         let language_menu_open = self.shell.language_menu_is_open();
-        if self.shell.settings_is_open() || language_menu_open {
+        if self.update_modal_open || self.shell.settings_is_open() || language_menu_open {
             self.sidebar_dragging = false;
             if language_menu_open {
                 self.cancel_ime_composition();
@@ -129,6 +129,12 @@ impl WispApp {
             PhysicalKey::Code(code) => shortcuts::resolve(code, self.modifiers),
             _ => None,
         };
+        if self.update_modal_open {
+            if matches!(logical_key, Key::Named(NamedKey::Escape)) {
+                self.close_update_modal();
+            }
+            return Ok(());
+        }
         if self.shell.settings_is_open() {
             return self.handle_settings_key(logical_key, physical_key, command, text);
         }
@@ -956,6 +962,9 @@ impl WispApp {
 
     pub(super) fn handle_ime_commit(&mut self, text: String) -> Result<()> {
         self.shell.clear_preedit();
+        if self.update_modal_open {
+            return Ok(());
+        }
         if self.shell.settings_is_open() {
             if self.shell.settings_search_focused() {
                 self.shell.settings_insert(&text);

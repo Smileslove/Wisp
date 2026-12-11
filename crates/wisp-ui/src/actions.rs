@@ -672,6 +672,65 @@ pub enum TodoAction {
     CancelDelete,
 }
 
+/// Display mode of the update / What's New modal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum UpdateModalMode {
+    /// Update center: check, preview release notes, download, install, restart.
+    #[default]
+    Updates,
+    /// Post-upgrade What's New release notes for the currently running version.
+    WhatsNew,
+}
+
+/// High-level lifecycle state of the background updater projected to the UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum UpdateStatusKind {
+    /// No check has run yet in this session.
+    #[default]
+    Idle,
+    /// Querying GitHub Releases for the latest manifest.
+    Checking,
+    /// Already running the latest published version.
+    UpToDate,
+    /// A newer version is available to download or inspect.
+    Available,
+    /// Actively downloading the platform release archive.
+    Downloading,
+    /// Verifying SHA-256 integrity and staging replacement.
+    Verifying,
+    /// Replacement succeeded; ready to launch the new app and exit.
+    ReadyToRestart,
+    /// Archive downloaded & verified, but manual installation is required.
+    ManualInstallReady,
+    /// Network, verification, or installation error.
+    Error,
+}
+
+/// Semantic actions for the in-app updater and What's New modal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum UpdateAction {
+    /// Open the update modal and check for updates when idle.
+    OpenUpdates,
+    /// Open the What's New release notes modal for the current version.
+    OpenWhatsNew,
+    /// Close the update / What's New modal.
+    CloseModal,
+    /// Trigger an immediate update check.
+    CheckNow,
+    /// Download, verify, and install the available release.
+    DownloadAndInstall,
+    /// Cancel an active download.
+    CancelDownload,
+    /// Launch the newly installed version and exit the current process.
+    RestartToApply,
+    /// Open the GitHub Release page in the system browser.
+    OpenReleasePage,
+    /// Reveal or open the downloaded archive folder in the system file manager.
+    OpenDownloadedArchive,
+    /// Dismiss status-bar reminders for the currently offered version.
+    SkipVersion,
+}
+
 /// Application or shell action associated with a hit region.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UiAction {
@@ -878,6 +937,10 @@ pub enum UiAction {
     SetLaunchAtLogin(bool),
     /// Show or hide the macOS Dock icon and Cmd+Tab entry.
     SetShowDockIcon(bool),
+    /// Enable or disable background update checks on launch (at most once per 24h).
+    SetAutoCheckUpdates(bool),
+    /// Semantic action for the updater & What's New modal.
+    Update(UpdateAction),
     /// Place the editor selection in the active document.
     EditorPosition {
         /// Block index within the active document.

@@ -27,7 +27,7 @@ pub use actions::{
     JwtToolAction, RegexToolAction, RegexToolFocus, RegexToolMode, SettingsChoice, SettingsPage,
     TextCaseKind, TextDedupeKind, TextFilterKind, TextSortKind, TextToolAction, TextToolFocus,
     TimeToolAction, TimeToolMode, TodoAction, TodoBucket, TodoFilter, ToolKind, UiAction,
-    UrlToolAction, UrlToolMode,
+    UpdateAction, UpdateModalMode, UpdateStatusKind, UrlToolAction, UrlToolMode,
 };
 pub use backend::{font_catalog, load_font_catalog, FontFamily, ImageView, UiRenderer};
 pub use geometry::{HitRegion, Rect};
@@ -42,6 +42,6 @@ pub use view::{
     DocumentView, EditorOptions, EditorView, IndentStyle, JsonToolView, JwtToolView, LineEnding,
     RegexHighlightView, RegexToolView, SearchResultView, SelectionView, ShortcutView, SyntaxLine,
     TextLines, TextPosition, TextToolView, TimeToolView, TodoBlockView, TodoItemView,
-    TypographyOptions, UiModel, UrlToolView, WindowOptions,
+    TypographyOptions, UiModel, UpdateView, UrlToolView, WindowOptions,
 };
 pub use window::{configure_accessory_app, set_dock_icon_visible, Window};

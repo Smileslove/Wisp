@@ -4,7 +4,10 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import re
+from datetime import datetime, timezone
 import shutil
 import stat
 import subprocess
@@ -227,6 +230,77 @@ def build_bilingual_release_notes(repo_root: Path, version: str) -> str | None:
     if not sections:
         return None
     return "\n\n---\n\n".join(sections) + "\n"
+
+
+def build_latest_manifest(
+    repo_root: Path,
+    dist_dir: Path,
+    version_tag: str,
+    *,
+    repo_slug: str = "smileslove/wisp",
+    published_at: str | None = None,
+) -> dict[str, object]:
+    """Build the `latest.json` updater manifest for all packaged platform archives."""
+    tag = normalize_version_tag(version_tag)
+    plain_version = tag.lstrip("v")
+    base_download = f"https://github.com/{repo_slug}/releases/download/{tag}"
+
+    zh_notes = ""
+    zh_path = repo_root / "CHANGELOG.zh-CN.md"
+    if zh_path.is_file():
+        zh_notes = extract_changelog_section(zh_path.read_text(encoding="utf-8"), tag) or ""
+
+    en_notes = ""
+    en_path = repo_root / "CHANGELOG.md"
+    if en_path.is_file():
+        en_notes = extract_changelog_section(en_path.read_text(encoding="utf-8"), tag) or ""
+
+    # Map platform labels to the archive format consumed by the in-app updater.
+    platform_archives: dict[str, str] = {
+        "macos-arm64": f"{APP_NAME}-{tag}-macos-arm64.zip",
+        "macos-x86_64": f"{APP_NAME}-{tag}-macos-x86_64.zip",
+        "windows-x86_64": f"{APP_NAME}-{tag}-windows-x86_64.zip",
+        "windows-arm64": f"{APP_NAME}-{tag}-windows-arm64.zip",
+        "linux-x86_64": f"{APP_NAME}-{tag}-linux-x86_64.tar.gz",
+        "linux-arm64": f"{APP_NAME}-{tag}-linux-arm64.tar.gz",
+    }
+
+    platforms: dict[str, dict[str, object]] = {}
+    for label, filename in platform_archives.items():
+        archive_path = dist_dir / filename
+        if not archive_path.is_file():
+            continue
+        data = archive_path.read_bytes()
+        platforms[label] = {
+            "filename": filename,
+            "url": f"{base_download}/{filename}",
+            "sha256": hashlib.sha256(data).hexdigest(),
+            "size": len(data),
+        }
+
+    return {
+        "version": plain_version,
+        "tag": tag,
+        "published_at": published_at or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "release_url": f"https://github.com/{repo_slug}/releases/tag/{tag}",
+        "notes_zh": zh_notes,
+        "notes_en": en_notes,
+        "platforms": platforms,
+    }
+
+
+def write_latest_manifest(
+    repo_root: Path,
+    dist_dir: Path,
+    version_tag: str,
+    *,
+    repo_slug: str = "smileslove/wisp",
+) -> Path:
+    """Write `latest.json` into `dist_dir` and return its path."""
+    manifest = build_latest_manifest(repo_root, dist_dir, version_tag, repo_slug=repo_slug)
+    out_path = dist_dir / "latest.json"
+    out_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return out_path
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
