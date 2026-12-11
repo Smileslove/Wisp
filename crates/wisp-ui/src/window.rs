@@ -202,7 +202,10 @@ impl Window {
             .create_window(attributes)
             .map_err(|e| e.to_string())?;
         #[cfg(target_os = "macos")]
-        macos::keep_title_bar_drags(&window);
+        {
+            macos::configure_unified_toolbar(&window);
+            macos::keep_title_bar_drags(&window);
+        }
 
         if let Some((x, y)) = position {
             let monitors: Vec<(i32, i32, u32, u32)> = event_loop
@@ -352,9 +355,10 @@ mod macos {
     use objc2::{sel, Encode, MainThreadMarker};
     use objc2_app_kit::{
         NSApplication, NSApplicationActivationPolicy, NSEvent, NSFloatingWindowLevel,
-        NSNormalWindowLevel, NSScreen, NSView, NSWindow, NSWindowCollectionBehavior,
+        NSNormalWindowLevel, NSScreen, NSTitlebarSeparatorStyle, NSToolbar, NSView, NSWindow,
+        NSWindowCollectionBehavior, NSWindowToolbarStyle,
     };
-    use objc2_foundation::{NSPoint, NSRect, NSSize};
+    use objc2_foundation::{ns_string, NSPoint, NSRect, NSSize};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use std::ffi::CString;
     use winit::window::Window as WinitWindow;
@@ -388,6 +392,21 @@ mod macos {
 
     fn ns_window_for(window: &WinitWindow) -> Option<Retained<NSWindow>> {
         ns_view_for(window)?.window()
+    }
+
+    /// Attach an empty native Unified `NSToolbar` so macOS centers the traffic
+    /// lights cleanly at `y ≈ 26pt, x ≈ 20pt` inside Wisp's 40pt island top bar.
+    pub(super) fn configure_unified_toolbar(window: &WinitWindow) {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let Some(ns_window) = ns_window_for(window) else {
+            return;
+        };
+        let toolbar = NSToolbar::initWithIdentifier(mtm.alloc(), ns_string!("wisp.titlebar"));
+        ns_window.setToolbar(Some(&toolbar));
+        ns_window.setToolbarStyle(NSWindowToolbarStyle::Unified);
+        ns_window.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::None);
     }
 
     /// Prevent AppKit's transparent titlebar from hijacking tab drags in the top bar.
