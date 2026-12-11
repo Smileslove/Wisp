@@ -95,12 +95,20 @@ pub struct TodoInputState {
     pub all_selected: bool,
 }
 
-/// Active inline note rename state in the sidebar.
+/// Where an inline document rename field is currently hosted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RenameOrigin {
+    Sidebar,
+    TopTab,
+}
+
+/// Active inline note rename state in the sidebar or top tab bar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RenameState {
     pub(crate) document_index: usize,
     pub(crate) text: String,
     pub(crate) all_selected: bool,
+    pub(crate) origin: RenameOrigin,
 }
 
 /// Which text input inside the in-block find/replace bar owns keyboard focus.
@@ -2586,7 +2594,7 @@ impl ShellState {
         false
     }
 
-    /// Whether a note is currently being renamed inline in the sidebar.
+    /// Whether a note is currently being renamed inline.
     pub fn is_renaming_document(&self) -> bool {
         self.renaming_document.is_some()
     }
@@ -2605,21 +2613,61 @@ impl ShellState {
             .map_or("", |state| state.text.as_str())
     }
 
+    /// Whether the given window coordinate falls inside the rendered top-bar tab
+    /// slot for `document_index`.
+    pub fn is_tab_slot_at(&self, x: f32, y: f32, document_index: usize) -> bool {
+        self.tab_slots
+            .iter()
+            .any(|(rect, index)| *index == document_index && rect.contains(x, y))
+    }
+
     /// Begin inline renaming for a sidebar note row.
     pub fn start_rename_document(&mut self, index: usize, current_name: &str) {
         self.close_open_menu();
         self.pending_delete_document = None;
+        self.tab_drag = None;
+        self.sidebar_drag = None;
         self.sidebar_visible = true;
         self.sidebar_view = SidebarView::Notes;
         self.search_focused = false;
         self.search_all_selected = false;
         self.editor_focused = false;
+        self.find.focused = false;
         self.clear_preedit();
         self.renaming_document = Some(RenameState {
             document_index: index,
             text: current_name.to_owned(),
             all_selected: true,
+            origin: RenameOrigin::Sidebar,
         });
+    }
+
+    /// Begin inline renaming directly inside a top-bar document tab without
+    /// altering sidebar visibility.
+    pub fn start_rename_tab(&mut self, index: usize, current_name: &str) {
+        self.close_open_menu();
+        self.pending_delete_document = None;
+        self.tab_drag = None;
+        self.sidebar_drag = None;
+        self.search_focused = false;
+        self.search_all_selected = false;
+        self.editor_focused = false;
+        self.find.focused = false;
+        self.clear_preedit();
+        self.renaming_document = Some(RenameState {
+            document_index: index,
+            text: current_name.to_owned(),
+            all_selected: true,
+            origin: RenameOrigin::TopTab,
+        });
+    }
+
+    /// Clear the select-all highlight on the active inline rename field so
+    /// subsequent typing appends to the existing text.
+    pub fn clear_rename_selection(&mut self) {
+        if let Some(state) = self.renaming_document.as_mut() {
+            state.all_selected = false;
+        }
     }
 
     /// Cancel inline renaming without modifying the document.

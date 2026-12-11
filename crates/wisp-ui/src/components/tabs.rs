@@ -9,15 +9,18 @@ use crate::icons;
 #[cfg(test)]
 use crate::layout::TAB_GAP;
 use crate::layout::{Layout, RADIUS_ROW, RADIUS_TAB};
+use crate::state::RenameOrigin;
 use crate::theme::{mix, Palette, BLACK, WHITE};
 use crate::{HitTarget, Rect, ShellState, SidebarView, UiModel};
 
 use super::common::{
-    center, centered_baseline, draw_elided, draw_hover, draw_outline, hovered, ui_icon_center_y,
+    center, centered_baseline, draw_elided, draw_hover, draw_inline_preedit, draw_outline, hovered,
+    single_line, ui_icon_center_y,
 };
 use super::DrawOutput;
 
 const TAB_WIDTH_MIN: f32 = 80.0;
+const TAB_RENAME_WIDTH_MIN: f32 = 120.0;
 const TAB_WIDTH_MAX: f32 = 180.0;
 // Winc's tab chrome: leading inset, file icon, label gap, trailing gap,
 // close target, and trailing inset. Long names may use the available strip.
@@ -26,12 +29,15 @@ const TAB_LABEL_GAP: f32 = 7.0;
 const TAB_CLOSE_GAP: f32 = 6.0;
 const TAB_CLOSE_SIZE: f32 = 16.0;
 const TAB_END_INSET: f32 = 6.0;
+const TAB_RENAME_END_INSET: f32 = 8.0;
 const TAB_CHROME: f32 = TAB_ICON_INSET
     + icons::FILE_WIDTH
     + TAB_LABEL_GAP
     + TAB_CLOSE_GAP
     + TAB_CLOSE_SIZE
     + TAB_END_INSET;
+const TAB_RENAME_CHROME: f32 =
+    TAB_ICON_INSET + icons::FILE_WIDTH + TAB_LABEL_GAP + TAB_RENAME_END_INSET + 4.0;
 const TAB_DIVIDER_HEIGHT: f32 = 14.0;
 
 // Match Winc's icon-only sidebar segments, including the two-pixel track rim.
@@ -163,9 +169,27 @@ pub(super) fn draw_top_bar(
         .iter()
         .position(|&index| Some(index) == active_document_index)
         .unwrap_or(0);
+    let renaming_tab = state
+        .renaming_document
+        .as_ref()
+        .filter(|rename| rename.origin == RenameOrigin::TopTab);
     let natural_widths: Vec<f32> = documents
         .iter()
         .map(|&index| {
+            if let Some(rename) = renaming_tab.filter(|rename| rename.document_index == index) {
+                let text_width = frame.measure(FontKind::Ui, metrics.ui_font_size, &rename.text);
+                let preedit_width = state.preedit.as_ref().map_or(0.0, |preedit| {
+                    frame.measure(
+                        FontKind::Ui,
+                        metrics.ui_font_size,
+                        &single_line(&preedit.text),
+                    )
+                });
+                let min_width = metrics.scale(TAB_RENAME_WIDTH_MIN).min(tab_width_limit);
+                return (text_width + preedit_width + metrics.scale(TAB_RENAME_CHROME))
+                    .ceil()
+                    .clamp(min_width, tab_width_limit);
+            }
             model
                 .document(index)
                 .map_or(metrics.scale(TAB_WIDTH_MIN), |document| {
@@ -201,7 +225,26 @@ pub(super) fn draw_top_bar(
             metrics.tab_height,
         );
         let active_tab = Some(document_index) == active_document_index;
-        output.tab_slots.push((rest_tab, document_index));
+        let is_renaming =
+            renaming_tab.is_some_and(|rename| rename.document_index == document_index);
+        if !is_renaming {
+            output.tab_slots.push((rest_tab, document_index));
+        }
+
+        if is_renaming {
+            draw_inline_rename_tab(
+                frame,
+                rest_tab,
+                metrics,
+                state,
+                palette,
+                layout.top_bar,
+                output,
+            );
+            previous_plain = false;
+            x += tab_width + metrics.tab_gap;
+            continue;
+        }
 
         if let Some((drag_from, drag_x)) = active_drag {
             if drag_from == document_index {
@@ -381,6 +424,113 @@ fn paint_tab_item(
     output
         .hits
         .push((close, HitTarget::CloseDocument(document_index)));
+}
+
+fn draw_inline_rename_tab(
+    frame: &mut Painter<'_, '_>,
+    tab: Rect,
+    metrics: crate::layout::ShellMetrics,
+    state: &ShellState,
+    palette: &Palette,
+    top_bar: Rect,
+    output: &mut DrawOutput,
+) {
+    let Some(rename) = state.renaming_document.as_ref() else {
+        return;
+    };
+    let tab_clip = tab.intersect(top_bar);
+    frame.rect_clipped(tab, palette.selected_unfocused, RADIUS_TAB, top_bar);
+    draw_outline(frame, tab, palette.accent, RADIUS_TAB, top_bar);
+    let icon_x = tab.x + metrics.scale(TAB_ICON_INSET);
+    let label_x = icon_x + icons::FILE_WIDTH + metrics.scale(TAB_LABEL_GAP);
+    icons::note(
+        frame,
+        (
+            icon_x + icons::FILE_WIDTH / 2.0,
+            ui_icon_center_y(frame, metrics.ui_font_size, tab),
+        ),
+        palette.text_muted,
+        tab_clip,
+    );
+    let text_clip = Rect::new(
+        label_x,
+        tab.y,
+        (tab.right() - metrics.scale(TAB_RENAME_END_INSET) - label_x).max(0.0),
+        tab.h,
+    )
+    .intersect(top_bar);
+    let baseline = centered_baseline(frame, FontKind::Ui, metrics.ui_font_size, tab);
+    let text_width = frame.measure(FontKind::Ui, metrics.ui_font_size, &rename.text);
+    let preedit_width = state.preedit.as_ref().map_or(0.0, |preedit| {
+        frame.measure(
+            FontKind::Ui,
+            metrics.ui_font_size,
+            &single_line(&preedit.text),
+        )
+    });
+    let total_width = text_width + preedit_width;
+    let text_x = if total_width > text_clip.w {
+        text_clip.right() - total_width
+    } else {
+        text_clip.x
+    };
+    if rename.all_selected && !rename.text.is_empty() {
+        frame.rect_clipped(
+            Rect::new(
+                text_x,
+                tab.y + metrics.scale(3.0),
+                text_width.max(2.0),
+                (tab.h - metrics.scale(6.0)).max(1.0),
+            ),
+            palette.selection,
+            3.0,
+            text_clip,
+        );
+    }
+    if !rename.text.is_empty() {
+        frame.text(
+            FontKind::Ui,
+            metrics.ui_font_size,
+            text_x,
+            baseline,
+            &rename.text,
+            palette.text,
+            text_clip,
+        );
+    }
+    let mut caret_x = text_x + text_width;
+    if let Some(preedit) = state.preedit.as_ref().filter(|p| !p.text.is_empty()) {
+        caret_x = draw_inline_preedit(
+            frame,
+            preedit,
+            caret_x,
+            baseline,
+            tab,
+            FontKind::Ui,
+            metrics.ui_font_size,
+            palette,
+            text_clip,
+        );
+    } else if state.caret_visible && !rename.all_selected {
+        frame.rect_clipped(
+            Rect::new(
+                caret_x,
+                tab.y + metrics.scale(4.0),
+                1.5,
+                (tab.h - metrics.scale(8.0)).max(1.0),
+            ),
+            palette.caret,
+            0.75,
+            text_clip,
+        );
+    }
+    output.caret_rect = Some(Rect::new(
+        caret_x.clamp(text_clip.x, text_clip.right()),
+        tab.y + metrics.scale(4.0),
+        1.5,
+        (tab.h - metrics.scale(8.0)).max(1.0),
+    ));
+    output.hits.push((tab_clip, HitTarget::FocusRenameInput));
 }
 
 fn draw_pin_button(

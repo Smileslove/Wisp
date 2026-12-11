@@ -167,6 +167,7 @@ impl WispApp {
                 return Ok(());
             }
             UiAction::FocusRenameInput => {
+                self.shell.clear_rename_selection();
                 self.reset_caret();
                 return Ok(());
             }

@@ -2572,3 +2572,72 @@ fn sidebar_and_tab_bar_reorder_independently_and_persist() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn double_clicking_top_tab_renames_inline_without_opening_sidebar() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let session = PersistentSession::load(Some(directory.path()))?;
+    let mut app = WispApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+    app.renderer = Some(
+        UiRenderer::offscreen(1100.0, 740.0, 1.0, ThemeMode::Dark).map_err(anyhow::Error::msg)?,
+    );
+    app.session.model.rename_document(0, "Original")?;
+    app.shell.sidebar_visible = false;
+    app.redraw()?;
+
+    let layout = app.shell.layout(1100.0, 740.0);
+    let tab_x = layout.tabs.x + 36.0;
+    let tab_y = layout.top_bar.y + layout.top_bar.h / 2.0;
+    assert!(app.shell.is_tab_slot_at(tab_x, tab_y, 0));
+
+    // Double-click the active top-bar tab to start inline rename.
+    app.pointer = Some((tab_x, tab_y));
+    app.handle_pointer_down()?;
+    let _ = app.shell.pointer_up(tab_x, tab_y);
+    assert!(!app.shell.is_renaming_document());
+
+    app.pointer = Some((tab_x, tab_y));
+    app.handle_pointer_down()?;
+    let _ = app.shell.pointer_up(tab_x, tab_y);
+    assert!(app.shell.is_renaming_document());
+    assert_eq!(app.shell.renaming_document_index(), Some(0));
+    assert!(!app.shell.sidebar_visible);
+
+    // Typing replaces the initially selected name; Enter commits it.
+    app.handle_key_input(
+        &Key::Character("Renamed".into()),
+        PhysicalKey::Code(KeyCode::KeyR),
+        Some("Renamed"),
+    )?;
+    app.handle_key_input(
+        &Key::Named(NamedKey::Enter),
+        PhysicalKey::Code(KeyCode::Enter),
+        None,
+    )?;
+    assert!(!app.shell.is_renaming_document());
+    assert_eq!(app.session.model.workspace().documents[0].name, "Renamed");
+    assert!(!app.shell.sidebar_visible);
+
+    // Double-click again, type draft text, and Escape cancels without modifying the title.
+    app.redraw()?;
+    app.pointer = Some((tab_x, tab_y));
+    app.handle_pointer_down()?;
+    let _ = app.shell.pointer_up(tab_x, tab_y);
+    app.pointer = Some((tab_x, tab_y));
+    app.handle_pointer_down()?;
+    let _ = app.shell.pointer_up(tab_x, tab_y);
+    assert!(app.shell.is_renaming_document());
+    app.handle_key_input(
+        &Key::Character("Temp".into()),
+        PhysicalKey::Code(KeyCode::KeyT),
+        Some("Temp"),
+    )?;
+    app.handle_key_input(
+        &Key::Named(NamedKey::Escape),
+        PhysicalKey::Code(KeyCode::Escape),
+        None,
+    )?;
+    assert!(!app.shell.is_renaming_document());
+    assert_eq!(app.session.model.workspace().documents[0].name, "Renamed");
+    Ok(())
+}

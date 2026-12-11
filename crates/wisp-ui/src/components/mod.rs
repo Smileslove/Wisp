@@ -757,6 +757,44 @@ mod tests {
     }
 
     #[test]
+    fn top_tab_inline_rename_hosts_focus_target_and_caret_only_in_top_bar() {
+        let model = MockModel::mixed();
+        let mut state = ShellState::default();
+        state.sidebar_visible = false;
+        state.start_rename_tab(0, "Scratch");
+        assert!(!state.sidebar_visible);
+
+        let layout = state.layout(960.0, 640.0);
+        let (_, hidden_sidebar_output) = offscreen_output(1.0, &model, &state);
+        let focus_hits: Vec<Rect> = hidden_sidebar_output
+            .hits
+            .iter()
+            .filter_map(|(rect, target)| (*target == HitTarget::FocusRenameInput).then_some(*rect))
+            .collect();
+        assert_eq!(focus_hits.len(), 1);
+        assert!(
+            focus_hits[0].y >= layout.top_bar.y
+                && focus_hits[0].bottom() <= layout.top_bar.bottom()
+        );
+        let caret = hidden_sidebar_output
+            .caret_rect
+            .expect("top tab rename should publish caret_rect for IME");
+        assert!(caret.y >= layout.top_bar.y && caret.bottom() <= layout.top_bar.bottom());
+
+        // Even when the sidebar is visible, TopTab rename should only render the
+        // inline input in the top bar, never duplicating it in the sidebar.
+        state.sidebar_visible = true;
+        let (_, visible_sidebar_output) = offscreen_output(1.0, &model, &state);
+        let visible_focus_hits: Vec<Rect> = visible_sidebar_output
+            .hits
+            .iter()
+            .filter_map(|(rect, target)| (*target == HitTarget::FocusRenameInput).then_some(*rect))
+            .collect();
+        assert_eq!(visible_focus_hits.len(), 1);
+        assert!(visible_focus_hits[0].bottom() <= layout.top_bar.bottom());
+    }
+
+    #[test]
     fn early_inactive_block_stays_visible_past_offset_cache_capacity() {
         let blocks = (0..LINE_OFFSET_CACHE_LIMIT + 2)
             .map(|index| MockBlock::new(format!("block-{index}"), "text", "a界"))

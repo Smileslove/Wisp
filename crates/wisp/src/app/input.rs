@@ -67,6 +67,18 @@ impl WispApp {
                 self.shell.todo_input_cancel();
                 self.shell.clear_pending_todo_delete();
             }
+            if let UiAction::SelectDocument(index) = action {
+                if self.shell.is_tab_slot_at(x, y, index) {
+                    let was_active = self.session.model.active_document_is_open()
+                        && self.session.model.workspace().current_document_index == index;
+                    let clicks = self.next_click_count(x, y);
+                    if was_active && clicks >= 2 {
+                        self.last_click = None;
+                        self.start_rename_tab(index);
+                        return Ok(());
+                    }
+                }
+            }
             self.apply_ui_action(action)?;
         } else if self.shell.is_renaming_document() {
             if let Some(index) = self.shell.renaming_document_index() {
@@ -525,6 +537,21 @@ impl WispApp {
         }
         self.reset_caret();
         Ok(())
+    }
+
+    pub(super) fn start_rename_tab(&mut self, index: usize) {
+        self.cancel_ime_composition();
+        if let Some(name) = self
+            .session
+            .model
+            .workspace()
+            .documents
+            .get(index)
+            .map(|document| document.name.clone())
+        {
+            self.shell.start_rename_tab(index, &name);
+        }
+        self.reset_caret();
     }
 
     pub(super) fn handle_rename_key(

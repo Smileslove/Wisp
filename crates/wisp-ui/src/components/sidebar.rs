@@ -7,6 +7,7 @@
 use crate::backend::{FontKind, Painter};
 use crate::icons;
 use crate::layout::{Layout, RADIUS_ROW};
+use crate::state::RenameOrigin;
 use crate::theme::Palette;
 use crate::{HitTarget, Rect, ShellState, SidebarView, ToolKind, UiModel};
 
@@ -91,10 +92,9 @@ pub(super) fn draw_sidebar(
                 (layout.tree.w - metrics.scale(8.0)).max(0.0),
                 metrics.row_height,
             );
-            let is_renaming = state
-                .renaming_document
-                .as_ref()
-                .is_some_and(|rename| rename.document_index == document_index);
+            let is_renaming = state.renaming_document.as_ref().is_some_and(|rename| {
+                rename.origin == RenameOrigin::Sidebar && rename.document_index == document_index
+            });
             let is_confirming_delete = state.pending_delete_document == Some(document_index);
 
             if vertically_visible(rest_row, layout.tree) && !is_renaming && !is_confirming_delete {
