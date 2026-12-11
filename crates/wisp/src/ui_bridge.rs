@@ -13,10 +13,10 @@ use wisp_tools::diff::{DiffOptions, DiffResult, DiffRowKind as ModelDiffRowKind}
 use wisp_tools::math::MathBlockCache;
 use wisp_ui::{
     BlockView, CodecToolView, DiffPane, DiffPaneSelection, DiffRowKind, DiffRowView,
-    DiffSummaryView, DocumentView, EditorOptions, EditorView, IndentStyle, JwtToolView, LineEnding,
-    RegexToolView, SearchResultView, SelectionView, ShortcutView, SyntaxLine, TextLines,
-    TextPosition, TextToolView, TimeToolView, TypographyOptions, UiModel, UrlToolView,
-    WindowOptions,
+    DiffSummaryView, DocumentView, EditorOptions, EditorView, IndentStyle, JsonToolView,
+    JwtToolView, LineEnding, RegexToolView, SearchResultView, SelectionView, ShortcutView,
+    SyntaxLine, TextLines, TextPosition, TextToolView, TimeToolView, TypographyOptions, UiModel,
+    UrlToolView, WindowOptions,
 };
 
 /// Visible-line adapter over the active editor's Rope.
@@ -110,6 +110,9 @@ pub struct AppView<'a> {
     regex_tool_view: RegexToolView<'a>,
     regex_tool_input: Option<EditorText<'a>>,
     regex_tool_output_lines: &'a [String],
+    json_tool_view: JsonToolView<'a>,
+    json_tool_input: Option<EditorText<'a>>,
+    json_tool_output_lines: &'a [String],
     editor_text: Option<EditorText<'a>>,
 }
 
@@ -160,6 +163,9 @@ impl<'a> AppView<'a> {
             regex_tool_view: RegexToolView::default(),
             regex_tool_input: None,
             regex_tool_output_lines: &[],
+            json_tool_view: JsonToolView::default(),
+            json_tool_input: None,
+            json_tool_output_lines: &[],
             editor_text,
         })
     }
@@ -262,6 +268,19 @@ impl<'a> AppView<'a> {
         self.regex_tool_view = view;
         self.regex_tool_input = Some(EditorText::new(input_editor));
         self.regex_tool_output_lines = output_lines;
+        self
+    }
+
+    /// Attach the JSON Workbench state, input editor, and output lines.
+    pub(crate) fn with_json_tool(
+        mut self,
+        view: JsonToolView<'a>,
+        input_editor: &'a Editor,
+        output_lines: &'a [String],
+    ) -> Self {
+        self.json_tool_view = view;
+        self.json_tool_input = Some(EditorText::new(input_editor));
+        self.json_tool_output_lines = output_lines;
         self
     }
 
@@ -638,6 +657,24 @@ impl UiModel for AppView<'_> {
 
     fn regex_tool_output_line(&self, index: usize) -> Option<&str> {
         self.regex_tool_output_lines.get(index).map(String::as_str)
+    }
+
+    fn json_tool_view(&self) -> JsonToolView<'_> {
+        self.json_tool_view
+    }
+
+    fn json_tool_input_lines(&self) -> Option<&dyn TextLines> {
+        self.json_tool_input
+            .as_ref()
+            .map(|text| text as &dyn TextLines)
+    }
+
+    fn json_tool_output_line_count(&self) -> usize {
+        self.json_tool_output_lines.len()
+    }
+
+    fn json_tool_output_line(&self, index: usize) -> Option<&str> {
+        self.json_tool_output_lines.get(index).map(String::as_str)
     }
 }
 

@@ -4,6 +4,7 @@
 
 mod codec;
 mod diff;
+mod json_tool;
 mod jwt;
 mod regex_tool;
 mod text;
@@ -28,6 +29,7 @@ pub(super) fn draw_tools_workspace(
 ) {
     match state.active_tool {
         ToolKind::Diff => diff::draw_diff_tool(frame, layout, model, state, palette, output),
+        ToolKind::Json => json_tool::draw_json_tool(frame, layout, model, state, palette, output),
         ToolKind::Text => text::draw_text_tool(frame, layout, model, state, palette, output),
         ToolKind::Codec => codec::draw_codec_tool(frame, layout, model, state, palette, output),
         ToolKind::Time => time::draw_time_tool(frame, layout, model, state, palette, output),

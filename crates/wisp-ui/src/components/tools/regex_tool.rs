@@ -243,7 +243,7 @@ pub(super) fn draw_regex_tool(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_inline_input(
+pub(super) fn draw_inline_input(
     frame: &mut Painter<'_, '_>,
     rect: Rect,
     prefix: &str,

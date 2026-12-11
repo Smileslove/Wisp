@@ -438,6 +438,11 @@ impl WispApp {
                 self.tools.regex.view(),
                 &self.tools.regex.input_editor,
                 &self.tools.regex.result.output_lines,
+            )
+            .with_json_tool(
+                self.tools.json.view(),
+                &self.tools.json.input_editor,
+                &self.tools.json.output_lines,
             );
         let drawn = self.shell.draw(renderer, &view, &status);
         if !drawn {

@@ -2723,3 +2723,84 @@ fn tab_context_actions_and_delete_note_undo_work_end_to_end() -> Result<()> {
     assert_eq!(beta.blocks[0].content, "important beta note");
     Ok(())
 }
+
+#[test]
+fn json_workbench_end_to_end_repair_expand_query_codegen_and_save() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let session = PersistentSession::load(Some(directory.path()))?;
+    let mut app = WispApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+    app.renderer = Some(
+        UiRenderer::offscreen(1100.0, 740.0, 1.0, ThemeMode::Dark).map_err(anyhow::Error::msg)?,
+    );
+
+    app.apply_ui_action(UiAction::SelectTool(wisp_ui::ToolKind::Json))?;
+    assert_eq!(app.shell.active_tool, wisp_ui::ToolKind::Json);
+
+    // 1. Relaxed JSON repair + key sorting + chain back to input.
+    app.tools.json.set_input_text(
+        "{ // comment\n z: 1, payload: '{\"nested\": True,}', a: [1, 2,], }".to_owned(),
+    );
+    assert!(app.tools.json.result.error.is_some());
+    app.apply_ui_action(UiAction::JsonTool(
+        wisp_ui::JsonToolAction::ToggleTolerantRepair,
+    ))?;
+    app.apply_ui_action(UiAction::JsonTool(wisp_ui::JsonToolAction::ToggleSortKeys))?;
+    assert!(app.tools.json.result.error.is_none());
+    app.apply_ui_action(UiAction::JsonTool(
+        wisp_ui::JsonToolAction::UseOutputAsInput,
+    ))?;
+
+    // 2. Deep unescape nested JSON string inside `payload`.
+    app.apply_ui_action(UiAction::JsonTool(wisp_ui::JsonToolAction::SetMode(
+        wisp_ui::JsonToolMode::Escape,
+    )))?;
+    app.apply_ui_action(UiAction::JsonTool(wisp_ui::JsonToolAction::SetEscapeOp(
+        wisp_ui::JsonEscapeOp::DeepUnescape,
+    )))?;
+    app.redraw()?;
+    assert!(app.tools.json.result.output.contains("\"nested\": true"));
+
+    // 3. Fill sample & run JSONPath query.
+    app.apply_ui_action(UiAction::JsonTool(wisp_ui::JsonToolAction::FillSample))?;
+    app.apply_ui_action(UiAction::JsonTool(wisp_ui::JsonToolAction::SetMode(
+        wisp_ui::JsonToolMode::Query,
+    )))?;
+    app.redraw()?;
+    assert_eq!(app.tools.json.result.match_count, Some(2));
+    assert!(app.tools.json.result.output.contains("\"alpha\""));
+    assert!(app.tools.json.result.output.contains("\"beta\""));
+
+    // 4. Generate Rust structs and save output as a new Rust note.
+    app.apply_ui_action(UiAction::JsonTool(wisp_ui::JsonToolAction::SetMode(
+        wisp_ui::JsonToolMode::Codegen,
+    )))?;
+    app.apply_ui_action(UiAction::JsonTool(wisp_ui::JsonToolAction::SetCodegenLang(
+        wisp_ui::JsonCodegenLang::Rust,
+    )))?;
+    app.redraw()?;
+    assert!(app.tools.json.result.output.contains("pub struct Root"));
+    let docs_before = app.session.model.workspace().documents.len();
+    app.apply_ui_action(UiAction::JsonTool(
+        wisp_ui::JsonToolAction::SaveOutputAsNote,
+    ))?;
+    assert_eq!(
+        app.session.model.workspace().documents.len(),
+        docs_before + 1
+    );
+    assert_eq!(app.shell.sidebar_view, wisp_ui::SidebarView::Notes);
+    let saved_doc = app
+        .session
+        .model
+        .workspace()
+        .current_document()
+        .expect("saved note");
+    assert_eq!(saved_doc.blocks[0].language, "rust");
+    assert!(app
+        .session
+        .model
+        .editor()?
+        .content
+        .to_string()
+        .contains("pub struct Root"));
+    Ok(())
+}

@@ -47,6 +47,8 @@ pub enum ToolKind {
     /// Side-by-side line and inline character text comparison.
     #[default]
     Diff,
+    /// Dual-pane JSON validator, repair, formatter, nested unescaper, JSONPath query, and type generator.
+    Json,
     /// Dual-pane multi-step text cleaning, deduplication, sorting, and joining.
     Text,
     /// Dual-pane Base64 / URL / Unicode / JSON escape / Hex codec and Hash digests.
@@ -66,6 +68,7 @@ impl ToolKind {
     pub const fn all() -> &'static [Self] {
         &[
             Self::Diff,
+            Self::Json,
             Self::Text,
             Self::Codec,
             Self::Time,
@@ -79,6 +82,7 @@ impl ToolKind {
     pub const fn title(self) -> &'static str {
         match self {
             Self::Diff => "文本对比",
+            Self::Json => "JSON 工具箱",
             Self::Text => "文本处理",
             Self::Codec => "编解码 & 哈希",
             Self::Time => "时间 & Cron",
@@ -92,6 +96,7 @@ impl ToolKind {
     pub const fn subtitle(self) -> &'static str {
         match self {
             Self::Diff => "左右双栏行级与字符级 Diff",
+            Self::Json => "校验修复、格式化排序、展开嵌套、JSONPath 与类型生成",
             Self::Text => "去重、排序、清洗与 SQL / JSON 拼接",
             Self::Codec => "Base64、URL、Unicode、Hex 与 SHA 摘要",
             Self::Time => "时间戳互转与 Cron 触发时间预览",
@@ -348,6 +353,105 @@ pub enum RegexToolAction {
     ClearInput,
     /// Copy the match report or replacement result to the clipboard.
     CopyOutput,
+}
+
+/// Top-level functional mode in the JSON Workbench tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum JsonToolMode {
+    /// Validate, repair, pretty-print, minify, and sort keys.
+    #[default]
+    Format,
+    /// Escape, unescape, or deeply expand nested JSON strings.
+    Escape,
+    /// Query the parsed JSON document with JSONPath expressions.
+    Query,
+    /// Generate strongly-typed model definitions from JSON.
+    Codegen,
+}
+
+/// Indentation and layout style in the JSON Workbench tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum JsonFormatStyle {
+    /// Two-space indentation.
+    #[default]
+    Pretty2,
+    /// Four-space indentation.
+    Pretty4,
+    /// Tab indentation.
+    PrettyTab,
+    /// Single-line minified JSON.
+    Compact,
+}
+
+/// Escape / unescape operation in the JSON Workbench tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum JsonEscapeOp {
+    /// Recursively expand nested escaped JSON strings inside string fields.
+    #[default]
+    DeepUnescape,
+    /// Unescape a single escaped JSON string literal.
+    Unescape,
+    /// Escape JSON into a single-line quoted string literal.
+    Escape,
+}
+
+/// Target language for typed model generation in the JSON Workbench tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum JsonCodegenLang {
+    /// TypeScript `interface` definitions.
+    #[default]
+    TypeScript,
+    /// Rust `serde` `struct` definitions.
+    Rust,
+    /// Go `struct` definitions with `json` tags.
+    Go,
+    /// Java `class` definitions.
+    Java,
+    /// Python `@dataclass` definitions.
+    Python,
+}
+
+/// Focused editable field inside the JSON Workbench tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum JsonToolFocus {
+    /// Multi-line JSON input editor pane.
+    #[default]
+    Input,
+    /// Single-line JSONPath expression input.
+    Query,
+    /// Single-line root type name input in Codegen mode.
+    RootName,
+}
+
+/// Interactive action emitted by the JSON Workbench tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum JsonToolAction {
+    /// Switch the primary mode (`Format`, `Escape`, `Query`, `Codegen`).
+    SetMode(JsonToolMode),
+    /// Select indentation or compact formatting style.
+    SetFormatStyle(JsonFormatStyle),
+    /// Toggle recursive alphabetical key sorting.
+    ToggleSortKeys,
+    /// Toggle relaxed JSON repair (comments, single quotes, unquoted keys, trailing commas).
+    ToggleTolerantRepair,
+    /// Select escape/unescape/deep-expand operation.
+    SetEscapeOp(JsonEscapeOp),
+    /// Select target codegen language.
+    SetCodegenLang(JsonCodegenLang),
+    /// Focus one of the editable inputs inside the JSON workbench.
+    Focus(JsonToolFocus),
+    /// Fill the input pane with a sample JSON document.
+    FillSample,
+    /// Paste clipboard text into the JSON input pane.
+    PasteInput,
+    /// Clear the JSON input pane.
+    ClearInput,
+    /// Copy the current output pane text to the clipboard.
+    CopyOutput,
+    /// Replace the left input pane with the current output for chained transforms.
+    UseOutputAsInput,
+    /// Save the current output as a new note in the workspace.
+    SaveOutputAsNote,
 }
 
 /// Active input side in the dual-pane Diff tool.
@@ -645,6 +749,8 @@ pub enum UiAction {
     UrlTool(UrlToolAction),
     /// Execute an action inside the Regex Tester tool.
     RegexTool(RegexToolAction),
+    /// Execute an action inside the JSON Workbench tool.
+    JsonTool(JsonToolAction),
     /// Open the sidebar search segment and focus its query locally.
     FocusSearch,
     /// Clear the local search query.

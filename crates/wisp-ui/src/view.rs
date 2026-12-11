@@ -558,6 +558,45 @@ pub struct RegexToolView<'a> {
     pub input_selection: DiffPaneSelection,
 }
 
+/// Read-only state projection for the JSON Workbench tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct JsonToolView<'a> {
+    /// Active primary mode (`Format`, `Escape`, `Query`, `Codegen`).
+    pub mode: crate::JsonToolMode,
+    /// Active indentation / minify style.
+    pub format_style: crate::JsonFormatStyle,
+    /// Whether object keys are recursively sorted alphabetically.
+    pub sort_keys: bool,
+    /// Whether relaxed JSON repair is enabled.
+    pub tolerant_repair: bool,
+    /// Active escape / unescape / deep-expand operation.
+    pub escape_op: crate::JsonEscapeOp,
+    /// Active codegen target language.
+    pub codegen_lang: crate::JsonCodegenLang,
+    /// Which editable input inside the JSON workbench currently holds keyboard focus.
+    pub focus: crate::JsonToolFocus,
+    /// Current JSONPath query string.
+    pub query: &'a str,
+    /// Zero-based Unicode-scalar caret column inside `query`.
+    pub query_cursor: usize,
+    /// Whether all characters in `query` are currently selected.
+    pub query_selected_all: bool,
+    /// Current root type name used by Codegen mode.
+    pub root_name: &'a str,
+    /// Zero-based Unicode-scalar caret column inside `root_name`.
+    pub root_name_cursor: usize,
+    /// Whether all characters in `root_name` are currently selected.
+    pub root_name_selected_all: bool,
+    /// Short summary or structural metadata displayed in the right pane header.
+    pub summary: &'a str,
+    /// Optional parse/query error message displayed in the output pane.
+    pub error: Option<&'a str>,
+    /// Character count of the left input pane.
+    pub input_char_count: usize,
+    /// Caret and selection state for the left editable JSON input pane.
+    pub input_selection: DiffPaneSelection,
+}
+
 /// Read-only projection of a single item inside a structured todo block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TodoItemView {
@@ -763,6 +802,22 @@ pub trait UiModel {
     }
     /// Borrow one output line of the Regex Tester tool by zero-based index.
     fn regex_tool_output_line(&self, _index: usize) -> Option<&str> {
+        None
+    }
+    /// Read-only state projection for the JSON Workbench tool.
+    fn json_tool_view(&self) -> JsonToolView<'_> {
+        JsonToolView::default()
+    }
+    /// Visible-line reader for the JSON Workbench editable input pane.
+    fn json_tool_input_lines(&self) -> Option<&dyn TextLines> {
+        None
+    }
+    /// Number of output lines in the JSON Workbench tool.
+    fn json_tool_output_line_count(&self) -> usize {
+        0
+    }
+    /// Borrow one output line of the JSON Workbench tool by zero-based index.
+    fn json_tool_output_line(&self, _index: usize) -> Option<&str> {
         None
     }
     /// Read-only structured todo projection for a block whose language is `"todo"`.

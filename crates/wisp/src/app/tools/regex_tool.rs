@@ -312,7 +312,7 @@ impl RegexController {
     }
 }
 
-fn handle_inline_input_key(
+pub(super) fn handle_inline_input_key(
     target: &mut InlineInput,
     ctx: &mut ToolKeyContext<'_>,
     logical_key: &Key,

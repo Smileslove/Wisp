@@ -23,6 +23,7 @@ pub mod window;
 
 pub use actions::{
     BlockTransformAction, CodecToolAction, CodecToolKind, DiffPane, DiffViewMode, HitTarget,
+    JsonCodegenLang, JsonEscapeOp, JsonFormatStyle, JsonToolAction, JsonToolFocus, JsonToolMode,
     JwtToolAction, RegexToolAction, RegexToolFocus, RegexToolMode, SettingsChoice, SettingsPage,
     TextCaseKind, TextJoinKind, TextSortKind, TextToolAction, TimeToolAction, TimeToolMode,
     TodoAction, TodoBucket, TodoFilter, ToolKind, UiAction, UrlToolAction, UrlToolMode,
@@ -37,7 +38,7 @@ pub use state::{
 pub use theme::{AppearanceMode, ThemeMode};
 pub use view::{
     BlockView, CodecToolView, DiffPaneSelection, DiffRowKind, DiffRowView, DiffSummaryView,
-    DocumentView, EditorOptions, EditorView, IndentStyle, JwtToolView, LineEnding,
+    DocumentView, EditorOptions, EditorView, IndentStyle, JsonToolView, JwtToolView, LineEnding,
     RegexHighlightView, RegexToolView, SearchResultView, SelectionView, ShortcutView, SyntaxLine,
     TextLines, TextPosition, TextToolView, TimeToolView, TodoBlockView, TodoItemView,
     TypographyOptions, UiModel, UrlToolView, WindowOptions,

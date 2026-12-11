@@ -7,6 +7,7 @@
 
 pub(super) mod codec;
 pub(super) mod diff;
+pub(super) mod json_tool;
 pub(super) mod jwt;
 pub(super) mod regex_tool;
 pub(super) mod text;
@@ -15,6 +16,7 @@ pub(super) mod url_tool;
 
 pub(super) use codec::CodecController;
 pub(super) use diff::DiffController;
+pub(super) use json_tool::JsonController;
 pub(super) use jwt::JwtController;
 pub(super) use regex_tool::RegexController;
 pub(super) use text::TextController;
@@ -24,7 +26,9 @@ pub(super) use url_tool::UrlController;
 use crate::shortcuts::{self, Command};
 use winit::keyboard::{Key, NamedKey};
 use wisp_editor::{CharSelection as EditorCharSelection, EditBatch, Editor, TextEdit};
-use wisp_ui::{DiffPaneSelection, RegexToolFocus, ShellState, TextPosition, ToolKind};
+use wisp_ui::{
+    DiffPaneSelection, JsonToolFocus, RegexToolFocus, ShellState, TextPosition, ToolKind,
+};
 
 /// Minimal host context passed into a tool controller when handling a key event.
 pub(super) struct ToolKeyContext<'a> {
@@ -47,6 +51,7 @@ pub(super) struct ToolKeyOutcome {
 /// Aggregates all interactive tool controllers in the Tools workspace.
 pub(super) struct ToolsController {
     pub(super) diff: DiffController,
+    pub(super) json: JsonController,
     pub(super) text: TextController,
     pub(super) codec: CodecController,
     pub(super) time: TimeController,
@@ -59,6 +64,7 @@ impl ToolsController {
     pub(super) fn new() -> Self {
         Self {
             diff: DiffController::new(),
+            json: JsonController::new(),
             text: TextController::new(),
             codec: CodecController::new(),
             time: TimeController::new(),
@@ -78,6 +84,7 @@ impl ToolsController {
     ) -> ToolKeyOutcome {
         match ctx.shell.active_tool {
             ToolKind::Diff => self.diff.handle_key(ctx, logical_key, command, text),
+            ToolKind::Json => self.json.handle_key(ctx, logical_key, command, text),
             ToolKind::Text => self.text.handle_key(ctx, logical_key, command, text),
             ToolKind::Codec => self.codec.handle_key(ctx, logical_key, command, text),
             ToolKind::Time => self.time.handle_key(ctx, logical_key, command, text),
@@ -94,6 +101,9 @@ impl ToolsController {
                 let pane = shell.diff_focused_pane;
                 self.diff.editor_mut(pane).insert(text);
                 self.diff.recompute();
+            }
+            ToolKind::Json => {
+                self.json.insert_ime(text);
             }
             ToolKind::Text => {
                 self.text.input_editor.insert(text);
@@ -129,6 +139,10 @@ impl ToolsController {
         column: usize,
     ) {
         match active_tool {
+            ToolKind::Json => {
+                self.json.focus = JsonToolFocus::Input;
+                self.json.input_editor.move_cursor_to((line, column));
+            }
             ToolKind::Text => self.text.input_editor.move_cursor_to((line, column)),
             ToolKind::Codec => self.codec.input_editor.move_cursor_to((line, column)),
             ToolKind::Time => self.time.input_editor.move_cursor_to((line, column)),

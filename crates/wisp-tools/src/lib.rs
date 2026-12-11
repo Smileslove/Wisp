@@ -6,6 +6,7 @@
 
 pub mod codec;
 pub mod diff;
+pub mod json_tool;
 pub mod jwt;
 pub mod math;
 pub mod regex_tool;

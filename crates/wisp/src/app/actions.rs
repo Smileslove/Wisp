@@ -761,6 +761,32 @@ impl WispApp {
                 self.apply_tool_outcome(outcome);
                 return Ok(());
             }
+            UiAction::JsonTool(json_action) => {
+                self.cancel_ime_composition();
+                if matches!(json_action, wisp_ui::JsonToolAction::SaveOutputAsNote) {
+                    let content = self.tools.json.result.output.clone();
+                    if !content.is_empty() {
+                        let lang = self.tools.json.output_language_hint();
+                        self.session.model.new_document()?;
+                        self.session.model.set_language(lang)?;
+                        self.session.model.insert(content)?;
+                        self.shell.sidebar_view = wisp_ui::SidebarView::Notes;
+                        self.shell.scroll_y = 0.0;
+                        self.shell.scroll_x = 0.0;
+                        self.shell.editor_focused = true;
+                        self.reset_caret();
+                    }
+                    return Ok(());
+                }
+                let clipboard_text = if matches!(json_action, wisp_ui::JsonToolAction::PasteInput) {
+                    self.clipboard_mut().ok().and_then(|cb| cb.get_text().ok())
+                } else {
+                    None
+                };
+                let outcome = self.tools.json.apply_action(json_action, clipboard_text);
+                self.apply_tool_outcome(outcome);
+                return Ok(());
+            }
             UiAction::ShowNotes
             | UiAction::ShowSearch
             | UiAction::FocusSearch
