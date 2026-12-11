@@ -25,8 +25,9 @@ pub use actions::{
     BlockTransformAction, CodecToolAction, CodecToolKind, DiffPane, DiffViewMode, HitTarget,
     JsonCodegenLang, JsonEscapeOp, JsonFormatStyle, JsonToolAction, JsonToolFocus, JsonToolMode,
     JwtToolAction, RegexToolAction, RegexToolFocus, RegexToolMode, SettingsChoice, SettingsPage,
-    TextCaseKind, TextJoinKind, TextSortKind, TextToolAction, TimeToolAction, TimeToolMode,
-    TodoAction, TodoBucket, TodoFilter, ToolKind, UiAction, UrlToolAction, UrlToolMode,
+    TextCaseKind, TextDedupeKind, TextFilterKind, TextSortKind, TextToolAction, TextToolFocus,
+    TimeToolAction, TimeToolMode, TodoAction, TodoBucket, TodoFilter, ToolKind, UiAction,
+    UrlToolAction, UrlToolMode,
 };
 pub use backend::{font_catalog, load_font_catalog, FontFamily, ImageView, UiRenderer};
 pub use geometry::{HitRegion, Rect};

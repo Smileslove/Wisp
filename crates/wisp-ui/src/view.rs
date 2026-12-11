@@ -415,29 +415,73 @@ pub struct DiffPaneSelection {
 
 /// Read-only state projection for the Text Workbench tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct TextToolView {
+pub struct TextToolView<'a> {
+    /// Whether ANSI terminal escape stripping is enabled.
+    pub strip_ansi: bool,
+    /// Whether common leading indentation removal is enabled.
+    pub dedent: bool,
     /// Whether leading/trailing whitespace trimming is enabled.
     pub trim_lines: bool,
+    /// Whether collapsing repeated spaces is enabled.
+    pub collapse_spaces: bool,
     /// Whether empty line removal is enabled.
     pub remove_empty: bool,
-    /// Whether duplicate line removal is enabled.
-    pub dedupe: bool,
+    /// Whether aligned 1-based line numbers are prepended to output lines.
+    pub add_line_numbers: bool,
+    /// Active line deduplication mode.
+    pub dedupe: crate::TextDedupeKind,
     /// Active line sorting order.
     pub sort: crate::TextSortKind,
-    /// Active character case conversion mode.
+    /// Active character case / identifier style conversion mode.
     pub case: crate::TextCaseKind,
-    /// Active output joining / formatting mode.
-    pub join: crate::TextJoinKind,
+    /// Active line filtering mode.
+    pub filter_mode: crate::TextFilterKind,
+    /// Current line-filter keyword text.
+    pub filter_query: &'a str,
+    /// Character cursor inside `filter_query`.
+    pub filter_cursor: usize,
+    /// Whether `filter_query` is currently select-all highlighted.
+    pub filter_selected_all: bool,
+    /// Whether line filtering is case-sensitive.
+    pub filter_case_sensitive: bool,
+    /// Current literal find query text.
+    pub find_query: &'a str,
+    /// Character cursor inside `find_query`.
+    pub find_cursor: usize,
+    /// Whether `find_query` is currently select-all highlighted.
+    pub find_selected_all: bool,
+    /// Current literal replacement text.
+    pub replace_with: &'a str,
+    /// Character cursor inside `replace_with`.
+    pub replace_cursor: usize,
+    /// Whether `replace_with` is currently select-all highlighted.
+    pub replace_selected_all: bool,
+    /// Whether literal find & replace is case-sensitive.
+    pub find_case_sensitive: bool,
+    /// Active keyboard focus field inside the Text Workbench tool.
+    pub focus: crate::TextToolFocus,
     /// Logical line count of the raw input.
     pub input_line_count: usize,
+    /// Word count of the raw input.
+    pub input_word_count: usize,
     /// Character count of the raw input.
     pub input_char_count: usize,
+    /// UTF-8 byte count of the raw input.
+    pub input_byte_count: usize,
     /// Logical line count of the processed output.
     pub output_line_count: usize,
+    /// Word count of the processed output.
+    pub output_word_count: usize,
     /// Character count of the processed output.
     pub output_char_count: usize,
+    /// UTF-8 byte count of the processed output.
+    pub output_byte_count: usize,
     /// Number of duplicate lines removed by deduplication.
     pub removed_duplicates: usize,
+    /// Number of lines removed by line filtering.
+    pub filtered_out_lines: usize,
+    /// Number of literal occurrences replaced by find & replace.
+    pub replace_count: usize,
     /// Caret and selection state for the editable left input pane.
     pub input_selection: DiffPaneSelection,
 }
@@ -709,7 +753,7 @@ pub trait UiModel {
         None
     }
     /// Read-only state projection for the Text Workbench tool.
-    fn text_tool_view(&self) -> TextToolView {
+    fn text_tool_view(&self) -> TextToolView<'_> {
         TextToolView::default()
     }
     /// Visible-line reader for the Text Workbench editable input pane.

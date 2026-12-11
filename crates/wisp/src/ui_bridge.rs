@@ -92,7 +92,7 @@ pub struct AppView<'a> {
     diff_active_hunk: Option<usize>,
     diff_left_selection: DiffPaneSelection,
     diff_right_selection: DiffPaneSelection,
-    text_tool_view: TextToolView,
+    text_tool_view: TextToolView<'a>,
     text_tool_input: Option<EditorText<'a>>,
     text_tool_output_lines: &'a [String],
     codec_tool_view: CodecToolView<'a>,
@@ -196,7 +196,7 @@ impl<'a> AppView<'a> {
     /// Attach the Text Workbench state, input editor, and output lines.
     pub(crate) fn with_text_tool(
         mut self,
-        view: TextToolView,
+        view: TextToolView<'a>,
         input_editor: &'a Editor,
         output_lines: &'a [String],
     ) -> Self {
@@ -551,7 +551,7 @@ impl UiModel for AppView<'_> {
         self.diff_result?.hunk_rows.get(idx).copied()
     }
 
-    fn text_tool_view(&self) -> TextToolView {
+    fn text_tool_view(&self) -> TextToolView<'_> {
         self.text_tool_view
     }
 

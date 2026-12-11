@@ -1782,7 +1782,7 @@ fn two_stage_block_jump_and_select_all_whole_note_flow() -> Result<()> {
 }
 
 #[test]
-fn text_workbench_tool_chains_cleaning_sorting_joining_and_apply_back() -> Result<()> {
+fn text_workbench_tool_chains_cleaning_filtering_case_sorting_and_apply_back() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let session = PersistentSession::load(Some(directory.path()))?;
     let mut app = WispApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
@@ -1791,33 +1791,58 @@ fn text_workbench_tool_chains_cleaning_sorting_joining_and_apply_back() -> Resul
     assert_eq!(app.shell.sidebar_view, SidebarView::Tools);
     assert_eq!(app.shell.active_tool, ToolKind::Text);
 
-    app.tools
-        .text
-        .set_input_text("  id_b \n\nid_a\nid_b\n  id_c  ".to_owned());
+    app.tools.text.set_input_text(
+        "  \x1b[32muser_item10\x1b[0m \n\nuser_item2\nuser_item2\n  skip_me  ".to_owned(),
+    );
+    app.apply_ui_action(UiAction::TextTool(wisp_ui::TextToolAction::ToggleStripAnsi))?;
     app.apply_ui_action(UiAction::TextTool(wisp_ui::TextToolAction::ToggleTrim))?;
     app.apply_ui_action(UiAction::TextTool(
         wisp_ui::TextToolAction::ToggleRemoveEmpty,
     ))?;
-    app.apply_ui_action(UiAction::TextTool(wisp_ui::TextToolAction::ToggleDedupe))?;
+    app.apply_ui_action(UiAction::TextTool(wisp_ui::TextToolAction::SetFilterMode(
+        wisp_ui::TextFilterKind::Include,
+    )))?;
+    app.tools.text.insert_ime("user".to_owned());
+    app.apply_ui_action(UiAction::TextTool(wisp_ui::TextToolAction::Focus(
+        wisp_ui::TextToolFocus::Find,
+    )))?;
+    app.tools.text.insert_ime("user".to_owned());
+    app.apply_ui_action(UiAction::TextTool(wisp_ui::TextToolAction::Focus(
+        wisp_ui::TextToolFocus::Replace,
+    )))?;
+    app.tools.text.insert_ime("order".to_owned());
+    app.apply_ui_action(UiAction::TextTool(wisp_ui::TextToolAction::SetCase(
+        wisp_ui::TextCaseKind::Camel,
+    )))?;
+    app.apply_ui_action(UiAction::TextTool(wisp_ui::TextToolAction::SetDedupe(
+        wisp_ui::TextDedupeKind::Unique,
+    )))?;
     app.apply_ui_action(UiAction::TextTool(wisp_ui::TextToolAction::SetSort(
-        wisp_ui::TextSortKind::Asc,
+        wisp_ui::TextSortKind::Natural,
     )))?;
-    app.apply_ui_action(UiAction::TextTool(wisp_ui::TextToolAction::SetJoin(
-        wisp_ui::TextJoinKind::SqlSingleQuote,
-    )))?;
+    app.apply_ui_action(UiAction::TextTool(
+        wisp_ui::TextToolAction::ToggleLineNumbers,
+    ))?;
 
-    assert_eq!(app.tools.text.result.output, "'id_a', 'id_b', 'id_c'");
+    assert_eq!(
+        app.tools.text.result.output,
+        "1. orderItem2\n2. orderItem10"
+    );
     assert_eq!(app.tools.text.result.removed_duplicates, 1);
+    assert_eq!(app.tools.text.result.filtered_out_lines, 1);
+    assert_eq!(app.tools.text.result.replace_count, 3);
 
-    // Apply output back to input resets options and populates input for the next round.
+    // Apply output back to input resets options and inline inputs for the next round.
     app.apply_ui_action(UiAction::TextTool(
         wisp_ui::TextToolAction::ApplyOutputToInput,
     ))?;
     assert_eq!(
         app.tools.text.input_editor.get_content(),
-        "'id_a', 'id_b', 'id_c'"
+        "1. orderItem2\n2. orderItem10"
     );
-    assert!(!app.tools.text.options.dedupe);
+    assert!(!app.tools.text.options.is_active());
+    assert!(app.tools.text.filter_input.text.is_empty());
+    assert!(app.tools.text.find_input.text.is_empty());
     Ok(())
 }
 

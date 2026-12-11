@@ -97,7 +97,7 @@ impl ToolKind {
         match self {
             Self::Diff => "左右双栏行级与字符级 Diff",
             Self::Json => "校验修复、格式化排序、展开嵌套、JSONPath 与类型生成",
-            Self::Text => "去重、排序、清洗与 SQL / JSON 拼接",
+            Self::Text => "清洗、去重排序、行过滤、命名风格、查找替换与缩进",
             Self::Codec => "Base64、URL、Unicode、Hex 与 SHA 摘要",
             Self::Time => "时间戳互转与 Cron 触发时间预览",
             Self::Jwt => "离线拆解 Header / Payload 与过期状态",
@@ -105,6 +105,18 @@ impl ToolKind {
             Self::Regex => "实时匹配高亮、捕获组拆解与替换预览",
         }
     }
+}
+
+/// Line deduplication mode in the Text Workbench tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum TextDedupeKind {
+    /// Keep all lines including duplicates.
+    #[default]
+    None,
+    /// Remove duplicate lines while preserving first-seen order.
+    Unique,
+    /// Keep only lines that appear more than once.
+    DuplicatesOnly,
 }
 
 /// Line sorting mode in the Text Workbench tool.
@@ -117,11 +129,13 @@ pub enum TextSortKind {
     Asc,
     /// Sort lines descending (Z -> A).
     Desc,
+    /// Sort lines in natural order (`item2` before `item10`).
+    Natural,
     /// Reverse line order.
     Reverse,
 }
 
-/// Character case conversion mode in the Text Workbench tool.
+/// Character case and identifier naming conversion mode in the Text Workbench tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum TextCaseKind {
     /// Leave original casing untouched.
@@ -131,20 +145,42 @@ pub enum TextCaseKind {
     Upper,
     /// Convert characters to lowercase.
     Lower,
+    /// Convert line tokens to `camelCase`.
+    Camel,
+    /// Convert line tokens to `snake_case`.
+    Snake,
+    /// Convert line tokens to `PascalCase`.
+    Pascal,
+    /// Convert line tokens to `kebab-case`.
+    Kebab,
+    /// Convert line tokens to `CONSTANT_CASE`.
+    Constant,
 }
 
-/// Output joining / formatting mode in the Text Workbench tool.
+/// Line filtering mode in the Text Workbench tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum TextJoinKind {
-    /// Emit one item per line.
+pub enum TextFilterKind {
+    /// Filtering disabled.
     #[default]
-    Lines,
-    /// Join items with `, `.
-    Comma,
-    /// Format items as SQL single-quoted list (`'a', 'b'`).
-    SqlSingleQuote,
-    /// Format items as a compact JSON string array.
-    JsonArray,
+    Off,
+    /// Keep only lines containing the filter query.
+    Include,
+    /// Drop lines containing the filter query.
+    Exclude,
+}
+
+/// Focused input field inside the Text Workbench tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum TextToolFocus {
+    /// Main multi-line text input pane.
+    #[default]
+    Input,
+    /// Inline line-filter keyword input.
+    Filter,
+    /// Inline literal find query input.
+    Find,
+    /// Inline literal replacement input.
+    Replace,
 }
 
 /// Semantic actions inside the Text Workbench tool.
@@ -154,14 +190,28 @@ pub enum TextToolAction {
     ToggleTrim,
     /// Toggle removing empty or whitespace-only lines.
     ToggleRemoveEmpty,
-    /// Toggle deduplicating lines while preserving first-seen order.
-    ToggleDedupe,
+    /// Toggle collapsing runs of horizontal whitespace into a single space.
+    ToggleCollapseSpaces,
+    /// Toggle stripping ANSI terminal escape sequences.
+    ToggleStripAnsi,
+    /// Toggle removing shared leading indentation across non-empty lines.
+    ToggleDedent,
+    /// Toggle prefixing each output line with an aligned 1-based line number.
+    ToggleLineNumbers,
+    /// Select line deduplication mode.
+    SetDedupe(TextDedupeKind),
     /// Select line sorting mode.
     SetSort(TextSortKind),
-    /// Select character case conversion mode.
+    /// Select character case / identifier style conversion mode.
     SetCase(TextCaseKind),
-    /// Select output joining / formatting mode.
-    SetJoin(TextJoinKind),
+    /// Select line filtering mode.
+    SetFilterMode(TextFilterKind),
+    /// Toggle case sensitivity for line filtering.
+    ToggleFilterCaseSensitive,
+    /// Toggle case sensitivity for literal find & replace.
+    ToggleFindCaseSensitive,
+    /// Move keyboard focus to a Text Workbench input field.
+    Focus(TextToolFocus),
     /// Paste clipboard text into the input pane.
     PasteInput,
     /// Clear the input pane.

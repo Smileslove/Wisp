@@ -27,7 +27,8 @@ use crate::shortcuts::{self, Command};
 use winit::keyboard::{Key, NamedKey};
 use wisp_editor::{CharSelection as EditorCharSelection, EditBatch, Editor, TextEdit};
 use wisp_ui::{
-    DiffPaneSelection, JsonToolFocus, RegexToolFocus, ShellState, TextPosition, ToolKind,
+    DiffPaneSelection, JsonToolFocus, RegexToolFocus, ShellState, TextPosition, TextToolFocus,
+    ToolKind,
 };
 
 /// Minimal host context passed into a tool controller when handling a key event.
@@ -106,8 +107,7 @@ impl ToolsController {
                 self.json.insert_ime(text);
             }
             ToolKind::Text => {
-                self.text.input_editor.insert(text);
-                self.text.recompute();
+                self.text.insert_ime(text);
             }
             ToolKind::Codec => {
                 self.codec.input_editor.insert(text);
@@ -143,7 +143,10 @@ impl ToolsController {
                 self.json.focus = JsonToolFocus::Input;
                 self.json.input_editor.move_cursor_to((line, column));
             }
-            ToolKind::Text => self.text.input_editor.move_cursor_to((line, column)),
+            ToolKind::Text => {
+                self.text.focus = TextToolFocus::Input;
+                self.text.input_editor.move_cursor_to((line, column));
+            }
             ToolKind::Codec => self.codec.input_editor.move_cursor_to((line, column)),
             ToolKind::Time => self.time.input_editor.move_cursor_to((line, column)),
             ToolKind::Jwt => self.jwt.input_editor.move_cursor_to((line, column)),
