@@ -135,6 +135,7 @@ pub(crate) enum SettingKind {
     AlwaysOnTop,
     FollowCursorScreen,
     LaunchAtLogin,
+    ShowDockIcon,
     UiFont,
     UiFontSize,
     EditorFont,
@@ -148,12 +149,28 @@ pub(crate) enum SettingKind {
     CaretBlink,
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) const GENERAL_SETTINGS: &[SettingKind] = &[
+    SettingKind::AlwaysOnTop,
+    SettingKind::FollowCursorScreen,
+    SettingKind::LaunchAtLogin,
+    SettingKind::ShowDockIcon,
+];
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) const GENERAL_SETTINGS: &[SettingKind] = &[
+    SettingKind::AlwaysOnTop,
+    SettingKind::FollowCursorScreen,
+    SettingKind::LaunchAtLogin,
+];
+
 impl SettingKind {
     pub(crate) const fn page(self) -> SettingsPage {
         match self {
-            Self::AlwaysOnTop | Self::FollowCursorScreen | Self::LaunchAtLogin => {
-                SettingsPage::General
-            }
+            Self::AlwaysOnTop
+            | Self::FollowCursorScreen
+            | Self::LaunchAtLogin
+            | Self::ShowDockIcon => SettingsPage::General,
             Self::Theme | Self::Sidebar | Self::UiFont | Self::UiFontSize => {
                 SettingsPage::Appearance
             }
@@ -247,6 +264,19 @@ pub(crate) fn setting_matches_query(setting: SettingKind, query: &str) -> bool {
             "login",
             "autostart",
             "startup",
+        ],
+        SettingKind::ShowDockIcon => &[
+            "通用",
+            "窗口",
+            "程序坞",
+            "dock",
+            "图标",
+            "显示程序坞图标",
+            "显示 dock 图标",
+            "cmd+tab",
+            "general",
+            "icon",
+            "switcher",
         ],
         SettingKind::UiFont => &["外观", "界面字体", "字体", "interface font", "ui font"],
         SettingKind::UiFontSize => &[
@@ -399,6 +429,7 @@ pub(crate) enum SettingsFocus {
     AlwaysOnTop,
     FollowCursorScreen,
     LaunchAtLogin,
+    ShowDockIcon,
     UiFont,
     UiFontSizeDecrease,
     UiFontSizeIncrease,
@@ -743,6 +774,10 @@ impl SettingsState {
         if visible(SettingKind::LaunchAtLogin) {
             values.push(SettingsFocus::LaunchAtLogin);
         }
+        #[cfg(target_os = "macos")]
+        if visible(SettingKind::ShowDockIcon) {
+            values.push(SettingsFocus::ShowDockIcon);
+        }
         if visible(SettingKind::Theme) {
             values.extend(
                 AppearanceMode::ALL
@@ -824,6 +859,9 @@ impl SettingsState {
             }
             SettingsFocus::LaunchAtLogin => {
                 HitTarget::SetLaunchAtLogin(!self.window_options.launch_at_login)
+            }
+            SettingsFocus::ShowDockIcon => {
+                HitTarget::SetShowDockIcon(!self.window_options.show_dock_icon)
             }
             SettingsFocus::UiFont => HitTarget::ToggleSettingsChoice(SettingsChoice::UiFont),
             SettingsFocus::UiFontSizeDecrease if ui_size > 10 => {
@@ -926,6 +964,7 @@ impl SettingsState {
             HitTarget::SetAlwaysOnTop(_) => SettingsFocus::AlwaysOnTop,
             HitTarget::SetFollowCursorScreen(_) => SettingsFocus::FollowCursorScreen,
             HitTarget::SetLaunchAtLogin(_) => SettingsFocus::LaunchAtLogin,
+            HitTarget::SetShowDockIcon(_) => SettingsFocus::ShowDockIcon,
             HitTarget::ToggleSettingsChoice(SettingsChoice::UiFont) => SettingsFocus::UiFont,
             HitTarget::SetUiFontSize(value) if value < self.ui_font_size.clamp(10, 24) => {
                 SettingsFocus::UiFontSizeDecrease
@@ -973,6 +1012,7 @@ impl SettingsState {
             SettingsFocus::AlwaysOnTop => Some(SettingKind::AlwaysOnTop),
             SettingsFocus::FollowCursorScreen => Some(SettingKind::FollowCursorScreen),
             SettingsFocus::LaunchAtLogin => Some(SettingKind::LaunchAtLogin),
+            SettingsFocus::ShowDockIcon => Some(SettingKind::ShowDockIcon),
             SettingsFocus::UiFont => Some(SettingKind::UiFont),
             SettingsFocus::UiFontSizeDecrease | SettingsFocus::UiFontSizeIncrease => {
                 Some(SettingKind::UiFontSize)
@@ -1004,14 +1044,7 @@ impl SettingsState {
         let target = self.focused_setting()?;
         let searching = !self.query.trim().is_empty();
         let pages = [
-            (
-                SettingsPage::General,
-                &[
-                    SettingKind::AlwaysOnTop,
-                    SettingKind::FollowCursorScreen,
-                    SettingKind::LaunchAtLogin,
-                ][..],
-            ),
+            (SettingsPage::General, GENERAL_SETTINGS),
             (
                 SettingsPage::Appearance,
                 &[

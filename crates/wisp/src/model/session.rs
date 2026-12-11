@@ -358,6 +358,14 @@ impl PersistentSession {
         }
     }
 
+    /// Persist whether Wisp displays an application icon in the macOS Dock.
+    pub fn set_show_dock_icon(&mut self, visible: bool) {
+        if self.config.show_dock_icon != visible {
+            self.config.show_dock_icon = visible;
+            self.config_revision += 1;
+        }
+    }
+
     /// Snapshot open tab order, active cursor position, and collapsed block IDs into config.
     pub fn sync_session_state(&mut self, collapsed_block_ids: Vec<String>) {
         let open_tabs = self.model.open_document_ids().to_vec();

@@ -253,6 +253,15 @@ impl WispApp {
                     self.action_error = Some(concise_error(&error));
                 }
             },
+            UiAction::SetShowDockIcon(visible) => {
+                self.session.set_show_dock_icon(visible);
+                if self.window.is_some() {
+                    wisp_ui::set_dock_icon_visible(visible);
+                }
+                if let Some(window) = &self.window {
+                    window.request_focus();
+                }
+            }
             UiAction::CloseDocument(index) => {
                 self.cancel_ime_composition();
                 self.session.model.close_document(index)?;

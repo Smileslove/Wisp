@@ -42,4 +42,4 @@ pub use view::{
     TextLines, TextPosition, TextToolView, TimeToolView, TodoBlockView, TodoItemView,
     TypographyOptions, UiModel, UrlToolView, WindowOptions,
 };
-pub use window::{configure_accessory_app, Window};
+pub use window::{configure_accessory_app, set_dock_icon_visible, Window};

@@ -1457,6 +1457,24 @@ fn unpinned_window_stays_visible_on_blur_and_hotkey_refocuses_before_hiding() ->
 }
 
 #[test]
+fn show_dock_icon_setting_toggles_and_persists() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    {
+        let session = PersistentSession::load(Some(directory.path()))?;
+        let mut app = WispApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+        assert!(!app.session.config.show_dock_icon);
+
+        app.apply_ui_action(UiAction::SetShowDockIcon(true))?;
+        assert!(app.session.config.show_dock_icon);
+        app.session.save()?;
+    }
+
+    let reloaded = PersistentSession::load(Some(directory.path()))?;
+    assert!(reloaded.config.show_dock_icon);
+    Ok(())
+}
+
+#[test]
 fn diff_tool_supports_inline_cursor_positioning_editing_undo_and_live_recompute() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let session = PersistentSession::load(Some(directory.path()))?;

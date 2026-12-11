@@ -708,6 +708,8 @@ pub enum UiAction {
     SetFollowCursorScreen(bool),
     /// Enable or disable automatic launch at OS login.
     SetLaunchAtLogin(bool),
+    /// Show or hide the macOS Dock icon and Cmd+Tab entry.
+    SetShowDockIcon(bool),
     /// Place the editor selection in the active document.
     EditorPosition {
         /// Block index within the active document.

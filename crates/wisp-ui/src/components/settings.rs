@@ -530,11 +530,7 @@ fn draw_body(
                     layout.body,
                     start,
                     "窗口与启动",
-                    &[
-                        SettingKind::AlwaysOnTop,
-                        SettingKind::FollowCursorScreen,
-                        SettingKind::LaunchAtLogin,
-                    ],
+                    crate::state::GENERAL_SETTINGS,
                     metrics,
                     state,
                     palette,
@@ -650,11 +646,7 @@ fn draw_search_results(
         (
             SettingsPage::General,
             "通用",
-            &[
-                SettingKind::AlwaysOnTop,
-                SettingKind::FollowCursorScreen,
-                SettingKind::LaunchAtLogin,
-            ][..],
+            crate::state::GENERAL_SETTINGS,
         ),
         (
             SettingsPage::Appearance,
@@ -853,6 +845,10 @@ fn draw_setting_row(
             "开机自动启动",
             std::borrow::Cow::Borrowed("登录系统后自动在菜单栏后台启动"),
         ),
+        SettingKind::ShowDockIcon => (
+            "在程序坞中显示图标",
+            std::borrow::Cow::Borrowed("开启后在 Dock 和 ⌘Tab 切换器中显示，即时生效"),
+        ),
         SettingKind::UiFont => (
             "界面字体",
             std::borrow::Cow::Borrowed("使用已安装的系统字体"),
@@ -894,6 +890,7 @@ fn draw_setting_row(
         | SettingKind::AlwaysOnTop
         | SettingKind::FollowCursorScreen
         | SettingKind::LaunchAtLogin
+        | SettingKind::ShowDockIcon
         | SettingKind::LineNumbers
         | SettingKind::WordWrap
         | SettingKind::ColorSwatches
@@ -988,6 +985,17 @@ fn draw_setting_row(
             state.settings.window_options.launch_at_login,
             state.settings.keyboard && state.settings.focused == SettingsFocus::LaunchAtLogin,
             HitTarget::SetLaunchAtLogin(!state.settings.window_options.launch_at_login),
+            palette,
+            clip,
+            hits,
+        ),
+        SettingKind::ShowDockIcon => draw_toggle(
+            frame,
+            control,
+            metrics,
+            state.settings.window_options.show_dock_icon,
+            state.settings.keyboard && state.settings.focused == SettingsFocus::ShowDockIcon,
+            HitTarget::SetShowDockIcon(!state.settings.window_options.show_dock_icon),
             palette,
             clip,
             hits,

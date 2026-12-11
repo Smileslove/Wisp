@@ -216,6 +216,8 @@ pub struct WindowOptions {
     pub follow_cursor_screen: bool,
     /// Whether Wisp launches automatically at OS login.
     pub launch_at_login: bool,
+    /// Whether Wisp shows an application icon in the macOS Dock.
+    pub show_dock_icon: bool,
 }
 
 impl Default for WindowOptions {
@@ -224,6 +226,7 @@ impl Default for WindowOptions {
             always_on_top: false,
             follow_cursor_screen: true,
             launch_at_login: false,
+            show_dock_icon: false,
         }
     }
 }

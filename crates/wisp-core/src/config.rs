@@ -107,6 +107,10 @@ pub struct Config {
     #[serde(default)]
     pub launch_at_login: bool,
 
+    /// Whether Wisp shows an application icon in the macOS Dock and Cmd+Tab switcher
+    #[serde(default)]
+    pub show_dock_icon: bool,
+
     /// Persisted open document tab IDs in display order for session restoration
     #[serde(default)]
     pub open_tab_ids: Vec<String>,
@@ -158,6 +162,7 @@ impl Default for Config {
             always_on_top: false,
             follow_cursor_screen: true,
             launch_at_login: false,
+            show_dock_icon: false,
             open_tab_ids: Vec::new(),
             last_cursor_line: 0,
             last_cursor_column: 0,

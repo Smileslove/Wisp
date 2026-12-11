@@ -111,13 +111,24 @@ pub fn project_window_to_screen(
     )
 }
 
+/// Configure whether the desktop process appears in the macOS Dock and Cmd+Tab switcher.
+///
+/// When `visible` is `false`, `NSApplicationActivationPolicy::Accessory` hides the Dock icon
+/// and lets pinned windows float over fullscreen Spaces without switching desktops.
+/// When `visible` is `true`, `NSApplicationActivationPolicy::Regular` shows the Dock icon.
+pub fn set_dock_icon_visible(visible: bool) {
+    #[cfg(target_os = "macos")]
+    macos::set_dock_icon_visible(visible);
+    #[cfg(not(target_os = "macos"))]
+    let _ = visible;
+}
+
 /// Configure the desktop process for menu-bar / accessory residency on macOS.
 ///
 /// Using `NSApplicationActivationPolicy::Accessory` removes the Dock icon and allows
 /// floating windows to appear over fullscreen Spaces without switching desktops.
 pub fn configure_accessory_app() {
-    #[cfg(target_os = "macos")]
-    macos::configure_accessory_app();
+    set_dock_icon_visible(false);
 }
 
 /// Return whether a window rectangle has enough overlap with at least one
@@ -348,12 +359,21 @@ mod macos {
     use std::ffi::CString;
     use winit::window::Window as WinitWindow;
 
-    pub(super) fn configure_accessory_app() {
+    pub(super) fn set_dock_icon_visible(visible: bool) {
         let Some(mtm) = MainThreadMarker::new() else {
             return;
         };
         let app = NSApplication::sharedApplication(mtm);
-        app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+        let policy = if visible {
+            NSApplicationActivationPolicy::Regular
+        } else {
+            NSApplicationActivationPolicy::Accessory
+        };
+        app.setActivationPolicy(policy);
+        if visible {
+            #[allow(deprecated)]
+            app.activateIgnoringOtherApps(true);
+        }
     }
 
     fn ns_view_for(window: &WinitWindow) -> Option<&NSView> {

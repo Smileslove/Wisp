@@ -286,6 +286,7 @@ impl<'a> AppView<'a> {
             always_on_top: config.always_on_top,
             follow_cursor_screen: config.follow_cursor_screen,
             launch_at_login: config.launch_at_login,
+            show_dock_icon: config.show_dock_icon,
         };
         view.typography = TypographyOptions {
             editor_font_family: &config.editor_font_family,
