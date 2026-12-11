@@ -192,6 +192,7 @@ struct WispApp {
     sidebar_dragging: bool,
     editor_drag: Option<EditorDrag>,
     drag_scrolled_at: Option<Instant>,
+    last_animation_tick: Option<Instant>,
     last_click: Option<(Instant, (f32, f32), u8)>,
     last_cursor_kind: CursorKind,
     window_focused: bool,
@@ -256,6 +257,7 @@ impl WispApp {
             sidebar_dragging: false,
             editor_drag: None,
             drag_scrolled_at: None,
+            last_animation_tick: None,
             last_click: None,
             last_cursor_kind: CursorKind::Default,
             window_focused: true,
@@ -942,9 +944,31 @@ impl ApplicationHandler<AppEvent> for WispApp {
             }
         }
 
+        if self.shell.has_active_animations() {
+            let dt = self
+                .last_animation_tick
+                .map_or(1.0 / 60.0, |prev| {
+                    now.saturating_duration_since(prev).as_secs_f32()
+                })
+                .min(0.05);
+            self.last_animation_tick = Some(now);
+            if self.shell.step_animations(dt) {
+                self.request_redraw();
+            }
+        } else {
+            self.last_animation_tick = None;
+        }
+
         let mut wake_at = None;
+        if self.shell.has_active_animations() {
+            wake_at = Some(now + Duration::from_millis(16));
+        }
         if self.editor_drag.is_some() && self.drag_scrolled_at.is_some() {
-            wake_at = Some(now + DRAG_SCROLL_FRAME);
+            let deadline = now + DRAG_SCROLL_FRAME;
+            wake_at = Some(match wake_at {
+                Some(current) => current.min(deadline),
+                None => deadline,
+            });
         }
         if self.session.needs_save() && !self.worker.is_busy() {
             let deadline = self.last_save_attempt + save_interval;

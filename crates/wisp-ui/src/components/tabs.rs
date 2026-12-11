@@ -4,7 +4,7 @@
 
 //! Tab-list projection and overflow-window selection.
 
-use crate::backend::{FontKind, Painter, Stroke};
+use crate::backend::{FontKind, Painter};
 use crate::icons;
 #[cfg(test)]
 use crate::layout::TAB_GAP;
@@ -179,6 +179,9 @@ pub(super) fn draw_top_bar(
     let (start, end) =
         visible_tab_span_with_gap(&natural_widths, active, tabs_room, metrics.tab_gap);
 
+    let active_drag = state.tab_drag_visual_x();
+    let mut deferred_dragged: Option<(usize, crate::DocumentView<'_>, Rect, bool)> = None;
+
     let mut x = layout.tabs.x;
     let mut previous_plain = false;
     for tab_index in start..end {
@@ -191,19 +194,35 @@ pub(super) fn draw_top_bar(
         if tab_width <= 0.0 {
             break;
         }
-        let tab = Rect::new(
+        let rest_tab = Rect::new(
             x,
             button_y + (metrics.button_size - metrics.tab_height) / 2.0,
             tab_width,
             metrics.tab_height,
         );
         let active_tab = Some(document_index) == active_document_index;
-        let tab_hovered = hovered(state, tab);
-        let dragged = state
-            .tab_drag()
-            .is_some_and(|(from, _, moving)| moving && from == document_index);
-        let plain = !active_tab && !tab_hovered && !dragged;
-        if previous_plain && plain {
+        output.tab_slots.push((rest_tab, document_index));
+
+        if let Some((drag_from, drag_x)) = active_drag {
+            if drag_from == document_index {
+                let floating_tab = Rect::new(drag_x, rest_tab.y, rest_tab.w, rest_tab.h);
+                deferred_dragged = Some((document_index, document, floating_tab, active_tab));
+                previous_plain = false;
+                x += tab_width + metrics.tab_gap;
+                continue;
+            }
+        }
+
+        let animated_offset = state.tab_drag_offset(document_index);
+        let tab = Rect::new(
+            rest_tab.x + animated_offset,
+            rest_tab.y,
+            rest_tab.w,
+            rest_tab.h,
+        );
+        let tab_hovered = active_drag.is_none() && hovered(state, tab);
+        let plain = !active_tab && !tab_hovered;
+        if previous_plain && plain && active_drag.is_none() && animated_offset.abs() <= 0.5 {
             let divider = Rect::new(
                 tab.x - metrics.tab_gap / 2.0 - 0.5,
                 tab.y + (tab.h - metrics.scale(TAB_DIVIDER_HEIGHT)) / 2.0,
@@ -213,123 +232,21 @@ pub(super) fn draw_top_bar(
             frame.rect_clipped(divider, palette.tab_divider, 0.0, layout.top_bar);
         }
         previous_plain = plain;
-        if active_tab {
-            frame.rect_clipped(tab, palette.tab_fill, RADIUS_TAB, layout.top_bar);
-        } else if dragged || tab_hovered {
-            frame.rect_clipped(tab, palette.hover, RADIUS_TAB, layout.top_bar);
-        }
-        if dragged {
-            draw_outline(
-                frame,
-                tab,
-                palette.accent.alpha(0.6),
-                RADIUS_TAB,
-                layout.top_bar,
-            );
-        }
-        let tab_baseline = centered_baseline(frame, FontKind::Ui, metrics.ui_font_size, tab);
-        let tab_end_inset = metrics.scale(TAB_END_INSET);
-        let tab_close_size = metrics.scale(TAB_CLOSE_SIZE);
-        let close = Rect::new(
-            tab.right() - tab_end_inset - tab_close_size,
-            tab.y + (tab.h - tab_close_size) / 2.0,
-            tab_close_size,
-            tab_close_size,
-        );
-        let icon_x = tab.x + metrics.scale(TAB_ICON_INSET);
-        let label_x = icon_x + icons::FILE_WIDTH + metrics.scale(TAB_LABEL_GAP);
-        let tab_clip = tab.intersect(layout.top_bar);
-        icons::note(
+        paint_tab_item(
             frame,
-            (
-                icon_x + icons::FILE_WIDTH / 2.0,
-                ui_icon_center_y(frame, metrics.ui_font_size, tab),
-            ),
-            palette.text_muted,
-            tab_clip,
+            tab,
+            document_index,
+            document,
+            active_tab,
+            tab_hovered,
+            false,
+            metrics,
+            state,
+            palette,
+            layout.top_bar,
+            output,
         );
-        draw_elided(
-            frame,
-            FontKind::Ui,
-            metrics.ui_font_size,
-            label_x,
-            tab_baseline,
-            document.name,
-            (close.x - metrics.scale(TAB_CLOSE_GAP) - label_x).max(0.0),
-            if active_tab {
-                palette.text
-            } else {
-                palette.text_muted
-            },
-            tab_clip,
-        );
-        output
-            .hits
-            .push((tab, HitTarget::SelectDocument(document_index)));
-        output.tab_slots.push((tab, document_index));
-        if document.dirty && !tab_hovered {
-            let dot_size = metrics.scale(6.0);
-            let dot = Rect::new(
-                close.x + (close.w - dot_size) / 2.0,
-                close.y + (close.h - dot_size) / 2.0,
-                dot_size,
-                dot_size,
-            );
-            frame.rect_clipped(dot, palette.accent, dot_size / 2.0, tab_clip);
-        } else if tab_hovered || active_tab {
-            let close_hovered = hovered(state, close);
-            if close_hovered {
-                frame.rect_clipped(close, palette.hover, close.h / 2.0, tab_clip);
-            }
-            icons::close(
-                frame,
-                center(close),
-                metrics.scale(6.5),
-                if close_hovered {
-                    palette.text_muted
-                } else {
-                    palette.text_dim
-                },
-                tab_clip,
-            );
-        }
-        output
-            .hits
-            .push((close, HitTarget::CloseDocument(document_index)));
         x += tab_width + metrics.tab_gap;
-    }
-
-    if let Some((from, target, true)) = state.tab_drag() {
-        if let Some((target_rect, _)) = output
-            .tab_slots
-            .iter()
-            .find(|(_, document_index)| *document_index == target)
-        {
-            let marker_x = if documents
-                .iter()
-                .position(|&index| index == target)
-                .unwrap_or(0)
-                < documents
-                    .iter()
-                    .position(|&index| index == from)
-                    .unwrap_or(0)
-            {
-                target_rect.x - 1.0
-            } else {
-                target_rect.right() + 1.0
-            };
-            frame.stroke(
-                &[Stroke::Line(
-                    marker_x,
-                    target_rect.y + metrics.scale(3.0),
-                    marker_x,
-                    target_rect.bottom() - metrics.scale(3.0),
-                )],
-                2.0,
-                palette.accent,
-                layout.top_bar,
-            );
-        }
     }
 
     let plus = Rect::new(
@@ -347,6 +264,123 @@ pub(super) fn draw_top_bar(
         layout.top_bar,
     );
     output.hits.push((plus, HitTarget::NewDocument));
+
+    if let Some((document_index, document, floating_tab, active_tab)) = deferred_dragged {
+        paint_tab_item(
+            frame,
+            floating_tab,
+            document_index,
+            document,
+            active_tab,
+            false,
+            true,
+            metrics,
+            state,
+            palette,
+            layout.top_bar,
+            output,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_tab_item(
+    frame: &mut Painter<'_, '_>,
+    tab: Rect,
+    document_index: usize,
+    document: crate::DocumentView<'_>,
+    active_tab: bool,
+    tab_hovered: bool,
+    dragged: bool,
+    metrics: crate::layout::ShellMetrics,
+    state: &ShellState,
+    palette: &Palette,
+    top_bar: Rect,
+    output: &mut DrawOutput,
+) {
+    if dragged {
+        frame.shadow(
+            tab,
+            RADIUS_TAB,
+            metrics.scale(10.0),
+            metrics.scale(2.0),
+            palette.shadow.alpha(0.35),
+        );
+        frame.rect_clipped(tab, palette.tab_fill, RADIUS_TAB, top_bar);
+        draw_outline(frame, tab, palette.accent.alpha(0.6), RADIUS_TAB, top_bar);
+    } else if active_tab {
+        frame.rect_clipped(tab, palette.tab_fill, RADIUS_TAB, top_bar);
+    } else if tab_hovered {
+        frame.rect_clipped(tab, palette.hover, RADIUS_TAB, top_bar);
+    }
+    let tab_baseline = centered_baseline(frame, FontKind::Ui, metrics.ui_font_size, tab);
+    let tab_end_inset = metrics.scale(TAB_END_INSET);
+    let tab_close_size = metrics.scale(TAB_CLOSE_SIZE);
+    let close = Rect::new(
+        tab.right() - tab_end_inset - tab_close_size,
+        tab.y + (tab.h - tab_close_size) / 2.0,
+        tab_close_size,
+        tab_close_size,
+    );
+    let icon_x = tab.x + metrics.scale(TAB_ICON_INSET);
+    let label_x = icon_x + icons::FILE_WIDTH + metrics.scale(TAB_LABEL_GAP);
+    let tab_clip = tab.intersect(top_bar);
+    icons::note(
+        frame,
+        (
+            icon_x + icons::FILE_WIDTH / 2.0,
+            ui_icon_center_y(frame, metrics.ui_font_size, tab),
+        ),
+        palette.text_muted,
+        tab_clip,
+    );
+    draw_elided(
+        frame,
+        FontKind::Ui,
+        metrics.ui_font_size,
+        label_x,
+        tab_baseline,
+        document.name,
+        (close.x - metrics.scale(TAB_CLOSE_GAP) - label_x).max(0.0),
+        if active_tab || dragged {
+            palette.text
+        } else {
+            palette.text_muted
+        },
+        tab_clip,
+    );
+    output
+        .hits
+        .push((tab, HitTarget::SelectDocument(document_index)));
+    if document.dirty && !tab_hovered {
+        let dot_size = metrics.scale(6.0);
+        let dot = Rect::new(
+            close.x + (close.w - dot_size) / 2.0,
+            close.y + (close.h - dot_size) / 2.0,
+            dot_size,
+            dot_size,
+        );
+        frame.rect_clipped(dot, palette.accent, dot_size / 2.0, tab_clip);
+    } else if tab_hovered || active_tab || dragged {
+        let close_hovered = !dragged && hovered(state, close);
+        if close_hovered {
+            frame.rect_clipped(close, palette.hover, close.h / 2.0, tab_clip);
+        }
+        icons::close(
+            frame,
+            center(close),
+            metrics.scale(6.5),
+            if close_hovered {
+                palette.text_muted
+            } else {
+                palette.text_dim
+            },
+            tab_clip,
+        );
+    }
+    output
+        .hits
+        .push((close, HitTarget::CloseDocument(document_index)));
 }
 
 fn draw_pin_button(

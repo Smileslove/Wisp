@@ -77,24 +77,52 @@ pub(super) fn draw_sidebar(
     let mut y = layout.tree.y + sidebar_pad - scroll;
     let active_document_index = model.active_document_index();
     frame.within(layout.tree, |frame| {
+        let active_drag = state.sidebar_drag_visual_y();
+        let mut deferred_dragged: Option<(usize, crate::DocumentView<'_>, Rect, bool)> = None;
+
         for document_index in 0..model.document_count() {
             let Some(document) = model.document(document_index) else {
                 continue;
             };
             let active_document = Some(document_index) == active_document_index;
-            let row = Rect::new(
+            let rest_row = Rect::new(
                 layout.tree.x + metrics.scale(4.0),
                 y,
                 (layout.tree.w - metrics.scale(8.0)).max(0.0),
                 metrics.row_height,
             );
+            let is_renaming = state
+                .renaming_document
+                .as_ref()
+                .is_some_and(|rename| rename.document_index == document_index);
+            let is_confirming_delete = state.pending_delete_document == Some(document_index);
+
+            if vertically_visible(rest_row, layout.tree) && !is_renaming && !is_confirming_delete {
+                let visible_row = rest_row.intersect(layout.tree);
+                if visible_row.w > 0.0 && visible_row.h > 0.0 {
+                    output.sidebar_slots.push((visible_row, document_index));
+                }
+            }
+
+            if let Some((drag_from, drag_y)) = active_drag {
+                if drag_from == document_index && !is_renaming {
+                    let floating_row = Rect::new(rest_row.x, drag_y, rest_row.w, rest_row.h);
+                    deferred_dragged =
+                        Some((document_index, document, floating_row, active_document));
+                    y += metrics.row_height;
+                    continue;
+                }
+            }
+
+            let animated_offset = state.sidebar_drag_offset(document_index);
+            let row = Rect::new(
+                rest_row.x,
+                rest_row.y + animated_offset,
+                rest_row.w,
+                rest_row.h,
+            );
             if vertically_visible(row, layout.tree) {
-                let is_renaming = state
-                    .renaming_document
-                    .as_ref()
-                    .is_some_and(|rename| rename.document_index == document_index);
-                let is_confirming_delete = state.pending_delete_document == Some(document_index);
-                let row_hovered = hovered(state, row);
+                let row_hovered = active_drag.is_none() && hovered(state, row);
 
                 if is_renaming {
                     draw_inline_rename_row(
@@ -107,19 +135,7 @@ pub(super) fn draw_sidebar(
                         output,
                     );
                 } else {
-                    let is_dragged = state
-                        .sidebar_drag()
-                        .is_some_and(|(from, _, moving)| moving && from == document_index);
                     paint_note_row(frame, row, active_document, state, palette, layout.tree);
-                    if is_dragged {
-                        draw_outline(
-                            frame,
-                            row,
-                            palette.accent.alpha(0.6),
-                            RADIUS_ROW,
-                            layout.tree,
-                        );
-                    }
                     icons::note(
                         frame,
                         (
@@ -165,12 +181,6 @@ pub(super) fn draw_sidebar(
                         layout.tree,
                         HitTarget::SelectDocument(document_index),
                     );
-                    if !is_confirming_delete {
-                        let visible_row = row.intersect(layout.tree);
-                        if visible_row.w > 0.0 && visible_row.h > 0.0 {
-                            output.sidebar_slots.push((visible_row, document_index));
-                        }
-                    }
 
                     if show_actions && row.w > metrics.scale(64.0) {
                         let btn_y = row.y + (row.h - btn_size) / 2.0;
@@ -236,30 +246,51 @@ pub(super) fn draw_sidebar(
             }
             y += metrics.row_height;
         }
-        if let Some((from, target, true)) = state.sidebar_drag() {
-            if from != target {
-                if let Some((target_rect, _)) = output
-                    .sidebar_slots
-                    .iter()
-                    .find(|(_, document_index)| *document_index == target)
-                {
-                    let marker_y = if target < from {
-                        target_rect.y
-                    } else {
-                        target_rect.bottom() - 2.0
-                    };
-                    frame.rect_clipped(
-                        Rect::new(
-                            target_rect.x + 2.0,
-                            marker_y,
-                            (target_rect.w - 4.0).max(0.0),
-                            2.0,
-                        ),
-                        palette.accent,
-                        1.0,
-                        layout.tree,
-                    );
-                }
+        if let Some((document_index, document, floating_row, _active_document)) = deferred_dragged {
+            if vertically_visible(floating_row, layout.tree) {
+                frame.shadow(
+                    floating_row,
+                    RADIUS_ROW,
+                    metrics.scale(10.0),
+                    metrics.scale(2.0),
+                    palette.shadow.alpha(0.35),
+                );
+                frame.rect_clipped(floating_row, palette.tab_fill, RADIUS_ROW, layout.tree);
+                draw_outline(
+                    frame,
+                    floating_row,
+                    palette.accent.alpha(0.6),
+                    RADIUS_ROW,
+                    layout.tree,
+                );
+                icons::note(
+                    frame,
+                    (
+                        floating_row.x + metrics.scale(13.0),
+                        ui_icon_center_y(frame, metrics.ui_font_size, floating_row),
+                    ),
+                    palette.text_muted,
+                    layout.tree,
+                );
+                let row_baseline =
+                    centered_baseline(frame, FontKind::Ui, metrics.ui_font_size, floating_row);
+                draw_elided(
+                    frame,
+                    FontKind::Ui,
+                    metrics.ui_font_size,
+                    floating_row.x + metrics.scale(27.0),
+                    row_baseline,
+                    document.name,
+                    (floating_row.w - metrics.scale(35.0)).max(0.0),
+                    palette.text,
+                    layout.tree,
+                );
+                push_clipped_hit(
+                    &mut output.hits,
+                    floating_row,
+                    layout.tree,
+                    HitTarget::SelectDocument(document_index),
+                );
             }
         }
     });

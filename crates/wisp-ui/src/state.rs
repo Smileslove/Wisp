@@ -1291,12 +1291,17 @@ impl Default for LanguageMenuState {
     }
 }
 
+const DRAG_ANIMATION_SPEED: f32 = 20.0;
+const DRAG_ANIMATION_EPSILON: f32 = 0.35;
+
 #[derive(Debug, Clone, Copy)]
 struct TabDrag {
     from: usize,
     target: usize,
     start_x: f32,
     start_y: f32,
+    current_x: f32,
+    current_y: f32,
     started: bool,
 }
 
@@ -1361,8 +1366,10 @@ pub struct ShellState {
     hits: Vec<HitRegion>,
     tab_slots: Vec<(Rect, usize)>,
     tab_drag: Option<TabDrag>,
+    tab_drag_offsets: HashMap<usize, f32>,
     sidebar_slots: Vec<(Rect, usize)>,
     sidebar_drag: Option<TabDrag>,
+    sidebar_drag_offsets: HashMap<usize, f32>,
     pub(crate) open_menu: Option<OpenMenu>,
     pub(crate) language_menu: LanguageMenuState,
     overlay_hit_start: usize,
@@ -1429,8 +1436,10 @@ impl ShellState {
             hits: Vec::new(),
             tab_slots: Vec::new(),
             tab_drag: None,
+            tab_drag_offsets: HashMap::new(),
             sidebar_slots: Vec::new(),
             sidebar_drag: None,
+            sidebar_drag_offsets: HashMap::new(),
             open_menu: None,
             language_menu: LanguageMenuState::default(),
             overlay_hit_start: 0,
@@ -1493,6 +1502,13 @@ impl ShellState {
                 drag_changed = true;
             }
             if started {
+                if (drag.current_x - x).abs() > f32::EPSILON
+                    || (drag.current_y - y).abs() > f32::EPSILON
+                {
+                    drag.current_x = x;
+                    drag.current_y = y;
+                    drag_changed = true;
+                }
                 if let Some(target) = target {
                     if drag.target != target {
                         drag.target = target;
@@ -1509,6 +1525,13 @@ impl ShellState {
                 drag_changed = true;
             }
             if started {
+                if (drag.current_x - x).abs() > f32::EPSILON
+                    || (drag.current_y - y).abs() > f32::EPSILON
+                {
+                    drag.current_x = x;
+                    drag.current_y = y;
+                    drag_changed = true;
+                }
                 if let Some(target) = sidebar_target {
                     if drag.target != target {
                         drag.target = target;
@@ -1517,15 +1540,27 @@ impl ShellState {
                 }
             }
         }
+        if drag_changed {
+            self.ensure_drag_animation_entries();
+        }
         pointer_changed || drag_changed
     }
 
     /// Clear the pointer when it leaves the window.
     pub fn pointer_left(&mut self) -> bool {
-        let changed =
-            self.pointer.take().is_some() || self.tab_drag.is_some() || self.sidebar_drag.is_some();
-        self.tab_drag = None;
-        self.sidebar_drag = None;
+        let mut changed = self.pointer.take().is_some();
+        if let Some(drag) = self.tab_drag.take() {
+            if drag.started {
+                self.seed_tab_drop_settle(drag, false);
+            }
+            changed = true;
+        }
+        if let Some(drag) = self.sidebar_drag.take() {
+            if drag.started {
+                self.seed_sidebar_drop_settle(drag, false);
+            }
+            changed = true;
+        }
         changed
     }
 
@@ -1697,6 +1732,8 @@ impl ShellState {
                     target: document_index,
                     start_x: x,
                     start_y: y,
+                    current_x: x,
+                    current_y: y,
                     started: false,
                 });
                 self.sidebar_drag = None;
@@ -1710,6 +1747,8 @@ impl ShellState {
                     target: document_index,
                     start_x: x,
                     start_y: y,
+                    current_x: x,
+                    current_y: y,
                     started: false,
                 });
                 self.tab_drag = None;
@@ -1742,20 +1781,24 @@ impl ShellState {
             return None;
         }
         if let Some(drag) = self.tab_drag.take() {
-            return (drag.started && drag.from != drag.target).then_some(
-                HitTarget::ReorderDocument {
-                    from: drag.from,
-                    to: drag.target,
-                },
-            );
+            let reordered = drag.started && drag.from != drag.target;
+            if drag.started {
+                self.seed_tab_drop_settle(drag, reordered);
+            }
+            return reordered.then_some(HitTarget::ReorderDocument {
+                from: drag.from,
+                to: drag.target,
+            });
         }
         if let Some(drag) = self.sidebar_drag.take() {
-            return (drag.started && drag.from != drag.target).then_some(
-                HitTarget::ReorderSidebarDocument {
-                    from: drag.from,
-                    to: drag.target,
-                },
-            );
+            let reordered = drag.started && drag.from != drag.target;
+            if drag.started {
+                self.seed_sidebar_drop_settle(drag, reordered);
+            }
+            return reordered.then_some(HitTarget::ReorderSidebarDocument {
+                from: drag.from,
+                to: drag.target,
+            });
         }
         None
     }
@@ -2632,7 +2675,9 @@ impl ShellState {
         self.settings.choice_return = None;
         self.settings.font_picker = FontPickerState::default();
         self.tab_drag = None;
+        self.tab_drag_offsets.clear();
         self.sidebar_drag = None;
+        self.sidebar_drag_offsets.clear();
         self.hits.clear();
         self.tab_slots.clear();
         self.sidebar_slots.clear();
@@ -3187,14 +3232,377 @@ impl ShellState {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn tab_drag(&self) -> Option<(usize, usize, bool)> {
         self.tab_drag
             .map(|drag| (drag.from, drag.target, drag.started))
     }
 
+    #[cfg(test)]
     pub(crate) fn sidebar_drag(&self) -> Option<(usize, usize, bool)> {
         self.sidebar_drag
             .map(|drag| (drag.from, drag.target, drag.started))
+    }
+
+    /// Clamped visual X coordinate for the currently dragged top-bar tab.
+    pub(crate) fn tab_drag_visual_x(&self) -> Option<(usize, f32)> {
+        let drag = self.tab_drag.filter(|drag| drag.started)?;
+        let x = self.clamped_tab_drag_x(drag)?;
+        Some((drag.from, x))
+    }
+
+    /// Clamped visual Y coordinate for the currently dragged sidebar note row.
+    pub(crate) fn sidebar_drag_visual_y(&self) -> Option<(usize, f32)> {
+        let drag = self.sidebar_drag.filter(|drag| drag.started)?;
+        let y = self.clamped_sidebar_drag_y(drag)?;
+        Some((drag.from, y))
+    }
+
+    /// Current animated horizontal offset for a top-bar tab.
+    pub(crate) fn tab_drag_offset(&self, document_index: usize) -> f32 {
+        self.tab_drag_offsets
+            .get(&document_index)
+            .copied()
+            .unwrap_or(0.0)
+    }
+
+    /// Current animated vertical offset for a sidebar note row.
+    pub(crate) fn sidebar_drag_offset(&self, document_index: usize) -> f32 {
+        self.sidebar_drag_offsets
+            .get(&document_index)
+            .copied()
+            .unwrap_or(0.0)
+    }
+
+    /// Whether any tab or sidebar drag/settle animation still needs frames.
+    pub fn has_active_animations(&self) -> bool {
+        if let Some(drag) = self.tab_drag.filter(|drag| drag.started) {
+            for &(_, doc_index) in &self.tab_slots {
+                if doc_index == drag.from {
+                    continue;
+                }
+                let target = self.tab_drag_target_offset(doc_index);
+                let current = self.tab_drag_offset(doc_index);
+                if (target - current).abs() > DRAG_ANIMATION_EPSILON {
+                    return true;
+                }
+            }
+        }
+        if self.tab_drag_offsets.iter().any(|(&doc_index, &current)| {
+            let target = self.tab_drag_target_offset(doc_index);
+            (target - current).abs() > DRAG_ANIMATION_EPSILON
+        }) {
+            return true;
+        }
+        if let Some(drag) = self.sidebar_drag.filter(|drag| drag.started) {
+            for &(_, doc_index) in &self.sidebar_slots {
+                if doc_index == drag.from {
+                    continue;
+                }
+                let target = self.sidebar_drag_target_offset(doc_index);
+                let current = self.sidebar_drag_offset(doc_index);
+                if (target - current).abs() > DRAG_ANIMATION_EPSILON {
+                    return true;
+                }
+            }
+        }
+        self.sidebar_drag_offsets
+            .iter()
+            .any(|(&doc_index, &current)| {
+                let target = self.sidebar_drag_target_offset(doc_index);
+                (target - current).abs() > DRAG_ANIMATION_EPSILON
+            })
+    }
+
+    /// Advance active drag/settle animations by `dt_secs` and return whether visual offsets changed.
+    pub fn step_animations(&mut self, dt_secs: f32) -> bool {
+        let dt = dt_secs.clamp(0.0, 0.05);
+        if dt <= 0.0 {
+            return false;
+        }
+        let factor = 1.0 - (-dt * DRAG_ANIMATION_SPEED).exp();
+        self.ensure_drag_animation_entries();
+
+        let mut changed = false;
+
+        let tab_targets: HashMap<usize, f32> = self
+            .tab_drag_offsets
+            .keys()
+            .copied()
+            .map(|doc_index| (doc_index, self.tab_drag_target_offset(doc_index)))
+            .collect();
+        for (&doc_index, &target) in &tab_targets {
+            if let Some(current) = self.tab_drag_offsets.get_mut(&doc_index) {
+                let diff = target - *current;
+                if diff.abs() <= DRAG_ANIMATION_EPSILON {
+                    if (*current - target).abs() > f32::EPSILON {
+                        *current = target;
+                        changed = true;
+                    }
+                } else {
+                    *current += diff * factor;
+                    changed = true;
+                }
+            }
+        }
+        self.tab_drag_offsets.retain(|doc_index, value| {
+            let target = tab_targets.get(doc_index).copied().unwrap_or(0.0);
+            target.abs() > f32::EPSILON || value.abs() > DRAG_ANIMATION_EPSILON
+        });
+
+        let sidebar_targets: HashMap<usize, f32> = self
+            .sidebar_drag_offsets
+            .keys()
+            .copied()
+            .map(|doc_index| (doc_index, self.sidebar_drag_target_offset(doc_index)))
+            .collect();
+        for (&doc_index, &target) in &sidebar_targets {
+            if let Some(current) = self.sidebar_drag_offsets.get_mut(&doc_index) {
+                let diff = target - *current;
+                if diff.abs() <= DRAG_ANIMATION_EPSILON {
+                    if (*current - target).abs() > f32::EPSILON {
+                        *current = target;
+                        changed = true;
+                    }
+                } else {
+                    *current += diff * factor;
+                    changed = true;
+                }
+            }
+        }
+        self.sidebar_drag_offsets.retain(|doc_index, value| {
+            let target = sidebar_targets.get(doc_index).copied().unwrap_or(0.0);
+            target.abs() > f32::EPSILON || value.abs() > DRAG_ANIMATION_EPSILON
+        });
+
+        changed
+    }
+
+    fn ensure_drag_animation_entries(&mut self) {
+        if let Some(drag) = self.tab_drag.filter(|drag| drag.started) {
+            for &(_, doc_index) in &self.tab_slots {
+                if doc_index != drag.from {
+                    self.tab_drag_offsets.entry(doc_index).or_insert(0.0);
+                }
+            }
+        }
+        if let Some(drag) = self.sidebar_drag.filter(|drag| drag.started) {
+            for &(_, doc_index) in &self.sidebar_slots {
+                if doc_index != drag.from {
+                    self.sidebar_drag_offsets.entry(doc_index).or_insert(0.0);
+                }
+            }
+        }
+    }
+
+    fn tab_drag_stride(&self, from: usize) -> f32 {
+        let gap = crate::layout::ShellMetrics::new(self.settings.ui_font_size).tab_gap;
+        self.tab_slots
+            .iter()
+            .find(|(_, idx)| *idx == from)
+            .map_or(0.0, |(rect, _)| rect.w + gap)
+    }
+
+    fn tab_drag_target_offset(&self, document_index: usize) -> f32 {
+        let Some(drag) = self.tab_drag.filter(|drag| drag.started) else {
+            return 0.0;
+        };
+        if document_index == drag.from {
+            return 0.0;
+        }
+        let Some(from_pos) = self.tab_slots.iter().position(|(_, idx)| *idx == drag.from) else {
+            return 0.0;
+        };
+        let Some(target_pos) = self
+            .tab_slots
+            .iter()
+            .position(|(_, idx)| *idx == drag.target)
+        else {
+            return 0.0;
+        };
+        let Some(slot_pos) = self
+            .tab_slots
+            .iter()
+            .position(|(_, idx)| *idx == document_index)
+        else {
+            return 0.0;
+        };
+        let stride = self.tab_drag_stride(drag.from);
+        if target_pos > from_pos && slot_pos > from_pos && slot_pos <= target_pos {
+            -stride
+        } else if target_pos < from_pos && slot_pos >= target_pos && slot_pos < from_pos {
+            stride
+        } else {
+            0.0
+        }
+    }
+
+    fn sidebar_drag_target_offset(&self, document_index: usize) -> f32 {
+        let Some(drag) = self.sidebar_drag.filter(|drag| drag.started) else {
+            return 0.0;
+        };
+        if document_index == drag.from {
+            return 0.0;
+        }
+        let Some(from_pos) = self
+            .sidebar_slots
+            .iter()
+            .position(|(_, idx)| *idx == drag.from)
+        else {
+            return 0.0;
+        };
+        let Some(target_pos) = self
+            .sidebar_slots
+            .iter()
+            .position(|(_, idx)| *idx == drag.target)
+        else {
+            return 0.0;
+        };
+        let Some(slot_pos) = self
+            .sidebar_slots
+            .iter()
+            .position(|(_, idx)| *idx == document_index)
+        else {
+            return 0.0;
+        };
+        let stride = crate::layout::ShellMetrics::new(self.settings.ui_font_size).row_height;
+        if target_pos > from_pos && slot_pos > from_pos && slot_pos <= target_pos {
+            -stride
+        } else if target_pos < from_pos && slot_pos >= target_pos && slot_pos < from_pos {
+            stride
+        } else {
+            0.0
+        }
+    }
+
+    fn clamped_tab_drag_x(&self, drag: TabDrag) -> Option<f32> {
+        let first_x = self.tab_slots.first()?.0.x;
+        let last_right = self.tab_slots.last()?.0.right();
+        let from_rect = self.tab_slots.iter().find(|(_, idx)| *idx == drag.from)?.0;
+        let min_x = first_x;
+        let max_x = (last_right - from_rect.w).max(min_x);
+        Some((from_rect.x + (drag.current_x - drag.start_x)).clamp(min_x, max_x))
+    }
+
+    fn clamped_sidebar_drag_y(&self, drag: TabDrag) -> Option<f32> {
+        let first_y = self.sidebar_slots.first()?.0.y;
+        let last_bottom = self.sidebar_slots.last()?.0.bottom();
+        let from_rect = self
+            .sidebar_slots
+            .iter()
+            .find(|(_, idx)| *idx == drag.from)?
+            .0;
+        let min_y = first_y;
+        let max_y = (last_bottom - from_rect.h).max(min_y);
+        Some((from_rect.y + (drag.current_y - drag.start_y)).clamp(min_y, max_y))
+    }
+
+    fn seed_tab_drop_settle(&mut self, drag: TabDrag, reordered: bool) {
+        let Some(drag_x) = self.clamped_tab_drag_x(drag) else {
+            return;
+        };
+        let Some(from_pos) = self.tab_slots.iter().position(|(_, idx)| *idx == drag.from) else {
+            return;
+        };
+        let from_rect = self.tab_slots[from_pos].0;
+        if !reordered {
+            let residual = drag_x - from_rect.x;
+            if residual.abs() > DRAG_ANIMATION_EPSILON {
+                self.tab_drag_offsets.insert(drag.from, residual);
+            }
+            return;
+        }
+        let Some(target_pos) = self
+            .tab_slots
+            .iter()
+            .position(|(_, idx)| *idx == drag.target)
+        else {
+            return;
+        };
+        let target_rect = self.tab_slots[target_pos].0;
+        let stride = self.tab_drag_stride(drag.from);
+        let new_home_x = if target_pos > from_pos {
+            target_rect.right() - from_rect.w
+        } else {
+            target_rect.x
+        };
+        let mut next_offsets = HashMap::new();
+        let drop_residual = drag_x - new_home_x;
+        if drop_residual.abs() > DRAG_ANIMATION_EPSILON {
+            next_offsets.insert(drag.from, drop_residual);
+        }
+        for (slot_pos, &(_, doc_index)) in self.tab_slots.iter().enumerate() {
+            if doc_index == drag.from {
+                continue;
+            }
+            let old = self.tab_drag_offset(doc_index);
+            let shifted = if target_pos > from_pos && slot_pos > from_pos && slot_pos <= target_pos
+            {
+                old + stride
+            } else if target_pos < from_pos && slot_pos >= target_pos && slot_pos < from_pos {
+                old - stride
+            } else {
+                old
+            };
+            if shifted.abs() > DRAG_ANIMATION_EPSILON {
+                next_offsets.insert(doc_index, shifted);
+            }
+        }
+        self.tab_drag_offsets = next_offsets;
+    }
+
+    fn seed_sidebar_drop_settle(&mut self, drag: TabDrag, reordered: bool) {
+        let Some(drag_y) = self.clamped_sidebar_drag_y(drag) else {
+            return;
+        };
+        let Some(from_pos) = self
+            .sidebar_slots
+            .iter()
+            .position(|(_, idx)| *idx == drag.from)
+        else {
+            return;
+        };
+        let from_rect = self.sidebar_slots[from_pos].0;
+        if !reordered {
+            let residual = drag_y - from_rect.y;
+            if residual.abs() > DRAG_ANIMATION_EPSILON {
+                self.sidebar_drag_offsets.insert(drag.from, residual);
+            }
+            return;
+        }
+        let Some(target_pos) = self
+            .sidebar_slots
+            .iter()
+            .position(|(_, idx)| *idx == drag.target)
+        else {
+            return;
+        };
+        let target_rect = self.sidebar_slots[target_pos].0;
+        let stride = crate::layout::ShellMetrics::new(self.settings.ui_font_size).row_height;
+        let mut next_offsets = HashMap::new();
+        let drop_residual = drag_y - target_rect.y;
+        if drop_residual.abs() > DRAG_ANIMATION_EPSILON {
+            // After ReorderSidebarDocument { from, to }, the moved note lives at index `drag.target`.
+            next_offsets.insert(drag.target, drop_residual);
+        }
+        for (slot_pos, &(_, doc_index)) in self.sidebar_slots.iter().enumerate() {
+            if doc_index == drag.from {
+                continue;
+            }
+            let old = self.sidebar_drag_offset(doc_index);
+            let (new_index, shifted) =
+                if target_pos > from_pos && slot_pos > from_pos && slot_pos <= target_pos {
+                    (doc_index.saturating_sub(1), old + stride)
+                } else if target_pos < from_pos && slot_pos >= target_pos && slot_pos < from_pos {
+                    (doc_index + 1, old - stride)
+                } else {
+                    (doc_index, old)
+                };
+            if shifted.abs() > DRAG_ANIMATION_EPSILON {
+                next_offsets.insert(new_index, shifted);
+            }
+        }
+        self.sidebar_drag_offsets = next_offsets;
     }
 
     /// Whether a popup menu is currently open.
@@ -4300,6 +4708,8 @@ mod tests {
                 target: 1,
                 start_x: 10.0,
                 start_y: 20.0,
+                current_x: 30.0,
+                current_y: 20.0,
                 started: true,
             }),
             ..ShellState::default()
@@ -4308,6 +4718,97 @@ mod tests {
         assert!(state.pointer.is_none());
         assert!(state.tab_drag.is_none());
         assert!(state.pointer_up(50.0, 20.0).is_none());
+    }
+
+    #[test]
+    fn tab_drag_animates_neighbor_slide_and_drop_settle() {
+        let mut state = ShellState::default();
+        state.tab_slots = vec![
+            (Rect::new(0.0, 0.0, 100.0, 28.0), 0),
+            (Rect::new(104.0, 0.0, 120.0, 28.0), 1),
+            (Rect::new(228.0, 0.0, 90.0, 28.0), 2),
+        ];
+        state.hits = state
+            .tab_slots
+            .iter()
+            .map(|&(rect, idx)| (rect, HitTarget::SelectDocument(idx)))
+            .collect();
+
+        assert_eq!(
+            state.pointer_down(50.0, 14.0),
+            Some(HitTarget::SelectDocument(0))
+        );
+        assert!(state.pointer_moved(260.0, 14.0));
+        assert_eq!(state.tab_drag(), Some((0, 2, true)));
+        // Dragged tab follows pointer and clamps within visible tab span (last right - width = 318 - 100 = 218).
+        assert_eq!(state.tab_drag_visual_x(), Some((0, 210.0)));
+        assert!(state.has_active_animations());
+
+        // Advance a few frames: neighbors 1 and 2 slide left toward -104px.
+        assert!(state.step_animations(1.0 / 60.0));
+        assert!(state.tab_drag_offset(1) < 0.0);
+        assert!(state.tab_drag_offset(2) < 0.0);
+        for _ in 0..40 {
+            state.step_animations(1.0 / 60.0);
+        }
+        assert!((state.tab_drag_offset(1) + 104.0).abs() < 1.0);
+        assert!((state.tab_drag_offset(2) + 104.0).abs() < 1.0);
+        assert!(!state.has_active_animations());
+
+        // Dropping emits ReorderDocument and seeds a settle animation for the dropped tab.
+        assert_eq!(
+            state.pointer_up(260.0, 14.0),
+            Some(HitTarget::ReorderDocument { from: 0, to: 2 })
+        );
+        assert!(state.has_active_animations());
+        assert!(state.tab_drag_offset(0) < 0.0);
+        for _ in 0..40 {
+            state.step_animations(1.0 / 60.0);
+        }
+        assert!(!state.has_active_animations());
+        assert_eq!(state.tab_drag_offset(0), 0.0);
+    }
+
+    #[test]
+    fn sidebar_drag_animates_neighbor_slide_and_drop_settle() {
+        let mut state = ShellState::default();
+        let row_h = crate::layout::ShellMetrics::new(state.settings.ui_font_size).row_height;
+        state.sidebar_slots = vec![
+            (Rect::new(4.0, 40.0, 180.0, row_h), 0),
+            (Rect::new(4.0, 40.0 + row_h, 180.0, row_h), 1),
+            (Rect::new(4.0, 40.0 + row_h * 2.0, 180.0, row_h), 2),
+        ];
+        state.hits = state
+            .sidebar_slots
+            .iter()
+            .map(|&(rect, idx)| (rect, HitTarget::SelectDocument(idx)))
+            .collect();
+
+        assert_eq!(
+            state.pointer_down(40.0, 40.0 + row_h * 0.5),
+            Some(HitTarget::SelectDocument(0))
+        );
+        assert!(state.pointer_moved(40.0, 40.0 + row_h * 2.2));
+        assert_eq!(state.sidebar_drag(), Some((0, 2, true)));
+        assert!(state.has_active_animations());
+
+        for _ in 0..40 {
+            state.step_animations(1.0 / 60.0);
+        }
+        assert!((state.sidebar_drag_offset(1) + row_h).abs() < 1.0);
+        assert!((state.sidebar_drag_offset(2) + row_h).abs() < 1.0);
+
+        assert_eq!(
+            state.pointer_up(40.0, 40.0 + row_h * 2.2),
+            Some(HitTarget::ReorderSidebarDocument { from: 0, to: 2 })
+        );
+        // Dropped note now resides at index 2 and smoothly settles to 0.
+        assert!(state.has_active_animations());
+        for _ in 0..40 {
+            state.step_animations(1.0 / 60.0);
+        }
+        assert!(!state.has_active_animations());
+        assert_eq!(state.sidebar_drag_offset(2), 0.0);
     }
 
     #[test]
