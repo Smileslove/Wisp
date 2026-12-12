@@ -21,7 +21,10 @@ use crate::components::editor::{EditorColumns, EditorMetrics, BLOCK_SIDE_PAD};
 use crate::icons;
 use crate::layout::{Layout, BLOCK_BOTTOM_PAD, BLOCK_TOP_PAD};
 use crate::theme::{mix, Palette};
-use crate::{BlockView, EditorView, HitRegion, HitTarget, Rect, ShellState, TextPosition};
+use crate::{
+    BlockView, EditorView, HitRegion, HitTarget, MarkdownTableMutation, Rect, ShellState,
+    TextPosition,
+};
 
 use self::layout::{
     layout_markdown, style_font, LaidBlock, LaidMarkdown, MdLayoutMetrics, VisualLine,
@@ -160,6 +163,16 @@ pub(in crate::components) fn draw_prepared_markdown_block(
     state: &ShellState,
     hits: &mut Vec<HitRegion>,
 ) -> MarkdownPaintResult {
+    let find_matches = if active && state.find_is_open() && !state.find_query().is_empty() {
+        find_byte_matches(
+            &prepared.source,
+            state.find_query(),
+            state.find_case_sensitive(),
+        )
+    } else {
+        Vec::new()
+    };
+
     let mut ctx = PaintCtx {
         layout,
         source: &prepared.source,
@@ -171,6 +184,7 @@ pub(in crate::components) fn draw_prepared_markdown_block(
         active_caret_byte: prepared.active_caret_byte,
         active_caret_line: prepared.active_caret_line,
         selection_bytes: prepared.selection_bytes.clone(),
+        find_matches,
         show_line_numbers,
         columns,
         number_font_size: metrics.number_font_size,
@@ -303,6 +317,7 @@ struct PaintCtx<'a> {
     active_caret_byte: Option<usize>,
     active_caret_line: Option<usize>,
     selection_bytes: Option<Range<usize>>,
+    find_matches: Vec<Range<usize>>,
     show_line_numbers: bool,
     columns: EditorColumns,
     number_font_size: f32,
@@ -713,6 +728,77 @@ fn paint_visual_line(
 
     ctx.draw_line_number(frame, line_idx, line_y, line.height);
 
+    // 0. In-block find match highlights behind selection & text.
+    if !ctx.find_matches.is_empty() && !line.slots.is_empty() {
+        let first_idx = ctx
+            .find_matches
+            .partition_point(|m| m.end <= line.start_source_byte);
+        let fill = ctx.palette.occurrence_bg();
+        let border = ctx.palette.occurrence_border();
+        for m in &ctx.find_matches[first_idx..] {
+            if m.start >= line.end_source_byte {
+                break;
+            }
+            let is_current = ctx
+                .selection_bytes
+                .as_ref()
+                .is_some_and(|sel| sel.start == m.start && sel.end == m.end);
+            let mut run_start: Option<f32> = None;
+            let mut run_end: f32 = 0.0;
+            for slot in &line.slots {
+                if slot.is_preedit {
+                    continue;
+                }
+                let hit = slot.source_byte >= m.start && slot.source_byte < m.end;
+                if hit {
+                    if run_start.is_none() {
+                        run_start = Some(slot.x);
+                    }
+                    run_end = slot.x + slot.width;
+                } else if let Some(sx) = run_start.take() {
+                    let rect = Rect::new(
+                        sx,
+                        line_y + 1.0,
+                        (run_end - sx).max(3.0),
+                        (line.height - 2.0).max(2.0),
+                    );
+                    frame.rect_clipped(rect, fill, 3.0, container_clip);
+                    draw_outline(
+                        frame,
+                        rect,
+                        if is_current {
+                            ctx.palette.accent
+                        } else {
+                            border
+                        },
+                        3.0,
+                        container_clip,
+                    );
+                }
+            }
+            if let Some(sx) = run_start {
+                let rect = Rect::new(
+                    sx,
+                    line_y + 1.0,
+                    (run_end - sx).max(3.0),
+                    (line.height - 2.0).max(2.0),
+                );
+                frame.rect_clipped(rect, fill, 3.0, container_clip);
+                draw_outline(
+                    frame,
+                    rect,
+                    if is_current {
+                        ctx.palette.accent
+                    } else {
+                        border
+                    },
+                    3.0,
+                    container_clip,
+                );
+            }
+        }
+    }
+
     // 1. Selection highlight behind characters.
     if let Some(sel) = &ctx.selection_bytes {
         if sel.start < sel.end {
@@ -1009,7 +1095,16 @@ fn paint_code_block(
                 },
             );
         }
-        paint_code_language_pill(frame, rect, language, code_font_size, code_line_height, ctx);
+        paint_code_overlay_controls(
+            frame,
+            rect,
+            language,
+            content_start_line,
+            content_line_count,
+            code_font_size,
+            code_line_height,
+            ctx,
+        );
         return;
     }
 
@@ -1058,6 +1153,58 @@ fn paint_code_block(
         }
 
         ctx.draw_line_number(frame, line_idx, row_y, code_line_height);
+
+        // In-block find match highlights inside fenced code block.
+        if !ctx.find_matches.is_empty() {
+            let first_idx = ctx
+                .find_matches
+                .partition_point(|m| m.end <= line_range.start);
+            let fill = ctx.palette.occurrence_bg();
+            let border = ctx.palette.occurrence_border();
+            for m in &ctx.find_matches[first_idx..] {
+                if m.start >= line_range.end {
+                    break;
+                }
+                let s = m.start.max(line_range.start);
+                let e = m.end.min(line_range.end);
+                if s < e && ctx.source.is_char_boundary(s) && ctx.source.is_char_boundary(e) {
+                    let x0 = code_origin_x
+                        + frame.measure(
+                            FontKind::Mono,
+                            code_font_size,
+                            &ctx.source[line_range.start..s],
+                        );
+                    let x1 = code_origin_x
+                        + frame.measure(
+                            FontKind::Mono,
+                            code_font_size,
+                            &ctx.source[line_range.start..e],
+                        );
+                    let is_current = ctx
+                        .selection_bytes
+                        .as_ref()
+                        .is_some_and(|sel| sel.start == m.start && sel.end == m.end);
+                    let hl = Rect::new(
+                        x0,
+                        row_y + 1.0,
+                        (x1 - x0).max(4.0),
+                        (code_line_height - 2.0).max(2.0),
+                    );
+                    frame.rect_clipped(hl, fill, 3.0, inner_clip);
+                    draw_outline(
+                        frame,
+                        hl,
+                        if is_current {
+                            ctx.palette.accent
+                        } else {
+                            border
+                        },
+                        3.0,
+                        inner_clip,
+                    );
+                }
+            }
+        }
 
         // Selection background.
         if let Some(sel) = &ctx.selection_bytes {
@@ -1201,41 +1348,111 @@ fn paint_code_block(
     }
 
     if visible_in_vp {
-        paint_code_language_pill(frame, rect, language, code_font_size, code_line_height, ctx);
+        paint_code_overlay_controls(
+            frame,
+            rect,
+            language,
+            content_start_line,
+            content_line_count,
+            code_font_size,
+            code_line_height,
+            ctx,
+        );
     }
 }
 
-fn paint_code_language_pill(
+#[allow(clippy::too_many_arguments)]
+fn paint_code_overlay_controls(
     frame: &mut Painter<'_, '_>,
     rect: Rect,
     language: &str,
+    content_start_line: usize,
+    content_line_count: usize,
     code_font_size: f32,
     code_line_height: f32,
-    ctx: &PaintCtx<'_>,
+    ctx: &mut PaintCtx<'_>,
 ) {
-    if !language.is_empty() && rect.w > 120.0 {
+    if rect.w <= 100.0 {
+        return;
+    }
+    let pill_h = (code_line_height - 4.0).clamp(14.0, 20.0);
+    let pill_y = rect.y + ((code_line_height - pill_h) * 0.5).round();
+    let copy_w = (pill_h + 4.0).clamp(18.0, 24.0);
+    let copy_rect = Rect::new(rect.right() - copy_w - 6.0, pill_y, copy_w, pill_h);
+
+    let block_hovered = hovered(ctx.state, rect.intersect(ctx.viewport));
+    let copy_hovered = hovered(ctx.state, copy_rect.intersect(ctx.viewport));
+
+    let copy_bg = if copy_hovered {
+        mix(ctx.palette.accent, ctx.palette.editor_bg, 0.16)
+    } else if block_hovered {
+        mix(ctx.palette.group_bg, ctx.palette.editor_bg, 0.72)
+    } else {
+        mix(ctx.palette.group_bg, ctx.palette.editor_bg, 0.35)
+    };
+    let copy_border = if copy_hovered {
+        mix(ctx.palette.accent, ctx.palette.border, 0.55)
+    } else {
+        ctx.palette.border
+    };
+    let copy_icon_color = if copy_hovered {
+        ctx.palette.accent
+    } else if block_hovered {
+        ctx.palette.text
+    } else {
+        ctx.palette.text_dim.alpha(0.70)
+    };
+
+    if block_hovered || copy_hovered {
+        frame.rect_clipped(copy_rect, copy_bg, 4.0, ctx.viewport);
+        draw_outline(frame, copy_rect, copy_border, 4.0, ctx.viewport);
+    }
+    icons::copy(
+        frame,
+        (
+            copy_rect.x + copy_rect.w * 0.5,
+            copy_rect.y + copy_rect.h * 0.5,
+        ),
+        (pill_h * 0.62).clamp(9.0, 12.0),
+        copy_icon_color,
+        ctx.viewport,
+    );
+    push_clipped_hit(
+        ctx.hits,
+        copy_rect,
+        ctx.viewport,
+        HitTarget::CopyMarkdownCodeBlock {
+            block_index: ctx.block_index,
+            start_line: content_start_line,
+            line_count: content_line_count,
+        },
+    );
+
+    if !language.is_empty() && rect.w > 150.0 {
         let label_font = (code_font_size * 0.78).round().max(9.0);
         let label_w = frame.measure(FontKind::Ui, label_font, language);
         let pill_w = label_w + 10.0;
-        let pill_h = (code_line_height - 6.0).clamp(13.0, 18.0);
+        let lang_h = (code_line_height - 6.0).clamp(13.0, 18.0);
         let pill = Rect::new(
-            rect.right() - pill_w - 6.0,
-            rect.y + ((code_line_height - pill_h) * 0.5).round(),
+            copy_rect.x - pill_w - 4.0,
+            rect.y + ((code_line_height - lang_h) * 0.5).round(),
             pill_w,
-            pill_h,
+            lang_h,
         );
-        let pill_bg = mix(ctx.palette.group_bg, ctx.palette.editor_bg, 0.25);
-        frame.rect_clipped(pill, pill_bg, 4.0, ctx.viewport);
-        let base = centered_baseline(frame, FontKind::Ui, label_font, pill);
-        frame.text(
-            FontKind::Ui,
-            label_font,
-            pill.x + 5.0,
-            base,
-            language,
-            ctx.palette.text_dim,
-            ctx.viewport,
-        );
+        if pill.x > rect.x + 24.0 {
+            let pill_bg = mix(ctx.palette.group_bg, ctx.palette.editor_bg, 0.25);
+            frame.rect_clipped(pill, pill_bg, 4.0, ctx.viewport);
+            let base = centered_baseline(frame, FontKind::Ui, label_font, pill);
+            frame.text(
+                FontKind::Ui,
+                label_font,
+                pill.x + 5.0,
+                base,
+                language,
+                ctx.palette.text_dim,
+                ctx.viewport,
+            );
+        }
     }
 }
 
@@ -1254,6 +1471,9 @@ fn paint_table(
     if visible_in_vp {
         frame.rect_clipped(rect, table_bg, 6.0, ctx.viewport);
     }
+
+    let mut active_table_anchor: Option<(TextPosition, bool)> = None;
+    let col_count = rows.first().map_or(0, |r| r.cells.len());
 
     for (row_idx, row) in rows.iter().enumerate() {
         let row_y = row.y + ctx.y_offset;
@@ -1276,6 +1496,12 @@ fn paint_table(
             let cell_active = ctx
                 .active_caret_byte
                 .is_some_and(|c| c >= cell.segment_range.start && c <= cell.segment_range.end);
+            if cell_active && ctx.active {
+                if let Some(caret) = ctx.active_caret_byte {
+                    let pos = ctx.index.byte_to_pos(ctx.source, caret);
+                    active_table_anchor = Some((pos, row.is_header));
+                }
+            }
 
             if row_visible {
                 if cell_active && ctx.active {
@@ -1371,5 +1597,189 @@ fn paint_table(
             }
         }
         draw_outline(frame, rect, ctx.palette.border, 6.0, ctx.viewport);
+
+        if let Some((anchor_pos, is_header)) = active_table_anchor {
+            if let Some(first_row) = rows.first() {
+                paint_table_overlay_controls(
+                    frame,
+                    rect,
+                    first_row.height,
+                    anchor_pos,
+                    is_header,
+                    col_count,
+                    ctx,
+                );
+            }
+        }
+    }
+}
+
+fn paint_table_overlay_controls(
+    frame: &mut Painter<'_, '_>,
+    table_rect: Rect,
+    header_height: f32,
+    anchor_pos: TextPosition,
+    is_header: bool,
+    col_count: usize,
+    ctx: &mut PaintCtx<'_>,
+) {
+    let font_size = (ctx.layout.metrics.scale(11.0)).clamp(9.5, 12.0);
+    let btn_h = (header_height - 4.0).clamp(15.0, 20.0);
+    let pad_x = 5.0;
+    let gap = 2.0;
+
+    let items = [
+        ("+行", MarkdownTableMutation::InsertRowBelow, true),
+        ("−行", MarkdownTableMutation::DeleteRow, !is_header),
+        ("+列", MarkdownTableMutation::InsertColumnRight, true),
+        ("−列", MarkdownTableMutation::DeleteColumn, col_count > 1),
+    ];
+
+    let mut widths = [0.0f32; 4];
+    let mut total_w = 4.0; // inner left + right padding
+    for (i, (label, _, _)) in items.iter().enumerate() {
+        let w = (frame.measure(FontKind::Ui, font_size, label) + pad_x * 2.0).ceil();
+        widths[i] = w;
+        total_w += w;
+        if i + 1 < items.len() {
+            total_w += gap;
+        }
+    }
+
+    let max_right = (ctx.viewport.right() - BLOCK_SIDE_PAD).max(table_rect.right());
+    let available_right_space = max_right - (table_rect.right() + 6.0);
+    let bar_x = if available_right_space >= total_w {
+        // Place neatly outside the top-right of narrow tables so header text is never covered.
+        table_rect.right() + 6.0
+    } else if table_rect.w >= total_w + 16.0 {
+        // Wide table: tuck inside the top-right of the header row.
+        table_rect.right() - total_w - 4.0
+    } else {
+        return;
+    };
+
+    let bar_h = btn_h + 2.0;
+    let bar_rect = Rect::new(
+        bar_x,
+        table_rect.y + ((header_height - bar_h) * 0.5).round(),
+        total_w,
+        bar_h,
+    );
+    if bar_rect.bottom() < ctx.viewport.y || bar_rect.y > ctx.viewport.bottom() {
+        return;
+    }
+
+    let bar_bg = mix(ctx.palette.group_bg, ctx.palette.editor_bg, 0.88);
+    frame.rect_clipped(bar_rect, bar_bg, 5.0, ctx.viewport);
+    draw_outline(frame, bar_rect, ctx.palette.border, 5.0, ctx.viewport);
+
+    let mut x = bar_rect.x + 2.0;
+    let y = bar_rect.y + 1.0;
+    for (i, (label, mutation, enabled)) in items.iter().enumerate() {
+        let btn_rect = Rect::new(x, y, widths[i], btn_h);
+        let is_hovered = *enabled && hovered(ctx.state, btn_rect.intersect(ctx.viewport));
+        if is_hovered {
+            let hover_bg = mix(ctx.palette.accent, ctx.palette.editor_bg, 0.16);
+            frame.rect_clipped(btn_rect, hover_bg, 3.5, ctx.viewport);
+        }
+        let color = if !*enabled {
+            ctx.palette.text_dim.alpha(0.42)
+        } else if is_hovered {
+            ctx.palette.accent
+        } else {
+            ctx.palette.text_muted
+        };
+        let label_w = frame.measure(FontKind::Ui, font_size, label);
+        let base = centered_baseline(frame, FontKind::Ui, font_size, btn_rect);
+        frame.text(
+            FontKind::Ui,
+            font_size,
+            btn_rect.x + (btn_rect.w - label_w) * 0.5,
+            base,
+            label,
+            color,
+            ctx.viewport,
+        );
+        if *enabled {
+            push_clipped_hit(
+                ctx.hits,
+                btn_rect,
+                ctx.viewport,
+                HitTarget::MutateMarkdownTable {
+                    block_index: ctx.block_index,
+                    line: anchor_pos.line,
+                    column: anchor_pos.column,
+                    mutation: *mutation,
+                },
+            );
+        }
+        x += widths[i] + gap;
+    }
+}
+
+/// Find all non-overlapping UTF-8 byte ranges matching `query` in `source`
+/// (capped to keep huge blocks responsive).
+fn find_byte_matches(source: &str, query: &str, case_sensitive: bool) -> Vec<Range<usize>> {
+    const MAX_FIND_HIGHLIGHTS: usize = 2000;
+    if query.is_empty() || source.is_empty() {
+        return Vec::new();
+    }
+    if case_sensitive {
+        return source
+            .match_indices(query)
+            .take(MAX_FIND_HIGHLIGHTS)
+            .map(|(start, slice)| start..start + slice.len())
+            .collect();
+    }
+
+    let needle: Vec<char> = query.chars().flat_map(char::to_lowercase).collect();
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let mut lowered: Vec<(char, usize, usize)> = Vec::with_capacity(source.len());
+    for (byte_start, ch) in source.char_indices() {
+        let byte_end = byte_start + ch.len_utf8();
+        for lc in ch.to_lowercase() {
+            lowered.push((lc, byte_start, byte_end));
+        }
+    }
+    if lowered.len() < needle.len() {
+        return Vec::new();
+    }
+
+    let mut out = Vec::new();
+    let mut idx = 0;
+    let limit = lowered.len() - needle.len();
+    while idx <= limit && out.len() < MAX_FIND_HIGHLIGHTS {
+        let matched = needle
+            .iter()
+            .enumerate()
+            .all(|(k, &nc)| lowered[idx + k].0 == nc);
+        if matched {
+            let start = lowered[idx].1;
+            let end = lowered[idx + needle.len() - 1].2;
+            out.push(start..end);
+            idx += needle.len();
+        } else {
+            idx += 1;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn find_byte_matches_handles_case_and_unicode() {
+        let src = "Hello 世界 hello HELLO";
+        assert_eq!(find_byte_matches(src, "hello", true), vec![13..18]);
+        assert_eq!(
+            find_byte_matches(src, "hello", false),
+            vec![0..5, 13..18, 19..24]
+        );
+        assert_eq!(find_byte_matches(src, "世界", false), vec![6..12]);
+        assert!(find_byte_matches(src, "", false).is_empty());
     }
 }

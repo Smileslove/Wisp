@@ -24,15 +24,17 @@ pub mod window;
 pub use actions::{
     BlockTransformAction, CodecToolAction, CodecToolKind, DiffPane, DiffViewMode, HitTarget,
     JsonCodegenLang, JsonEscapeOp, JsonFormatStyle, JsonToolAction, JsonToolFocus, JsonToolMode,
-    JwtToolAction, RegexToolAction, RegexToolFocus, RegexToolMode, SettingsChoice, SettingsPage,
-    TextCaseKind, TextDedupeKind, TextFilterKind, TextSortKind, TextToolAction, TextToolFocus,
-    TimeToolAction, TimeToolMode, TodoAction, TodoBucket, TodoFilter, ToolKind, UiAction,
-    UpdateAction, UpdateModalMode, UpdateStatusKind, UrlToolAction, UrlToolMode,
+    JwtToolAction, MarkdownTableMutation, RegexToolAction, RegexToolFocus, RegexToolMode,
+    SettingsChoice, SettingsPage, TextCaseKind, TextDedupeKind, TextFilterKind, TextSortKind,
+    TextToolAction, TextToolFocus, TimeToolAction, TimeToolMode, TodoAction, TodoBucket,
+    TodoFilter, ToolKind, UiAction, UpdateAction, UpdateModalMode, UpdateStatusKind, UrlToolAction,
+    UrlToolMode,
 };
 pub use backend::{font_catalog, load_font_catalog, FontFamily, ImageView, UiRenderer};
 pub use components::markdown::table::{
     is_cursor_in_markdown_table, markdown_list_or_quote_enter, markdown_table_step,
-    toggle_markdown_task_line, MarkdownEditPlan, MarkdownTableStep,
+    mutate_markdown_table, toggle_markdown_task_edit, toggle_markdown_task_line, MarkdownEditPlan,
+    MarkdownTableStep,
 };
 pub use geometry::{HitRegion, Rect};
 pub use layout::{Layout, ShellMetrics};

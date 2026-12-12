@@ -4436,6 +4436,8 @@ fn is_editor_action(action: HitTarget) -> bool {
             | HitTarget::EditorPosition { .. }
             | HitTarget::EditorGutter { .. }
             | HitTarget::ToggleMarkdownTask { .. }
+            | HitTarget::CopyMarkdownCodeBlock { .. }
+            | HitTarget::MutateMarkdownTable { .. }
             | HitTarget::SelectSearchResult(_)
     )
 }

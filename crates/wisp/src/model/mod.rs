@@ -1167,6 +1167,9 @@ impl AppModel {
 
     /// Apply an optional undoable range replacement followed by an explicit
     /// `(start, end)` cursor/selection update in logical `(line, column)` coordinates.
+    ///
+    /// Uses a single atomic `EditBatch` so `Cmd+Z` / `Ctrl+Z` restores the exact
+    /// pre-edit cursor/selection in one step without leaving synthetic selections.
     pub fn apply_range_edit(
         &mut self,
         replace: Option<((usize, usize), (usize, usize))>,
@@ -1175,16 +1178,54 @@ impl AppModel {
         selection_end: (usize, usize),
     ) -> Result<()> {
         if let Some((start, end)) = replace {
-            self.move_cursor_to(start.0, start.1)?;
-            if end != start {
-                self.extend_selection_to(end.0, end.1)?;
-            }
-            if replacement_text.is_empty() {
-                if end != start {
-                    let _ = self.delete()?;
+            let (before_selection, start_off, end_off, removed, after_selection) = {
+                let editor = self.editor()?;
+                let before_selection = editor.selection_offsets();
+                let a = editor.position_to_offset(start);
+                let b = editor.position_to_offset(end);
+                let (start_off, end_off) = if a <= b { (a, b) } else { (b, a) };
+                if start_off == end_off && replacement_text.is_empty() {
+                    (
+                        before_selection,
+                        start_off,
+                        end_off,
+                        String::new(),
+                        before_selection,
+                    )
+                } else {
+                    let removed = editor.content.slice(start_off..end_off).to_string();
+                    let mut preview = editor.content.clone();
+                    preview.remove(start_off..end_off);
+                    preview.insert(start_off, replacement_text);
+                    let mut preview_editor = Editor::new();
+                    preview_editor.content = preview;
+                    let after_start = preview_editor.position_to_offset(selection_start);
+                    let after_end = preview_editor.position_to_offset(selection_end);
+                    (
+                        before_selection,
+                        start_off,
+                        end_off,
+                        removed,
+                        wisp_editor::CharSelection::new(after_start, after_end),
+                    )
                 }
-            } else {
-                self.insert_typed(replacement_text)?;
+            };
+            if start_off != end_off || !replacement_text.is_empty() {
+                let batch = EditBatch::new(
+                    vec![wisp_editor::TextEdit {
+                        start: start_off,
+                        end: end_off,
+                        removed,
+                        inserted: replacement_text.to_owned(),
+                    }],
+                    before_selection,
+                    after_selection,
+                );
+                self.editor_mut()?
+                    .apply_batch(batch)
+                    .context("range edit produced an invalid edit transaction")?;
+                self.mark_content_changed()?;
+                return Ok(());
             }
         }
         self.move_cursor_to(selection_start.0, selection_start.1)?;
@@ -1192,6 +1233,63 @@ impl AppModel {
             self.extend_selection_to(selection_end.0, selection_end.1)?;
         }
         Ok(())
+    }
+
+    /// Replace a character column range on `line` in the active block as a single
+    /// atomic undoable edit while preserving the user's current cursor/selection.
+    pub fn replace_char_range_keep_cursor(
+        &mut self,
+        line: usize,
+        start_col: usize,
+        end_col: usize,
+        replacement: &str,
+    ) -> Result<bool> {
+        let (before_selection, start_off, end_off, removed) = {
+            let editor = self.editor()?;
+            if line >= editor.content.len_lines() {
+                return Ok(false);
+            }
+            let before_selection = editor.selection_offsets();
+            let a = editor.position_to_offset((line, start_col));
+            let b = editor.position_to_offset((line, end_col));
+            let (start_off, end_off) = if a <= b { (a, b) } else { (b, a) };
+            let removed = editor.content.slice(start_off..end_off).to_string();
+            (before_selection, start_off, end_off, removed)
+        };
+        if removed == replacement {
+            return Ok(false);
+        }
+        let delta_added = replacement.chars().count() as isize;
+        let delta_removed = (end_off - start_off) as isize;
+        let shift = delta_added - delta_removed;
+        let adjust = |off: usize| -> usize {
+            if off <= start_off {
+                off
+            } else if off >= end_off {
+                (off as isize + shift).max(0) as usize
+            } else {
+                start_off + replacement.chars().count()
+            }
+        };
+        let after_selection = wisp_editor::CharSelection::new(
+            adjust(before_selection.anchor),
+            adjust(before_selection.head),
+        );
+        let batch = EditBatch::new(
+            vec![wisp_editor::TextEdit {
+                start: start_off,
+                end: end_off,
+                removed,
+                inserted: replacement.to_owned(),
+            }],
+            before_selection,
+            after_selection,
+        );
+        self.editor_mut()?
+            .apply_batch(batch)
+            .context("single-line range replacement failed")?;
+        self.mark_content_changed()?;
+        Ok(true)
     }
 
     /// Read one logical line (without trailing line ending) from `block_index`,
@@ -1211,27 +1309,36 @@ impl AppModel {
         ))
     }
 
-    /// Replace the full contents of `line` (without line ending) in the active block
-    /// as a normal undoable edit.
-    pub fn replace_active_line(&mut self, line: usize, updated: &str) -> Result<bool> {
-        let line_len = {
-            let editor = self.editor_mut()?;
-            if line >= editor.content.len_lines() {
-                return Ok(false);
-            }
-            editor
-                .content
-                .line(line)
-                .to_string()
-                .trim_end_matches('\n')
-                .trim_end_matches('\r')
-                .chars()
-                .count()
+    /// Read a contiguous slice of logical lines (`start_line..start_line + line_count`)
+    /// from `block_index` joined with `\n`, without mutating selection or active block.
+    pub fn block_lines_text(
+        &self,
+        block_index: usize,
+        start_line: usize,
+        line_count: usize,
+    ) -> Option<String> {
+        let doc = self.workspace().current_document()?;
+        let block = doc.blocks.get(block_index)?;
+        let full = if self.active_block_id().ok() == Some(block.id.as_str()) {
+            self.editor()
+                .ok()
+                .map(|e| e.get_content())
+                .unwrap_or_else(|| block.content.clone())
+        } else {
+            block.content.clone()
         };
-        self.move_cursor_to(line, 0)?;
-        self.extend_selection_to(line, line_len)?;
-        self.insert_typed(updated)?;
-        Ok(true)
+        if line_count == 0 {
+            return Some(String::new());
+        }
+        let lines: Vec<&str> = full
+            .split('\n')
+            .map(|l| l.strip_suffix('\r').unwrap_or(l))
+            .collect();
+        let end = (start_line + line_count).min(lines.len());
+        if start_line >= end {
+            return Some(String::new());
+        }
+        Some(lines[start_line..end].join("\n"))
     }
 
     /// Extend the active editor selection's head to a line and character column.

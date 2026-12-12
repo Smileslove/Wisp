@@ -2922,7 +2922,10 @@ fn markdown_live_preview_table_navigation_task_toggle_and_source_switch_end_to_e
         .clone();
     assert!(app.shell.is_markdown_preview_active(&block_id, "markdown"));
 
-    // 3. Clicking the task checkbox toggles `[ ]` -> `[x]` and supports undo.
+    // 3. Clicking the task checkbox toggles `[ ]` -> `[x]` in a single char edit,
+    // preserves the user's caret, and Undo restores without leaving a line selection.
+    app.session.model.move_cursor_to(0, 4)?;
+    let caret_before = app.session.model.editor()?.selection_offsets();
     app.apply_ui_action(UiAction::ToggleMarkdownTask {
         block_index: 0,
         line: 2,
@@ -2933,6 +2936,10 @@ fn markdown_live_preview_table_navigation_task_toggle_and_source_switch_end_to_e
         .editor()?
         .get_content()
         .contains("- [x] Ship table editor"));
+    assert_eq!(
+        app.session.model.editor()?.selection_offsets(),
+        caret_before
+    );
     app.run_command(Command::Undo)?;
     assert!(app
         .session
@@ -2940,6 +2947,10 @@ fn markdown_live_preview_table_navigation_task_toggle_and_source_switch_end_to_e
         .editor()?
         .get_content()
         .contains("- [ ] Ship table editor"));
+    assert_eq!(
+        app.session.model.editor()?.selection_offsets(),
+        caret_before
+    );
 
     // 4. Pressing Enter at the end of a task item continues with `- [ ] `.
     app.session.model.move_cursor_to(2, 23)?;
@@ -3013,6 +3024,71 @@ fn markdown_live_preview_table_navigation_task_toggle_and_source_switch_end_to_e
     app.apply_ui_action(UiAction::SetMarkdownLivePreview(false))?;
     assert!(!app.session.config.markdown_live_preview);
     assert!(!app.shell.is_markdown_preview_active(&block_id, "markdown"));
+
+    Ok(())
+}
+
+#[test]
+fn markdown_table_mutations_and_code_block_copy_undo_cleanly() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let session = PersistentSession::load(Some(directory.path()))?;
+    let mut app = WispApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+    let initial = "| A | B |\n|---|---|\n| 1 | 2 |\n\n```rust\nlet x = 1;\nprintln!(\"{x}\");\n```";
+    app.apply_ui_action(UiAction::SetLanguage("markdown"))?;
+    app.session.model.insert_typed(initial)?;
+
+    // Place caret in `1` cell `(2, 2)` and insert a column to the right.
+    app.session.model.move_cursor_to(2, 2)?;
+    let before_sel = app.session.model.editor()?.selection_offsets();
+    app.apply_ui_action(UiAction::MutateMarkdownTable {
+        block_index: 0,
+        line: 2,
+        column: 2,
+        mutation: wisp_ui::MarkdownTableMutation::InsertColumnRight,
+    })?;
+    assert!(app
+        .session
+        .model
+        .editor()?
+        .get_content()
+        .starts_with("| A |   | B |\n|---| --- |---|\n| 1 |   | 2 |"));
+
+    // Single Undo restores original table AND exact pre-mutation cursor.
+    app.run_command(Command::Undo)?;
+    assert_eq!(app.session.model.editor()?.get_content(), initial);
+    assert_eq!(app.session.model.editor()?.selection_offsets(), before_sel);
+
+    // Insert row below, then delete that row.
+    app.apply_ui_action(UiAction::MutateMarkdownTable {
+        block_index: 0,
+        line: 2,
+        column: 2,
+        mutation: wisp_ui::MarkdownTableMutation::InsertRowBelow,
+    })?;
+    assert!(app
+        .session
+        .model
+        .editor()?
+        .get_content()
+        .starts_with("| A | B |\n|---|---|\n| 1 | 2 |\n|   |   |"));
+    app.apply_ui_action(UiAction::MutateMarkdownTable {
+        block_index: 0,
+        line: 3,
+        column: 2,
+        mutation: wisp_ui::MarkdownTableMutation::DeleteRow,
+    })?;
+    assert_eq!(app.session.model.editor()?.get_content(), initial);
+
+    // Block lines extraction for fenced code block copies inner code only (no fence delimiters).
+    assert_eq!(
+        app.session.model.block_lines_text(0, 5, 2).as_deref(),
+        Some("let x = 1;\nprintln!(\"{x}\");")
+    );
+    app.apply_ui_action(UiAction::CopyMarkdownCodeBlock {
+        block_index: 0,
+        start_line: 5,
+        line_count: 2,
+    })?;
 
     Ok(())
 }

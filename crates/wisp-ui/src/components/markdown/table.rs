@@ -9,7 +9,7 @@
 
 use std::ops::Range;
 
-use crate::TextPosition;
+use crate::{MarkdownTableMutation, TextPosition};
 
 /// Byte spans of a single GFM table cell relative to its line.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -411,6 +411,187 @@ pub fn markdown_table_step(
     }
 }
 
+/// Compute an atomic, undoable edit plan to insert or delete a row or column in
+/// the Markdown GFM table containing `cursor`.
+pub fn mutate_markdown_table(
+    source: &str,
+    cursor: TextPosition,
+    mutation: MarkdownTableMutation,
+) -> Option<MarkdownEditPlan> {
+    let lines = split_lines_preserve(source);
+    let (start, delim, end) = table_bounds_at_line(&lines, cursor.line)?;
+    let header_cols = parse_table_row_cells(lines[start]).len();
+    if header_cols == 0 {
+        return None;
+    }
+
+    let current_line = lines[cursor.line];
+    let current_cells = parse_table_row_cells(current_line);
+    let cursor_byte = col_to_byte(current_line, cursor.column);
+    let col_idx = current_cells
+        .iter()
+        .position(|cell| cursor_byte <= cell.segment.end)
+        .unwrap_or_else(|| current_cells.len().saturating_sub(1))
+        .min(header_cols - 1);
+
+    let table_prefix = &lines[start][..strip_blockquote_prefix_len(lines[start])];
+
+    match mutation {
+        MarkdownTableMutation::InsertRowBelow => {
+            let insert_after = if cursor.line <= delim {
+                delim
+            } else {
+                cursor.line
+            };
+            let mut new_row = String::new();
+            new_row.push('\n');
+            new_row.push_str(table_prefix);
+            new_row.push('|');
+            for _ in 0..header_cols {
+                new_row.push_str("   |");
+            }
+            let after_chars = lines[insert_after].chars().count();
+            let insert_pos = TextPosition::new(insert_after, after_chars);
+            let caret_col = table_prefix.chars().count() + 1 + col_idx * 4 + 1;
+            let caret = TextPosition::new(insert_after + 1, caret_col);
+            Some(MarkdownEditPlan {
+                replace: Some((insert_pos, insert_pos, new_row)),
+                selection_start: caret,
+                selection_end: caret,
+            })
+        }
+        MarkdownTableMutation::DeleteRow => {
+            if cursor.line <= delim {
+                return None;
+            }
+            // `cursor.line > delim >= 1`, so `cursor.line - 1` always exists.
+            let prev_line = cursor.line - 1;
+            let del_start = TextPosition::new(prev_line, lines[prev_line].chars().count());
+            let del_end = TextPosition::new(cursor.line, lines[cursor.line].chars().count());
+
+            // Determine which surviving row gets the caret after deletion.
+            let (orig_target_line, new_target_line) = if cursor.line < end {
+                (cursor.line + 1, cursor.line)
+            } else if prev_line > delim {
+                (prev_line, prev_line)
+            } else {
+                (start, start)
+            };
+            let target_line_str = lines[orig_target_line];
+            let target_cells = parse_table_row_cells(target_line_str);
+            let caret_col = target_cells
+                .get(col_idx.min(target_cells.len().saturating_sub(1)))
+                .map_or(0, |c| byte_to_col(target_line_str, c.content.end));
+            let caret = TextPosition::new(new_target_line, caret_col);
+
+            Some(MarkdownEditPlan {
+                replace: Some((del_start, del_end, String::new())),
+                selection_start: caret,
+                selection_end: caret,
+            })
+        }
+        MarkdownTableMutation::InsertColumnRight => {
+            let insert_col = col_idx + 1;
+            let mut rebuilt_lines = Vec::with_capacity(end - start + 1);
+            for (offset, &line) in lines[start..=end].iter().enumerate() {
+                let row_idx = start + offset;
+                let row_prefix = &line[..strip_blockquote_prefix_len(line)];
+                let cells = parse_table_row_cells(line);
+                let mut raw: Vec<&str> = cells
+                    .iter()
+                    .take(header_cols)
+                    .map(|c| &line[c.segment.clone()])
+                    .collect();
+                while raw.len() < header_cols {
+                    raw.push(if row_idx == delim { " --- " } else { "   " });
+                }
+                let new_cell = if row_idx == delim { " --- " } else { "   " };
+                raw.insert(insert_col.min(raw.len()), new_cell);
+                let mut row_out = String::with_capacity(line.len() + 8);
+                row_out.push_str(row_prefix);
+                row_out.push('|');
+                for seg in &raw {
+                    row_out.push_str(seg);
+                    row_out.push('|');
+                }
+                rebuilt_lines.push(row_out);
+            }
+            let target_line = if cursor.line == delim {
+                start
+            } else {
+                cursor.line
+            };
+            let target_str = &rebuilt_lines[target_line - start];
+            let target_cells = parse_table_row_cells(target_str);
+            let caret_col = target_cells
+                .get(insert_col.min(target_cells.len().saturating_sub(1)))
+                .map_or(0, |c| byte_to_col(target_str, c.content.start));
+            let caret = TextPosition::new(target_line, caret_col);
+
+            Some(MarkdownEditPlan {
+                replace: Some((
+                    TextPosition::new(start, 0),
+                    TextPosition::new(end, lines[end].chars().count()),
+                    rebuilt_lines.join("\n"),
+                )),
+                selection_start: caret,
+                selection_end: caret,
+            })
+        }
+        MarkdownTableMutation::DeleteColumn => {
+            if header_cols <= 1 {
+                return None;
+            }
+            let del_col = col_idx.min(header_cols - 1);
+            let mut rebuilt_lines = Vec::with_capacity(end - start + 1);
+            for (offset, &line) in lines[start..=end].iter().enumerate() {
+                let row_idx = start + offset;
+                let row_prefix = &line[..strip_blockquote_prefix_len(line)];
+                let cells = parse_table_row_cells(line);
+                let mut raw: Vec<&str> = cells
+                    .iter()
+                    .take(header_cols)
+                    .map(|c| &line[c.segment.clone()])
+                    .collect();
+                while raw.len() < header_cols {
+                    raw.push(if row_idx == delim { " --- " } else { "   " });
+                }
+                raw.remove(del_col);
+                let mut row_out = String::with_capacity(line.len());
+                row_out.push_str(row_prefix);
+                row_out.push('|');
+                for seg in &raw {
+                    row_out.push_str(seg);
+                    row_out.push('|');
+                }
+                rebuilt_lines.push(row_out);
+            }
+            let target_line = if cursor.line == delim {
+                start
+            } else {
+                cursor.line
+            };
+            let target_col = del_col.min(header_cols - 2);
+            let target_str = &rebuilt_lines[target_line - start];
+            let target_cells = parse_table_row_cells(target_str);
+            let caret_col = target_cells
+                .get(target_col.min(target_cells.len().saturating_sub(1)))
+                .map_or(0, |c| byte_to_col(target_str, c.content.end));
+            let caret = TextPosition::new(target_line, caret_col);
+
+            Some(MarkdownEditPlan {
+                replace: Some((
+                    TextPosition::new(start, 0),
+                    TextPosition::new(end, lines[end].chars().count()),
+                    rebuilt_lines.join("\n"),
+                )),
+                selection_start: caret,
+                selection_end: caret,
+            })
+        }
+    }
+}
+
 /// Smart `Enter` continuation for Markdown lists, task lists, and blockquotes.
 ///
 /// - On a non-empty list/task/quote line: inserts `\n` plus the next item prefix
@@ -455,8 +636,9 @@ pub fn markdown_list_or_quote_enter(
     })
 }
 
-/// Toggle a GFM task-list checkbox (`[ ]` <-> `[x]`) on a single line.
-pub fn toggle_markdown_task_line(line: &str) -> Option<String> {
+/// Compute a minimal single-character edit `(start_col, end_col, new_char)` to toggle
+/// a GFM task-list checkbox (`[ ]` <-> `[x]`) on a single line.
+pub fn toggle_markdown_task_edit(line: &str) -> Option<(usize, usize, char)> {
     let bytes = line.as_bytes();
     let indent_len = line.len() - line.trim_start_matches([' ', '\t']).len();
     let mut i = indent_len;
@@ -500,13 +682,22 @@ pub fn toggle_markdown_task_line(line: &str) -> Option<String> {
             b'x' | b'X' => ' ',
             _ => return None,
         };
-        let mut updated = String::with_capacity(line.len());
-        updated.push_str(&line[..i + 1]);
-        updated.push(replacement);
-        updated.push_str(&line[i + 2..]);
-        return Some(updated);
+        let col = byte_to_col(line, i + 1);
+        return Some((col, col + 1, replacement));
     }
     None
+}
+
+/// Toggle a GFM task-list checkbox (`[ ]` <-> `[x]`) on a single line.
+pub fn toggle_markdown_task_line(line: &str) -> Option<String> {
+    let (start_col, end_col, replacement) = toggle_markdown_task_edit(line)?;
+    let start_byte = col_to_byte(line, start_col);
+    let end_byte = col_to_byte(line, end_col);
+    let mut updated = String::with_capacity(line.len());
+    updated.push_str(&line[..start_byte]);
+    updated.push(replacement);
+    updated.push_str(&line[end_byte..]);
+    Some(updated)
 }
 
 fn detect_continuation_prefix(line: &str) -> Option<(usize, String)> {
@@ -733,5 +924,89 @@ mod tests {
             fenced,
             TextPosition::new(3, 2)
         ));
+    }
+
+    #[test]
+    fn toggle_task_edit_returns_single_character_column_span() {
+        assert_eq!(toggle_markdown_task_edit("- [ ] todo"), Some((3, 4, 'x')));
+        assert_eq!(toggle_markdown_task_edit("  - [X] done"), Some((5, 6, ' ')));
+        assert_eq!(toggle_markdown_task_edit("- [x](https://a.b)"), None);
+    }
+
+    #[test]
+    fn mutate_markdown_table_handles_rows_and_columns() {
+        let md = "| A | B |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |";
+
+        // InsertRowBelow on header inserts as first body row (after delimiter).
+        let ins_hdr = mutate_markdown_table(
+            md,
+            TextPosition::new(0, 2),
+            MarkdownTableMutation::InsertRowBelow,
+        )
+        .expect("insert row below header");
+        assert_eq!(
+            ins_hdr.replace,
+            Some((
+                TextPosition::new(1, 9),
+                TextPosition::new(1, 9),
+                "\n|   |   |".to_owned()
+            ))
+        );
+        assert_eq!(ins_hdr.selection_start, TextPosition::new(2, 2));
+
+        // DeleteRow is rejected on header/delimiter, allowed on body row.
+        assert!(mutate_markdown_table(
+            md,
+            TextPosition::new(0, 2),
+            MarkdownTableMutation::DeleteRow
+        )
+        .is_none());
+        let del_row = mutate_markdown_table(
+            md,
+            TextPosition::new(2, 2),
+            MarkdownTableMutation::DeleteRow,
+        )
+        .expect("delete body row");
+        assert_eq!(
+            del_row.replace,
+            Some((
+                TextPosition::new(1, 9),
+                TextPosition::new(2, 9),
+                String::new()
+            ))
+        );
+        assert_eq!(del_row.selection_start.line, 2);
+
+        // InsertColumnRight inserts a column across header, delimiter, and body rows.
+        let ins_col = mutate_markdown_table(
+            md,
+            TextPosition::new(2, 2),
+            MarkdownTableMutation::InsertColumnRight,
+        )
+        .expect("insert column right");
+        let (_, _, replaced) = ins_col.replace.expect("table replacement");
+        assert_eq!(
+            replaced,
+            "| A |   | B |\n|---| --- |---|\n| 1 |   | 2 |\n| 3 |   | 4 |"
+        );
+        assert_eq!(ins_col.selection_start.line, 2);
+
+        // DeleteColumn removes the targeted column, and refuses when only 1 column exists.
+        let del_col = mutate_markdown_table(
+            md,
+            TextPosition::new(2, 6),
+            MarkdownTableMutation::DeleteColumn,
+        )
+        .expect("delete column");
+        let (_, _, replaced) = del_col.replace.expect("table replacement");
+        assert_eq!(replaced, "| A |\n|---|\n| 1 |\n| 3 |");
+
+        let single_col = "| A |\n|---|\n| 1 |";
+        assert!(mutate_markdown_table(
+            single_col,
+            TextPosition::new(2, 2),
+            MarkdownTableMutation::DeleteColumn
+        )
+        .is_none());
     }
 }

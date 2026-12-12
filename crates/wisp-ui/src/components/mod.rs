@@ -1461,5 +1461,72 @@ let 名字 = \"你好世界\";
                 ..
             }
         )));
+        assert!(out.hits.iter().any(|(_, target)| matches!(
+            target,
+            HitTarget::CopyMarkdownCodeBlock {
+                block_index: 0,
+                start_line: 1,
+                line_count: 2
+            }
+        )));
+    }
+
+    #[test]
+    fn markdown_table_overlay_and_find_highlight_render_cleanly() {
+        let md = "| Key | Val |\n|---|---|\n| alpha | beta |\n| gamma | alpha |";
+        let mut model = MockModel::mixed();
+        model.documents[0].blocks.truncate(1);
+        model.documents[0].blocks[0].language = "markdown".to_owned();
+        model.documents[0].blocks[0].text = md.to_owned();
+        model.editor_text = MockText(md.to_owned());
+        // Caret inside body row (`| alpha | beta |`) enables all 4 table mutations.
+        model.selection = crate::SelectionView::cursor(crate::TextPosition::new(2, 3));
+
+        let mut state = ShellState::default();
+        state.open_find(false, Some("alpha"));
+        let (_, out) = offscreen_output_at(960.0, 480.0, 1.0, &model, &state);
+        assert!(out.hits.iter().any(|(_, target)| matches!(
+            target,
+            HitTarget::MutateMarkdownTable {
+                block_index: 0,
+                mutation: crate::MarkdownTableMutation::InsertRowBelow,
+                ..
+            }
+        )));
+        assert!(out.hits.iter().any(|(_, target)| matches!(
+            target,
+            HitTarget::MutateMarkdownTable {
+                block_index: 0,
+                mutation: crate::MarkdownTableMutation::DeleteRow,
+                ..
+            }
+        )));
+        assert!(out.hits.iter().any(|(_, target)| matches!(
+            target,
+            HitTarget::MutateMarkdownTable {
+                block_index: 0,
+                mutation: crate::MarkdownTableMutation::InsertColumnRight,
+                ..
+            }
+        )));
+        assert!(out.hits.iter().any(|(_, target)| matches!(
+            target,
+            HitTarget::MutateMarkdownTable {
+                block_index: 0,
+                mutation: crate::MarkdownTableMutation::DeleteColumn,
+                ..
+            }
+        )));
+
+        // Caret on header row disables DeleteRow.
+        model.selection = crate::SelectionView::cursor(crate::TextPosition::new(0, 3));
+        let (_, hdr_out) = offscreen_output_at(960.0, 480.0, 1.0, &model, &state);
+        assert!(!hdr_out.hits.iter().any(|(_, target)| matches!(
+            target,
+            HitTarget::MutateMarkdownTable {
+                mutation: crate::MarkdownTableMutation::DeleteRow,
+                ..
+            }
+        )));
     }
 }

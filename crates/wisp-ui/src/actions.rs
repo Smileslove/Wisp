@@ -731,6 +731,19 @@ pub enum UpdateAction {
     SkipVersion,
 }
 
+/// Structural row/column mutation inside a Markdown GFM table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MarkdownTableMutation {
+    /// Insert an empty row directly below the active row (or first body row when on header).
+    InsertRowBelow,
+    /// Delete the active body row (header and delimiter rows are protected).
+    DeleteRow,
+    /// Insert a new column to the right of the active column.
+    InsertColumnRight,
+    /// Delete the active column (disabled when only one column remains).
+    DeleteColumn,
+}
+
 /// Application or shell action associated with a hit region.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UiAction {
@@ -774,6 +787,26 @@ pub enum UiAction {
         block_index: usize,
         /// Zero-based logical line index containing the checkbox.
         line: usize,
+    },
+    /// Copy the inner code text of a fenced Markdown code block to the clipboard.
+    CopyMarkdownCodeBlock {
+        /// Block index within the active document.
+        block_index: usize,
+        /// Zero-based first content line (after the opening fence).
+        start_line: usize,
+        /// Number of content lines inside the fenced block.
+        line_count: usize,
+    },
+    /// Insert or delete a row or column in a Markdown GFM table.
+    MutateMarkdownTable {
+        /// Block index within the active document.
+        block_index: usize,
+        /// Zero-based logical line of the anchor cell.
+        line: usize,
+        /// Zero-based Unicode-scalar column of the anchor cell.
+        column: usize,
+        /// Structural table mutation to perform.
+        mutation: MarkdownTableMutation,
     },
     /// Toggle default live preview editing for Markdown blocks in settings.
     SetMarkdownLivePreview(bool),

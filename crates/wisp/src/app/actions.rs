@@ -154,11 +154,73 @@ impl WispApp {
             UiAction::ToggleMarkdownTask { block_index, line } => {
                 self.cancel_ime_composition();
                 if let Some(current_line) = self.session.model.block_line_text(block_index, line)? {
-                    if let Some(updated) = wisp_ui::toggle_markdown_task_line(&current_line) {
-                        if self.session.model.replace_active_line(line, &updated)? {
+                    if let Some((start_col, end_col, ch)) =
+                        wisp_ui::toggle_markdown_task_edit(&current_line)
+                    {
+                        let mut buf = [0u8; 4];
+                        let replacement = ch.encode_utf8(&mut buf);
+                        if self.session.model.replace_char_range_keep_cursor(
+                            line,
+                            start_col,
+                            end_col,
+                            replacement,
+                        )? {
                             self.shell.find_blur();
                             self.shell.editor_focused = true;
                         }
+                    }
+                }
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::CopyMarkdownCodeBlock {
+                block_index,
+                start_line,
+                line_count,
+            } => {
+                if let Some(code) =
+                    self.session
+                        .model
+                        .block_lines_text(block_index, start_line, line_count)
+                {
+                    if let Ok(cb) = self.clipboard_mut() {
+                        let _ = cb.set_text(code);
+                    }
+                }
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::MutateMarkdownTable {
+                block_index,
+                line,
+                column,
+                mutation,
+            } => {
+                self.cancel_ime_composition();
+                self.session.model.select_block(block_index)?;
+                if let Some(source) = self.session.model.block_text(block_index)? {
+                    if let Some(plan) = wisp_ui::mutate_markdown_table(
+                        &source,
+                        wisp_ui::TextPosition::new(line, column),
+                        mutation,
+                    ) {
+                        let replace = plan
+                            .replace
+                            .as_ref()
+                            .map(|(s, e, _)| ((s.line, s.column), (e.line, e.column)));
+                        let inserted = plan
+                            .replace
+                            .as_ref()
+                            .map_or("", |(_, _, text)| text.as_str());
+                        self.session.model.apply_range_edit(
+                            replace,
+                            inserted,
+                            (plan.selection_start.line, plan.selection_start.column),
+                            (plan.selection_end.line, plan.selection_end.column),
+                        )?;
+                        self.shell.find_blur();
+                        self.shell.editor_focused = true;
+                        self.shell.request_reveal_caret();
                     }
                 }
                 self.request_redraw();
