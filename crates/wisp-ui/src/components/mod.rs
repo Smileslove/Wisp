@@ -14,6 +14,7 @@
 mod color_swatch;
 mod common;
 mod editor;
+pub(crate) mod markdown;
 mod menus;
 mod settings;
 mod sidebar;
@@ -1157,6 +1158,7 @@ mod tests {
         model.editor_text = MockText(content);
         model.editor_revision = 2;
         let mut state = ShellState::default();
+        state.set_markdown_live_preview_default(false);
         state.scroll_y = LINE_HEIGHT * 250.0;
 
         let (_, first) = offscreen_output_at(900.0, 320.0, 1.0, &model, &state);
@@ -1206,6 +1208,7 @@ mod tests {
         model.editor_text = MockText(content);
         model.editor_revision = 2;
         let mut state = ShellState::default();
+        state.set_markdown_live_preview_default(false);
         state.scroll_y = LINE_HEIGHT * 250.0;
 
         let (_, first) = offscreen_output_at(900.0, 320.0, 1.0, &model, &state);
@@ -1352,5 +1355,111 @@ mod tests {
         assert_eq!(new_block_rect.x, layout.editor_viewport.x);
         assert_eq!(new_block_rect.w, layout.editor_viewport.w);
         assert!((new_block_rect.h - block_height(1, metrics)).abs() < 0.01);
+    }
+
+    #[test]
+    fn markdown_live_preview_renders_variable_heights_table_hits_and_task_checkbox() {
+        let md = "\
+# Big Heading
+
+Paragraph with **bold** text.
+
+- [ ] Task one
+
+| Col A | Col B |
+| :--- | ---: |
+| alpha | beta |";
+        let mut model = MockModel::mixed();
+        model.documents[0].blocks.truncate(1);
+        model.documents[0].blocks[0].language = "markdown".to_owned();
+        model.documents[0].blocks[0].text = md.to_owned();
+        model.editor_text = MockText(md.to_owned());
+        model.selection = crate::SelectionView::cursor(crate::TextPosition::new(0, 4));
+
+        let mut state = ShellState::default();
+        let (_, preview_out) = offscreen_output_at(960.0, 620.0, 1.0, &model, &state);
+
+        // Task checkbox must produce a dedicated ToggleMarkdownTask hit.
+        assert!(preview_out.hits.iter().any(|(_, target)| matches!(
+            target,
+            HitTarget::ToggleMarkdownTask {
+                block_index: 0,
+                line: 4
+            }
+        )));
+        // Table cell text must produce EditorPosition hits on line 8 (`| alpha | beta |`).
+        assert!(preview_out.hits.iter().any(|(_, target)| matches!(
+            target,
+            HitTarget::EditorPosition {
+                block_index: 0,
+                line: 8,
+                ..
+            }
+        )));
+        // Shared gutter line numbers must appear for both heading and table rows when enabled.
+        assert!(preview_out.hits.iter().any(|(_, target)| matches!(
+            target,
+            HitTarget::EditorGutter {
+                block_index: 0,
+                line: 0
+            }
+        )));
+        assert!(preview_out.hits.iter().any(|(_, target)| matches!(
+            target,
+            HitTarget::EditorGutter {
+                block_index: 0,
+                line: 8
+            }
+        )));
+        // Caret inside H1 heading follows the uniform editor line height (badge-based heading).
+        let caret = preview_out
+            .caret_rect
+            .expect("active heading caret should be painted");
+        let metrics = EditorMetrics::new(model.options());
+        assert!(
+            caret.h <= metrics.line_height,
+            "heading caret height {} should stay within uniform editor line height {}",
+            caret.h,
+            metrics.line_height
+        );
+
+        // Switching the block to source mode removes ToggleMarkdownTask hits.
+        let block_id = model.documents[0].blocks[0].id.clone();
+        assert!(!state.toggle_markdown_preview(&block_id));
+        let (_, source_out) = offscreen_output_at(960.0, 620.0, 1.0, &model, &state);
+        assert!(!source_out
+            .hits
+            .iter()
+            .any(|(_, target)| matches!(target, HitTarget::ToggleMarkdownTask { .. })));
+    }
+
+    #[test]
+    fn markdown_utf8_code_block_and_empty_fence_render_without_panic() {
+        let md = "\
+```rust
+// 中文注释 🚀
+let 名字 = \"你好世界\";
+```
+
+```rust
+```";
+        let mut model = MockModel::mixed();
+        model.documents[0].blocks.truncate(1);
+        model.documents[0].blocks[0].language = "markdown".to_owned();
+        model.documents[0].blocks[0].text = md.to_owned();
+        model.editor_text = MockText(md.to_owned());
+        model.selection = crate::SelectionView::cursor(crate::TextPosition::new(2, 4));
+
+        let state = ShellState::default();
+        let (_, out) = offscreen_output_at(960.0, 620.0, 1.0, &model, &state);
+        assert!(out.caret_rect.is_some());
+        assert!(out.hits.iter().any(|(_, target)| matches!(
+            target,
+            HitTarget::EditorPosition {
+                block_index: 0,
+                line: 2,
+                ..
+            }
+        )));
     }
 }

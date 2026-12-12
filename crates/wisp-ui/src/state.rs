@@ -155,6 +155,7 @@ pub(crate) enum SettingKind {
     LineNumbers,
     WordWrap,
     ColorSwatches,
+    MarkdownLivePreview,
     BoundaryWhitespace,
     CaretBlink,
 }
@@ -197,6 +198,7 @@ impl SettingKind {
             | Self::LineNumbers
             | Self::WordWrap
             | Self::ColorSwatches
+            | Self::MarkdownLivePreview
             | Self::BoundaryWhitespace
             | Self::CaretBlink => SettingsPage::Editor,
         }
@@ -359,6 +361,15 @@ pub(crate) fn setting_matches_query(setting: SettingKind, query: &str) -> bool {
             "hex",
             "rgb",
         ],
+        SettingKind::MarkdownLivePreview => &[
+            "编辑器",
+            "markdown",
+            "md",
+            "实时预览",
+            "预览",
+            "表格",
+            "live preview",
+        ],
         SettingKind::BoundaryWhitespace => &[
             "编辑器",
             "空白",
@@ -484,6 +495,7 @@ pub(crate) enum SettingsFocus {
     LineNumbers,
     WordWrap,
     ColorSwatches,
+    MarkdownLivePreview,
     BoundaryWhitespace,
     CaretBlink,
     Close,
@@ -877,6 +889,9 @@ impl SettingsState {
         if visible(SettingKind::ColorSwatches) {
             values.push(SettingsFocus::ColorSwatches);
         }
+        if visible(SettingKind::MarkdownLivePreview) {
+            values.push(SettingsFocus::MarkdownLivePreview);
+        }
         if visible(SettingKind::BoundaryWhitespace) {
             values.push(SettingsFocus::BoundaryWhitespace);
         }
@@ -987,6 +1002,9 @@ impl SettingsState {
             SettingsFocus::ColorSwatches => {
                 HitTarget::SetColorSwatches(!self.options.show_color_swatches)
             }
+            SettingsFocus::MarkdownLivePreview => {
+                HitTarget::SetMarkdownLivePreview(!self.options.markdown_live_preview)
+            }
             SettingsFocus::BoundaryWhitespace => {
                 HitTarget::SetBoundaryWhitespace(!self.options.show_boundary_whitespace)
             }
@@ -1050,6 +1068,7 @@ impl SettingsState {
             HitTarget::SetLineNumbers(_) => SettingsFocus::LineNumbers,
             HitTarget::SetWordWrap(_) => SettingsFocus::WordWrap,
             HitTarget::SetColorSwatches(_) => SettingsFocus::ColorSwatches,
+            HitTarget::SetMarkdownLivePreview(_) => SettingsFocus::MarkdownLivePreview,
             HitTarget::SetBoundaryWhitespace(_) => SettingsFocus::BoundaryWhitespace,
             HitTarget::SetCaretBlink(_) => SettingsFocus::CaretBlink,
             HitTarget::CloseSettings => SettingsFocus::Close,
@@ -1085,6 +1104,7 @@ impl SettingsState {
             SettingsFocus::LineNumbers => Some(SettingKind::LineNumbers),
             SettingsFocus::WordWrap => Some(SettingKind::WordWrap),
             SettingsFocus::ColorSwatches => Some(SettingKind::ColorSwatches),
+            SettingsFocus::MarkdownLivePreview => Some(SettingKind::MarkdownLivePreview),
             SettingsFocus::BoundaryWhitespace => Some(SettingKind::BoundaryWhitespace),
             SettingsFocus::CaretBlink => Some(SettingKind::CaretBlink),
             SettingsFocus::Search | SettingsFocus::Page(_) | SettingsFocus::Close => None,
@@ -1118,6 +1138,7 @@ impl SettingsState {
                     SettingKind::LineNumbers,
                     SettingKind::WordWrap,
                     SettingKind::ColorSwatches,
+                    SettingKind::MarkdownLivePreview,
                     SettingKind::BoundaryWhitespace,
                     SettingKind::CaretBlink,
                 ][..],
@@ -1497,6 +1518,8 @@ pub struct ShellState {
     pub(crate) settings: SettingsState,
     pub(crate) find: FindState,
     collapsed_blocks: HashSet<String>,
+    markdown_live_preview_default: bool,
+    markdown_mode_overrides: HashMap<String, bool>,
     todo_filters: HashMap<String, TodoFilter>,
     todo_bucket_overrides: HashMap<(String, TodoBucket), bool>,
     pub(crate) todo_input: Option<TodoInputState>,
@@ -1571,6 +1594,8 @@ impl ShellState {
             settings: SettingsState::default(),
             find: FindState::default(),
             collapsed_blocks: HashSet::new(),
+            markdown_live_preview_default: true,
+            markdown_mode_overrides: HashMap::new(),
             todo_filters: HashMap::new(),
             todo_bucket_overrides: HashMap::new(),
             todo_input: None,
@@ -3018,6 +3043,98 @@ impl ShellState {
         }
     }
 
+    /// Whether Markdown blocks default to live preview editing mode.
+    pub fn markdown_live_preview_default(&self) -> bool {
+        self.markdown_live_preview_default
+    }
+
+    /// Update the default live-preview mode for Markdown blocks (synced from settings).
+    pub fn set_markdown_live_preview_default(&mut self, enabled: bool) {
+        self.markdown_live_preview_default = enabled;
+        self.markdown_mode_overrides.retain(|_, v| *v != enabled);
+    }
+
+    /// Whether a block should be rendered in Markdown live-preview editing mode.
+    pub fn is_markdown_preview_active(&self, block_id: &str, language: &str) -> bool {
+        if !language.trim().eq_ignore_ascii_case("markdown") {
+            return false;
+        }
+        self.markdown_mode_overrides
+            .get(block_id)
+            .copied()
+            .unwrap_or(self.markdown_live_preview_default)
+    }
+
+    /// Toggle live-preview mode for a specific Markdown block, returning the new state.
+    pub fn toggle_markdown_preview(&mut self, block_id: &str) -> bool {
+        let current = self
+            .markdown_mode_overrides
+            .get(block_id)
+            .copied()
+            .unwrap_or(self.markdown_live_preview_default);
+        let next = !current;
+        if next == self.markdown_live_preview_default {
+            self.markdown_mode_overrides.remove(block_id);
+        } else {
+            self.markdown_mode_overrides
+                .insert(block_id.to_owned(), next);
+        }
+        next
+    }
+
+    /// Move the caret vertically across variable-height visual rows (e.g., Markdown
+    /// live-preview headings, wrapped paragraphs, and table rows) using the last
+    /// rendered hit geometry and caret rectangle.
+    pub fn visual_move_vertical(
+        &self,
+        block_index: usize,
+        down: bool,
+    ) -> Option<crate::TextPosition> {
+        let caret = self.caret_rect?;
+        let cx = caret.x + caret.w * 0.5;
+        let cy = caret.y + caret.h * 0.5;
+        let min_dy = (caret.h * 0.45).max(4.0);
+
+        let mut best: Option<(f32, f32, crate::TextPosition)> = None;
+        // Iterate in reverse paint order so inner character hits win over outer table cell fallbacks.
+        for (rect, target) in self.hits.iter().rev() {
+            let HitTarget::EditorPosition {
+                block_index: b_idx,
+                line,
+                column,
+            } = *target
+            else {
+                continue;
+            };
+            if b_idx != block_index {
+                continue;
+            }
+            let r_cy = rect.y + rect.h * 0.5;
+            let dy = if down { r_cy - cy } else { cy - r_cy };
+            if dy < min_dy {
+                continue;
+            }
+            let dx = if cx < rect.x {
+                rect.x - cx
+            } else if cx > rect.right() {
+                cx - rect.right()
+            } else {
+                0.0
+            };
+            let pos = crate::TextPosition::new(line, column);
+            let better = match best {
+                None => true,
+                Some((best_dy, best_dx, _)) => {
+                    dy < best_dy - 4.0 || ((dy - best_dy).abs() <= 4.0 && dx < best_dx)
+                }
+            };
+            if better {
+                best = Some((dy, dx, pos));
+            }
+        }
+        best.map(|(_, _, pos)| pos)
+    }
+
     /// Active time-bucket filter for a structured todo block.
     pub fn todo_filter(&self, block_id: &str) -> TodoFilter {
         self.todo_filters
@@ -4151,7 +4268,8 @@ impl ShellState {
         };
 
         let mut best: Option<(f32, f32, (usize, usize, usize))> = None;
-        for (rect, target) in &self.hits {
+        // Iterate in reverse paint order so inner character hits win over outer table cell fallbacks.
+        for (rect, target) in self.hits.iter().rev() {
             let pos = match *target {
                 HitTarget::EditorPosition {
                     block_index,
@@ -4317,6 +4435,7 @@ fn is_editor_action(action: HitTarget) -> bool {
             | HitTarget::NewTodoBlock
             | HitTarget::EditorPosition { .. }
             | HitTarget::EditorGutter { .. }
+            | HitTarget::ToggleMarkdownTask { .. }
             | HitTarget::SelectSearchResult(_)
     )
 }

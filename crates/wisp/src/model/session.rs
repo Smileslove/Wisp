@@ -281,6 +281,14 @@ impl PersistentSession {
         }
     }
 
+    /// Store whether Markdown blocks default to live preview editing mode.
+    pub fn set_markdown_live_preview(&mut self, enabled: bool) {
+        if self.config.markdown_live_preview != enabled {
+            self.config.markdown_live_preview = enabled;
+            self.config_revision += 1;
+        }
+    }
+
     /// Store whether leading and trailing whitespace markers are shown.
     pub fn set_boundary_whitespace(&mut self, enabled: bool) {
         if self.config.show_boundary_whitespace != enabled {

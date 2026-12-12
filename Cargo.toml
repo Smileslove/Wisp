@@ -30,6 +30,7 @@ chrono = { version = "0.4", features = ["serde"] }
 
 # Text Editing
 ropey = "1.6"
+pulldown-cmark = { version = "0.13", default-features = false }
 
 # GUI
 winit = "0.30"

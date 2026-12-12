@@ -80,6 +80,7 @@ pub struct AppView<'a> {
     show_line_numbers: bool,
     word_wrap: bool,
     show_color_swatches: bool,
+    markdown_live_preview: bool,
     show_boundary_whitespace: bool,
     caret_blink: bool,
     window_options: WindowOptions,
@@ -134,6 +135,7 @@ impl<'a> AppView<'a> {
             show_line_numbers: true,
             word_wrap: EditorOptions::default().word_wrap,
             show_color_swatches: EditorOptions::default().show_color_swatches,
+            markdown_live_preview: EditorOptions::default().markdown_live_preview,
             show_boundary_whitespace: EditorOptions::default().show_boundary_whitespace,
             caret_blink: EditorOptions::default().caret_blink,
             window_options: WindowOptions::default(),
@@ -307,6 +309,7 @@ impl<'a> AppView<'a> {
         view.show_line_numbers = config.show_line_numbers;
         view.word_wrap = config.word_wrap;
         view.show_color_swatches = config.show_color_swatches;
+        view.markdown_live_preview = config.markdown_live_preview;
         view.show_boundary_whitespace = config.show_boundary_whitespace;
         view.caret_blink = config.caret_blink;
         view.window_options = WindowOptions {
@@ -410,6 +413,7 @@ impl UiModel for AppView<'_> {
             show_line_numbers: self.show_line_numbers,
             word_wrap: self.word_wrap,
             show_color_swatches: self.show_color_swatches,
+            markdown_live_preview: self.markdown_live_preview,
             show_boundary_whitespace: self.show_boundary_whitespace,
             caret_blink: self.caret_blink,
         }

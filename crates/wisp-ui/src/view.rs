@@ -278,6 +278,8 @@ pub struct EditorOptions {
     pub word_wrap: bool,
     /// Whether color literals show an inline color swatch bar.
     pub show_color_swatches: bool,
+    /// Whether Markdown blocks default to live preview editing mode.
+    pub markdown_live_preview: bool,
     /// Whether leading and trailing whitespace markers are drawn.
     pub show_boundary_whitespace: bool,
     /// Whether the editor caret blinks while focused.
@@ -294,6 +296,7 @@ impl Default for EditorOptions {
             show_line_numbers: true,
             word_wrap: true,
             show_color_swatches: true,
+            markdown_live_preview: true,
             show_boundary_whitespace: false,
             caret_blink: true,
         }

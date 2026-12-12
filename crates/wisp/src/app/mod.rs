@@ -247,6 +247,7 @@ impl WispApp {
         shell.dark_theme = dark_theme;
         shell.sidebar_visible = session.config.sidebar_visible;
         shell.restore_collapsed_blocks(&session.config.collapsed_block_ids);
+        shell.set_markdown_live_preview_default(session.config.markdown_live_preview);
         let show_whats_new = updater::should_show_whats_new(
             session.config.last_seen_version.as_deref(),
             CURRENT_VERSION,

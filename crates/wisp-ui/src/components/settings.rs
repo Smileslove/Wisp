@@ -567,6 +567,7 @@ fn draw_body(
                         SettingKind::LineNumbers,
                         SettingKind::WordWrap,
                         SettingKind::ColorSwatches,
+                        SettingKind::MarkdownLivePreview,
                         SettingKind::BoundaryWhitespace,
                         SettingKind::CaretBlink,
                     ],
@@ -669,6 +670,7 @@ fn draw_search_results(
                 SettingKind::LineNumbers,
                 SettingKind::WordWrap,
                 SettingKind::ColorSwatches,
+                SettingKind::MarkdownLivePreview,
                 SettingKind::BoundaryWhitespace,
                 SettingKind::CaretBlink,
             ][..],
@@ -887,6 +889,10 @@ fn draw_setting_row(
             "颜色色块预览",
             std::borrow::Cow::Borrowed("在 #hex 和 rgb() 颜色值下方显示色块"),
         ),
+        SettingKind::MarkdownLivePreview => (
+            "Markdown 实时预览编辑",
+            std::borrow::Cow::Borrowed("默认以富文本排版与网格表格渲染 Markdown 块并支持就地编辑"),
+        ),
         SettingKind::BoundaryWhitespace => (
             "显示首尾空白",
             std::borrow::Cow::Borrowed("标记行首缩进与行尾多余的空格和制表符"),
@@ -907,6 +913,7 @@ fn draw_setting_row(
         | SettingKind::LineNumbers
         | SettingKind::WordWrap
         | SettingKind::ColorSwatches
+        | SettingKind::MarkdownLivePreview
         | SettingKind::BoundaryWhitespace
         | SettingKind::CaretBlink => metrics.scale(40.0),
         SettingKind::UiFont | SettingKind::EditorFont => metrics.scale(176.0),
@@ -1134,6 +1141,17 @@ fn draw_setting_row(
             state.settings.options.show_color_swatches,
             state.settings.keyboard && state.settings.focused == SettingsFocus::ColorSwatches,
             HitTarget::SetColorSwatches(!state.settings.options.show_color_swatches),
+            palette,
+            clip,
+            hits,
+        ),
+        SettingKind::MarkdownLivePreview => draw_toggle(
+            frame,
+            control,
+            metrics,
+            state.settings.options.markdown_live_preview,
+            state.settings.keyboard && state.settings.focused == SettingsFocus::MarkdownLivePreview,
+            HitTarget::SetMarkdownLivePreview(!state.settings.options.markdown_live_preview),
             palette,
             clip,
             hits,

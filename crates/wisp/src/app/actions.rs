@@ -127,6 +127,43 @@ impl WispApp {
                 self.request_redraw();
                 return Ok(());
             }
+            UiAction::ToggleMarkdownPreview(index) => {
+                self.cancel_ime_composition();
+                if let Some((block_id, is_md)) = self
+                    .session
+                    .model
+                    .workspace()
+                    .current_document()
+                    .and_then(|doc| doc.blocks.get(index))
+                    .map(|b| {
+                        let lang = self.session.model.effective_language(b);
+                        (b.id.clone(), lang.trim().eq_ignore_ascii_case("markdown"))
+                    })
+                {
+                    if is_md {
+                        self.shell.toggle_markdown_preview(&block_id);
+                        self.session.model.select_block(index)?;
+                        self.shell.find_blur();
+                        self.shell.editor_focused = true;
+                        self.shell.request_reveal_caret();
+                    }
+                }
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::ToggleMarkdownTask { block_index, line } => {
+                self.cancel_ime_composition();
+                if let Some(current_line) = self.session.model.block_line_text(block_index, line)? {
+                    if let Some(updated) = wisp_ui::toggle_markdown_task_line(&current_line) {
+                        if self.session.model.replace_active_line(line, &updated)? {
+                            self.shell.find_blur();
+                            self.shell.editor_focused = true;
+                        }
+                    }
+                }
+                self.request_redraw();
+                return Ok(());
+            }
             UiAction::MoveBlockUp(index) => {
                 if index > 0 {
                     self.shell.todo_input_cancel();
@@ -264,6 +301,11 @@ impl WispApp {
                 self.shell.request_reveal_caret();
             }
             UiAction::SetColorSwatches(enabled) => self.session.set_color_swatches(enabled),
+            UiAction::SetMarkdownLivePreview(enabled) => {
+                self.session.set_markdown_live_preview(enabled);
+                self.shell.set_markdown_live_preview_default(enabled);
+                self.shell.request_reveal_caret();
+            }
             UiAction::SetBoundaryWhitespace(enabled) => {
                 self.session.set_boundary_whitespace(enabled);
             }

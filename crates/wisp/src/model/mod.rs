@@ -1165,6 +1165,75 @@ impl AppModel {
         Ok(())
     }
 
+    /// Apply an optional undoable range replacement followed by an explicit
+    /// `(start, end)` cursor/selection update in logical `(line, column)` coordinates.
+    pub fn apply_range_edit(
+        &mut self,
+        replace: Option<((usize, usize), (usize, usize))>,
+        replacement_text: &str,
+        selection_start: (usize, usize),
+        selection_end: (usize, usize),
+    ) -> Result<()> {
+        if let Some((start, end)) = replace {
+            self.move_cursor_to(start.0, start.1)?;
+            if end != start {
+                self.extend_selection_to(end.0, end.1)?;
+            }
+            if replacement_text.is_empty() {
+                if end != start {
+                    let _ = self.delete()?;
+                }
+            } else {
+                self.insert_typed(replacement_text)?;
+            }
+        }
+        self.move_cursor_to(selection_start.0, selection_start.1)?;
+        if selection_end != selection_start {
+            self.extend_selection_to(selection_end.0, selection_end.1)?;
+        }
+        Ok(())
+    }
+
+    /// Read one logical line (without trailing line ending) from `block_index`,
+    /// selecting that block first.
+    pub fn block_line_text(&mut self, block_index: usize, line: usize) -> Result<Option<String>> {
+        self.select_block(block_index)?;
+        let editor = self.editor_mut()?;
+        if line >= editor.content.len_lines() {
+            return Ok(None);
+        }
+        let slice = editor.content.line(line).to_string();
+        Ok(Some(
+            slice
+                .trim_end_matches('\n')
+                .trim_end_matches('\r')
+                .to_owned(),
+        ))
+    }
+
+    /// Replace the full contents of `line` (without line ending) in the active block
+    /// as a normal undoable edit.
+    pub fn replace_active_line(&mut self, line: usize, updated: &str) -> Result<bool> {
+        let line_len = {
+            let editor = self.editor_mut()?;
+            if line >= editor.content.len_lines() {
+                return Ok(false);
+            }
+            editor
+                .content
+                .line(line)
+                .to_string()
+                .trim_end_matches('\n')
+                .trim_end_matches('\r')
+                .chars()
+                .count()
+        };
+        self.move_cursor_to(line, 0)?;
+        self.extend_selection_to(line, line_len)?;
+        self.insert_typed(updated)?;
+        Ok(true)
+    }
+
     /// Extend the active editor selection's head to a line and character column.
     pub fn extend_selection_to(&mut self, line: usize, column: usize) -> Result<()> {
         self.editor_mut()?.extend_selection_to((line, column));

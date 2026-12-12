@@ -308,6 +308,17 @@ impl WispApp {
                     self.apply_ui_action(UiAction::ToggleCollapseBlock(index))?;
                 }
             }
+            Command::ToggleMarkdownPreview if self.session.model.has_open_documents() => {
+                if let Some(index) = self
+                    .session
+                    .model
+                    .workspace()
+                    .current_document()
+                    .map(|document| document.current_block_index)
+                {
+                    self.apply_ui_action(UiAction::ToggleMarkdownPreview(index))?;
+                }
+            }
             Command::OpenLanguageMenu if self.session.model.has_open_documents() => {
                 self.apply_ui_action(UiAction::ToggleLanguageMenu)?;
             }

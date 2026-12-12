@@ -86,13 +86,17 @@ pub(super) fn score_markdown(ctx: &SampleContext<'_>) -> u8 {
     let mut headings = 0usize;
     let mut fences = 0usize;
     let mut lists = 0usize;
+    let mut task_items = 0usize;
     let mut quotes = 0usize;
     let mut links = 0usize;
+    let mut adjacent_tables = 0usize;
+    let mut prev_had_pipe = false;
     let mut nonempty_lines = 0usize;
 
     for &line in &ctx.trimmed_lines {
         let trimmed = line.trim_end();
         if trimmed.is_empty() {
+            prev_had_pipe = false;
             continue;
         }
         nonempty_lines += 1;
@@ -104,12 +108,21 @@ pub(super) fn score_markdown(ctx: &SampleContext<'_>) -> u8 {
         }
         if is_markdown_list_item(trimmed) {
             lists += 1;
+            if is_markdown_task_item(trimmed) {
+                task_items += 1;
+            }
         }
         if trimmed.starts_with("> ") {
             quotes += 1;
         }
         if trimmed.contains("](") && trimmed.contains('[') {
             links += 1;
+        }
+        if prev_had_pipe && is_markdown_table_delimiter(trimmed) {
+            adjacent_tables += 1;
+            prev_had_pipe = false;
+        } else {
+            prev_had_pipe = trimmed.contains('|');
         }
     }
 
@@ -125,6 +138,14 @@ pub(super) fn score_markdown(ctx: &SampleContext<'_>) -> u8 {
     } else if fences == 1 {
         score = score.saturating_add(45);
     }
+    if adjacent_tables > 0 {
+        score = score.saturating_add(75);
+    }
+    if task_items >= 2 {
+        score = score.saturating_add(72);
+    } else if task_items == 1 {
+        score = score.saturating_add(40);
+    }
     score = score.saturating_add((lists.min(3) * 12) as u8);
     score = score.saturating_add((quotes.min(2) * 10) as u8);
     score = score.saturating_add((links.min(2) * 20) as u8);
@@ -133,11 +154,43 @@ pub(super) fn score_markdown(ctx: &SampleContext<'_>) -> u8 {
         + usize::from(fences > 0)
         + usize::from(lists > 0)
         + usize::from(quotes > 0)
-        + usize::from(links > 0);
+        + usize::from(links > 0)
+        + usize::from(adjacent_tables > 0);
     if feature_kinds >= 2 {
         score = score.saturating_add(15);
     }
     score.min(100)
+}
+
+fn is_markdown_task_item(trimmed: &str) -> bool {
+    let rest = trimmed
+        .strip_prefix("- ")
+        .or_else(|| trimmed.strip_prefix("* "))
+        .or_else(|| trimmed.strip_prefix("+ "));
+    rest.is_some_and(|after| {
+        after.starts_with("[ ] ") || after.starts_with("[x] ") || after.starts_with("[X] ")
+    })
+}
+
+fn is_markdown_table_delimiter(trimmed: &str) -> bool {
+    if !trimmed.contains('|') || !trimmed.contains('-') {
+        return false;
+    }
+    let has_lead = trimmed.starts_with('|');
+    let has_trail = trimmed.ends_with('|');
+    let inner = trimmed.strip_prefix('|').unwrap_or(trimmed);
+    let inner = inner.strip_suffix('|').unwrap_or(inner);
+    let mut cells = 0usize;
+    for part in inner.split('|') {
+        let tok = part.trim();
+        let tok = tok.strip_prefix(':').unwrap_or(tok);
+        let tok = tok.strip_suffix(':').unwrap_or(tok);
+        if tok.is_empty() || !tok.bytes().all(|b| b == b'-') {
+            return false;
+        }
+        cells += 1;
+    }
+    cells >= 2 || (cells == 1 && has_lead && has_trail)
 }
 
 pub(super) fn score_yaml(ctx: &SampleContext<'_>) -> u8 {

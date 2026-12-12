@@ -54,6 +54,10 @@ pub struct Config {
     #[serde(default = "default_true")]
     pub show_color_swatches: bool,
 
+    /// Whether Markdown blocks default to live preview editing mode
+    #[serde(default = "default_true")]
+    pub markdown_live_preview: bool,
+
     /// Whether the editor renders leading and trailing whitespace markers
     #[serde(default)]
     pub show_boundary_whitespace: bool,
@@ -159,6 +163,7 @@ impl Default for Config {
             show_line_numbers: true,
             word_wrap: true,
             show_color_swatches: true,
+            markdown_live_preview: true,
             show_boundary_whitespace: false,
             caret_blink: true,
             sidebar_visible: true,

@@ -14,6 +14,7 @@ wisp-syntax.path = "../wisp-syntax"
 
 winit.workspace = true
 cpui-render.workspace = true
+pulldown-cmark.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

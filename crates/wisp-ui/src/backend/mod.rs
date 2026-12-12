@@ -445,8 +445,33 @@ impl Painter<'_, '_> {
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_faux(
+        &mut self,
+        kind: FontKind,
+        faux: Faux,
+        size: f32,
+        x: f32,
+        baseline: f32,
+        text: &str,
+        color: Color,
+        clip: Rect,
+    ) {
+        self.frame.text(
+            kind.font_with(size, faux),
+            (x, baseline),
+            text,
+            color.native(),
+            native_rect(clip),
+        );
+    }
+
     pub fn measure(&mut self, kind: FontKind, size: f32, text: &str) -> f32 {
         self.frame.measure(kind.font(size), text)
+    }
+
+    pub fn measure_faux(&mut self, kind: FontKind, faux: Faux, size: f32, text: &str) -> f32 {
+        self.frame.measure(kind.font_with(size, faux), text)
     }
 
     pub fn advances_faux(

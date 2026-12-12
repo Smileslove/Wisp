@@ -291,6 +291,7 @@ impl WispApp {
             usize::from(indent_spaces)
         };
         let all_selected = self.shell.all_blocks_selected;
+        let md_preview_block = self.active_markdown_preview_block_index();
         let mut switched_block = false;
         match logical_key {
             Key::Named(NamedKey::Backspace) => {
@@ -326,14 +327,114 @@ impl WispApp {
                     self.shell.scroll_y = 0.0;
                     self.shell.scroll_x = 0.0;
                 }
-                self.session.model.insert_smart_newline(indent_spaces)?;
+                let handled_md = if md_preview_block.is_some() {
+                    let (has_selection, same_line) = self
+                        .session
+                        .model
+                        .editor()
+                        .map(|e| {
+                            let s = e.selection.start;
+                            let end = e.selection.end;
+                            (s != end, s.0 == end.0)
+                        })
+                        .unwrap_or((false, true));
+                    let source = self
+                        .session
+                        .model
+                        .editor()
+                        .map(|e| e.content.to_string())
+                        .unwrap_or_default();
+                    let (line, col) = self.session.model.active_cursor_position();
+                    let cursor = wisp_ui::TextPosition::new(line, col);
+                    let table_plan = if same_line {
+                        wisp_ui::markdown_table_step(
+                            &source,
+                            cursor,
+                            wisp_ui::MarkdownTableStep::Down,
+                        )
+                    } else {
+                        None
+                    };
+                    let list_plan = if !has_selection {
+                        wisp_ui::markdown_list_or_quote_enter(&source, cursor)
+                    } else {
+                        None
+                    };
+                    if let Some(plan) = table_plan.or(list_plan) {
+                        let (range, text) = match &plan.replace {
+                            Some((s, e, t)) => {
+                                (Some(((s.line, s.column), (e.line, e.column))), t.as_str())
+                            }
+                            None => (None, ""),
+                        };
+                        self.session.model.apply_range_edit(
+                            range,
+                            text,
+                            (plan.selection_start.line, plan.selection_start.column),
+                            (plan.selection_end.line, plan.selection_end.column),
+                        )?;
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if !handled_md {
+                    self.session.model.insert_smart_newline(indent_spaces)?;
+                }
             }
             Key::Named(NamedKey::Tab) => {
                 self.shell.all_blocks_selected = false;
-                if shift {
-                    self.session.model.outdent_selection(indent_spaces)?;
+                let handled_md = if md_preview_block.is_some() {
+                    let same_line = self
+                        .session
+                        .model
+                        .editor()
+                        .map(|e| e.selection.start.0 == e.selection.end.0)
+                        .unwrap_or(true);
+                    let source = self
+                        .session
+                        .model
+                        .editor()
+                        .map(|e| e.content.to_string())
+                        .unwrap_or_default();
+                    let (line, col) = self.session.model.active_cursor_position();
+                    let cursor = wisp_ui::TextPosition::new(line, col);
+                    let step = if shift {
+                        wisp_ui::MarkdownTableStep::Previous
+                    } else {
+                        wisp_ui::MarkdownTableStep::Next
+                    };
+                    if let Some(plan) = same_line
+                        .then(|| wisp_ui::markdown_table_step(&source, cursor, step))
+                        .flatten()
+                    {
+                        let (range, text) = match &plan.replace {
+                            Some((s, e, t)) => {
+                                (Some(((s.line, s.column), (e.line, e.column))), t.as_str())
+                            }
+                            None => (None, ""),
+                        };
+                        self.session.model.apply_range_edit(
+                            range,
+                            text,
+                            (plan.selection_start.line, plan.selection_start.column),
+                            (plan.selection_end.line, plan.selection_end.column),
+                        )?;
+                        true
+                    } else {
+                        false
+                    }
                 } else {
-                    self.session.model.indent_selection(indent_spaces)?;
+                    false
+                };
+                if !handled_md {
+                    if shift {
+                        self.session.model.outdent_selection(indent_spaces)?;
+                    } else {
+                        self.session.model.indent_selection(indent_spaces)?;
+                    }
                 }
             }
             Key::Named(NamedKey::ArrowLeft) => {
@@ -366,6 +467,18 @@ impl WispApp {
                     }
                 } else if primary && !alt && (!cfg!(target_os = "macos") || !ctrl) {
                     switched_block = self.session.model.jump_previous_block(shift)?;
+                } else if let Some(target) =
+                    md_preview_block.and_then(|idx| self.shell.visual_move_vertical(idx, false))
+                {
+                    if shift {
+                        self.session
+                            .model
+                            .extend_selection_to(target.line, target.column)?;
+                    } else {
+                        self.session
+                            .model
+                            .move_cursor_to(target.line, target.column)?;
+                    }
                 } else {
                     switched_block = self.session.model.move_vertical_ext(-1, shift, tab_width)?;
                 }
@@ -380,6 +493,18 @@ impl WispApp {
                     }
                 } else if primary && !alt && (!cfg!(target_os = "macos") || !ctrl) {
                     switched_block = self.session.model.jump_next_block(shift)?;
+                } else if let Some(target) =
+                    md_preview_block.and_then(|idx| self.shell.visual_move_vertical(idx, true))
+                {
+                    if shift {
+                        self.session
+                            .model
+                            .extend_selection_to(target.line, target.column)?;
+                    } else {
+                        self.session
+                            .model
+                            .move_cursor_to(target.line, target.column)?;
+                    }
                 } else {
                     switched_block = self.session.model.move_vertical_ext(1, shift, tab_width)?;
                 }
@@ -433,7 +558,25 @@ impl WispApp {
                         self.shell.scroll_y = 0.0;
                         self.shell.scroll_x = 0.0;
                     }
-                    self.session.model.insert_typed(text)?;
+                    if text == "|" && md_preview_block.is_some() {
+                        let source = self
+                            .session
+                            .model
+                            .editor()
+                            .map(|e| e.content.to_string())
+                            .unwrap_or_default();
+                        let (line, col) = self.session.model.active_cursor_position();
+                        if wisp_ui::is_cursor_in_markdown_table(
+                            &source,
+                            wisp_ui::TextPosition::new(line, col),
+                        ) {
+                            self.session.model.insert_typed("\\|")?;
+                        } else {
+                            self.session.model.insert_typed(text)?;
+                        }
+                    } else {
+                        self.session.model.insert_typed(text)?;
+                    }
                 }
             }
             _ => {}
@@ -958,6 +1101,19 @@ impl WispApp {
         let index = doc.current_block_index;
         let block = doc.blocks.get(index)?;
         wisp_core::is_todo_language(&block.language).then(|| (block.id.clone(), index))
+    }
+
+    fn active_markdown_preview_block_index(&self) -> Option<usize> {
+        let doc = self.session.model.workspace().current_document()?;
+        let index = doc.current_block_index;
+        let block = doc.blocks.get(index)?;
+        if self.shell.is_block_collapsed(&block.id) {
+            return None;
+        }
+        let lang = self.session.model.effective_language(block);
+        self.shell
+            .is_markdown_preview_active(&block.id, lang)
+            .then_some(index)
     }
 
     pub(super) fn handle_ime_commit(&mut self, text: String) -> Result<()> {

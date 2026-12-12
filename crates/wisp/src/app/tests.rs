@@ -2887,3 +2887,132 @@ fn updater_whats_new_skip_version_and_auto_check_setting_work_end_to_end() -> Re
     );
     Ok(())
 }
+
+#[test]
+fn markdown_live_preview_table_navigation_task_toggle_and_source_switch_end_to_end() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let session = PersistentSession::load(Some(directory.path()))?;
+    let mut app = WispApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+    app.renderer = Some(
+        UiRenderer::offscreen(1100.0, 740.0, 1.0, ThemeMode::Dark).map_err(anyhow::Error::msg)?,
+    );
+
+    // 1. Pasting a pure GFM table should auto-detect as Markdown.
+    let table_only = "| Name | Role |\n| :--- | :--- |\n| Alice | Dev |";
+    assert_eq!(
+        wisp_syntax::detect_content(table_only).language,
+        wisp_syntax::Language::Markdown
+    );
+
+    // 2. Populate a Markdown block with heading, task list, and GFM table.
+    let md =
+        "# Spec\n\n- [ ] Ship table editor\n\n| Name | Role |\n| :--- | :--- |\n| Alice | Dev |";
+    app.apply_ui_action(UiAction::SetLanguage("markdown"))?;
+    app.session.model.insert_typed(md)?;
+    app.redraw()?;
+
+    let block_id = app
+        .session
+        .model
+        .workspace()
+        .current_document()
+        .unwrap()
+        .blocks[0]
+        .id
+        .clone();
+    assert!(app.shell.is_markdown_preview_active(&block_id, "markdown"));
+
+    // 3. Clicking the task checkbox toggles `[ ]` -> `[x]` and supports undo.
+    app.apply_ui_action(UiAction::ToggleMarkdownTask {
+        block_index: 0,
+        line: 2,
+    })?;
+    assert!(app
+        .session
+        .model
+        .editor()?
+        .get_content()
+        .contains("- [x] Ship table editor"));
+    app.run_command(Command::Undo)?;
+    assert!(app
+        .session
+        .model
+        .editor()?
+        .get_content()
+        .contains("- [ ] Ship table editor"));
+
+    // 4. Pressing Enter at the end of a task item continues with `- [ ] `.
+    app.session.model.move_cursor_to(2, 23)?;
+    app.handle_key_input(
+        &Key::Named(NamedKey::Enter),
+        PhysicalKey::Code(KeyCode::Enter),
+        None,
+    )?;
+    assert!(app
+        .session
+        .model
+        .editor()?
+        .get_content()
+        .contains("- [ ] Ship table editor\n- [ ] "));
+    // Pressing Enter again on the empty task item exits the list cleanly.
+    app.handle_key_input(
+        &Key::Named(NamedKey::Enter),
+        PhysicalKey::Code(KeyCode::Enter),
+        None,
+    )?;
+    assert!(!app
+        .session
+        .model
+        .editor()?
+        .get_content()
+        .contains("- [ ] \n"));
+
+    // 5. Inside the GFM table, Tab navigates across cells and appends a new row at the end.
+    let content = app.session.model.editor()?.get_content();
+    let alice_line = content
+        .lines()
+        .position(|l| l.contains("Alice"))
+        .expect("alice row");
+    app.session.model.move_cursor_to(alice_line, 2)?;
+    app.handle_key_input(
+        &Key::Named(NamedKey::Tab),
+        PhysicalKey::Code(KeyCode::Tab),
+        None,
+    )?;
+    // Typing in the selected `Dev` cell replaces it in place, and typing `|` auto-escapes to `\|`.
+    app.handle_key_input(
+        &Key::Character("|".into()),
+        PhysicalKey::Code(KeyCode::Backslash),
+        Some("|"),
+    )?;
+    assert!(app
+        .session
+        .model
+        .editor()?
+        .get_content()
+        .contains("| Alice | \\| |"));
+
+    // Pressing Enter in the last table row appends a new empty row and lands in the same column.
+    let lines_before = app.session.model.editor()?.content.len_lines();
+    app.handle_key_input(
+        &Key::Named(NamedKey::Enter),
+        PhysicalKey::Code(KeyCode::Enter),
+        None,
+    )?;
+    assert_eq!(
+        app.session.model.editor()?.content.len_lines(),
+        lines_before + 1
+    );
+
+    // 6. Cmd+E toggles the block to raw source mode; settings toggle persists default preference.
+    app.run_command(Command::ToggleMarkdownPreview)?;
+    assert!(!app.shell.is_markdown_preview_active(&block_id, "markdown"));
+    app.run_command(Command::ToggleMarkdownPreview)?;
+    assert!(app.shell.is_markdown_preview_active(&block_id, "markdown"));
+
+    app.apply_ui_action(UiAction::SetMarkdownLivePreview(false))?;
+    assert!(!app.session.config.markdown_live_preview);
+    assert!(!app.shell.is_markdown_preview_active(&block_id, "markdown"));
+
+    Ok(())
+}

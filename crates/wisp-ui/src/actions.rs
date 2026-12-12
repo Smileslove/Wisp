@@ -766,6 +766,17 @@ pub enum UiAction {
     CopyBlock(usize),
     /// Collapse or expand a block by index within the active document.
     ToggleCollapseBlock(usize),
+    /// Toggle between live Markdown preview and raw source view for a Markdown block.
+    ToggleMarkdownPreview(usize),
+    /// Toggle a GFM task-list checkbox on a specific line inside a Markdown block.
+    ToggleMarkdownTask {
+        /// Block index within the active document.
+        block_index: usize,
+        /// Zero-based logical line index containing the checkbox.
+        line: usize,
+    },
+    /// Toggle default live preview editing for Markdown blocks in settings.
+    SetMarkdownLivePreview(bool),
     /// Move a block up by one position within the active document.
     MoveBlockUp(usize),
     /// Move a block down by one position within the active document.

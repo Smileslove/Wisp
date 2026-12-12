@@ -26,6 +26,7 @@ use crate::{
 use super::common::{
     centered_baseline, draw_elided, draw_hover, draw_outline, hovered, push_clipped_hit,
 };
+use super::markdown::{draw_prepared_markdown_block, prepare_markdown_block, PreparedMarkdown};
 use super::tabs::document_is_open;
 use super::todo_block::{draw_todo_block, todo_block_height};
 use super::DrawOutput;
@@ -550,7 +551,9 @@ pub(super) fn draw_blocks(
 
     let mut block_layouts = Vec::with_capacity(line_counts.len());
     let mut todo_views = Vec::with_capacity(line_counts.len());
+    let mut md_prepared: Vec<Option<PreparedMarkdown>> = Vec::with_capacity(line_counts.len());
     let mut block_heights = Vec::with_capacity(line_counts.len());
+    let md_content_width = (viewport.right() - columns.text_left - BLOCK_SIDE_PAD).max(120.0);
     for (block_index, &line_count) in line_counts.iter().enumerate() {
         let active = block_index == document.current_block_index;
         let block_opt = model.block(document_index, block_index);
@@ -570,7 +573,12 @@ pub(super) fn draw_blocks(
         } else {
             None
         };
-        let wrap_layout = if todo_view.is_some() || collapsed {
+        let md_preview = !collapsed
+            && todo_view.is_none()
+            && line_count <= MAX_EXACT_WRAP_LINES
+            && block_opt
+                .is_some_and(|block| state.is_markdown_preview_active(block.id, block.language));
+        let wrap_layout = if todo_view.is_some() || collapsed || md_preview {
             BlockWrapLayout {
                 visual_rows: 1,
                 row_offsets: None,
@@ -585,13 +593,32 @@ pub(super) fn draw_blocks(
                 row_offsets: None,
             }
         };
+        let prepared = if md_preview {
+            block_opt.map(|block| {
+                prepare_markdown_block(
+                    frame,
+                    block,
+                    active,
+                    editor,
+                    columns.text_left,
+                    md_content_width,
+                    metrics,
+                    state,
+                )
+            })
+        } else {
+            None
+        };
         let height = if let (Some(block), Some(view)) = (block_opt, todo_view.as_ref()) {
             todo_block_height(block.id, view, metrics, state)
+        } else if let Some(prep) = prepared.as_ref() {
+            prep.height
         } else {
             block_height(wrap_layout.visual_rows, metrics)
         };
         block_layouts.push(wrap_layout);
         todo_views.push(todo_view);
+        md_prepared.push(prepared);
         block_heights.push(height);
     }
 
@@ -619,6 +646,8 @@ pub(super) fn draw_blocks(
             let active = block_index == document.current_block_index;
             let collapsed = state.is_block_collapsed(block.id);
             let todo_view = todo_views.get(block_index).and_then(Option::as_ref);
+            let prepared_md = md_prepared.get(block_index).and_then(Option::as_ref);
+            let md_preview = prepared_md.is_some();
             let block_height = block_heights
                 .get(block_index)
                 .copied()
@@ -627,7 +656,9 @@ pub(super) fn draw_blocks(
 
             // Compute exact active caret content Y even if currently scrolled offscreen.
             if active && !collapsed && todo_view.is_none() {
-                if let Some(editor) = editor {
+                if let Some(prepared) = prepared_md {
+                    output.active_caret_content_y = prepared.active_caret_content_y(content_y);
+                } else if let Some(editor) = editor {
                     let caret_line = editor.selection.end.line.min(line_count.saturating_sub(1));
                     let base_visual_row = wrap_layout
                         .row_offsets
@@ -720,6 +751,40 @@ pub(super) fn draw_blocks(
                         &mut output.hits,
                         &mut output.caret_rect,
                     );
+                } else if let Some(prepared) = prepared_md {
+                    push_clipped_hit(
+                        &mut output.hits,
+                        block_rect,
+                        viewport,
+                        HitTarget::SelectBlock(block_index),
+                    );
+                    let md_result = draw_prepared_markdown_block(
+                        frame,
+                        layout,
+                        prepared,
+                        block_index,
+                        active,
+                        block_rect,
+                        content_y,
+                        columns,
+                        metrics,
+                        options.show_line_numbers,
+                        palette,
+                        viewport,
+                        state,
+                        &mut output.hits,
+                    );
+                    if active {
+                        if md_result.caret_rect.is_some() {
+                            output.caret_rect = md_result.caret_rect;
+                        }
+                        if md_result.active_caret_x.is_some() {
+                            output.active_caret_x = md_result.active_caret_x;
+                        }
+                        if md_result.active_caret_content_y.is_some() {
+                            output.active_caret_content_y = md_result.active_caret_content_y;
+                        }
+                    }
                 } else {
                     push_clipped_hit(
                         &mut output.hits,
@@ -785,6 +850,9 @@ pub(super) fn draw_blocks(
                 let menu_open_for_block =
                     state.open_menu == Some(crate::state::OpenMenu::BlockActions(block_index));
                 if hovered(state, block_rect.intersect(viewport)) || menu_open_for_block {
+                    let md_toggle = (!collapsed
+                        && block.language.trim().eq_ignore_ascii_case("markdown"))
+                    .then_some(md_preview);
                     draw_block_quick_actions(
                         frame,
                         layout,
@@ -794,6 +862,7 @@ pub(super) fn draw_blocks(
                         block_index,
                         document.block_count,
                         collapsed,
+                        md_toggle,
                         menu_open_for_block,
                         state,
                         palette,
@@ -1060,6 +1129,7 @@ fn draw_block_quick_actions(
     block_index: usize,
     block_count: usize,
     collapsed: bool,
+    markdown_preview: Option<bool>,
     menu_open: bool,
     state: &ShellState,
     palette: &Palette,
@@ -1116,8 +1186,20 @@ fn draw_block_quick_actions(
             visible_top + ((visible_h - compact_h) * 0.5).max(0.0),
         )
     };
-    let bar_w =
-        pad * 2.0 + buttons.len() as f32 * btn_size + buttons.len().saturating_sub(1) as f32 * gap;
+    let md_pill_font = layout.metrics.scale(10.5).max(10.0);
+    let md_label = markdown_preview.map(|preview| if preview { "源码" } else { "预览" });
+    let md_pill_w = md_label.map_or(0.0, |label| {
+        frame.measure(FontKind::Ui, md_pill_font, label) + layout.metrics.scale(10.0)
+    });
+    let md_extra_w = if md_pill_w > 0.0 {
+        md_pill_w + gap
+    } else {
+        0.0
+    };
+    let bar_w = pad * 2.0
+        + md_extra_w
+        + buttons.len() as f32 * btn_size
+        + buttons.len().saturating_sub(1) as f32 * gap;
     let bar_h = pad * 2.0 + btn_size;
     let bar = Rect::new(
         viewport.right() - bar_w - layout.metrics.scale(8.0),
@@ -1133,10 +1215,42 @@ fn draw_block_quick_actions(
     frame.rect_clipped(bar, palette.group_bg, bar_radius, viewport);
     draw_outline(frame, bar, palette.border, bar_radius, viewport);
 
+    let mut next_x = bar.x + pad;
+    if let Some(label) = md_label {
+        let pill = Rect::new(next_x, bar.y + pad, md_pill_w, btn_size);
+        let is_hovered = hovered(state, pill.intersect(viewport));
+        if is_hovered {
+            frame.rect_clipped(pill, palette.hover, RADIUS_ROW, viewport);
+        }
+        let color = if is_hovered {
+            palette.text
+        } else {
+            palette.accent
+        };
+        let label_w = frame.measure(FontKind::Ui, md_pill_font, label);
+        let base = centered_baseline(frame, FontKind::Ui, md_pill_font, pill);
+        frame.text(
+            FontKind::Ui,
+            md_pill_font,
+            pill.x + (pill.w - label_w) * 0.5,
+            base,
+            label,
+            color,
+            viewport,
+        );
+        push_clipped_hit(
+            hits,
+            pill,
+            viewport,
+            HitTarget::ToggleMarkdownPreview(block_index),
+        );
+        next_x += md_pill_w + gap;
+    }
+
     let icon_size = layout.metrics.scale(9.0);
     for (idx, (icon, target)) in buttons.into_iter().enumerate() {
         let btn = Rect::new(
-            bar.x + pad + idx as f32 * (btn_size + gap),
+            next_x + idx as f32 * (btn_size + gap),
             bar.y + pad,
             btn_size,
             btn_size,
