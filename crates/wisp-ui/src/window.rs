@@ -467,8 +467,12 @@ mod macos {
         } else {
             NSNormalWindowLevel
         });
+        // Stay on the current Space instead of joining all Spaces, so switching
+        // desktops or fullscreen apps never unexpectedly brings Wisp along;
+        // `MoveToActiveSpace` moves Wisp to the active Space only when the user
+        // explicitly summons it (e.g. via the global hotkey or menu bar).
         ns_window.setCollectionBehavior(
-            NSWindowCollectionBehavior::CanJoinAllSpaces
+            NSWindowCollectionBehavior::MoveToActiveSpace
                 | NSWindowCollectionBehavior::FullScreenAuxiliary
                 | NSWindowCollectionBehavior::IgnoresCycle,
         );
