@@ -2,6 +2,7 @@
 
 mod app;
 pub mod cli;
+pub mod crash;
 mod format_worker;
 pub mod markdown_paste;
 pub mod model;
@@ -20,6 +21,7 @@ pub use preview::render_preview;
 
 /// Parse process arguments and run a preview or the native application.
 pub fn run_with_args(args: impl IntoIterator<Item = OsString>) -> Result<()> {
+    crash::install_panic_hook();
     let options = CliOptions::parse_from(args)?;
     if options.help {
         print!("{USAGE}");

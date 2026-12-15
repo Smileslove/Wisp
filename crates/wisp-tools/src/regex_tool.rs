@@ -76,15 +76,8 @@ pub fn run_regex_tool(
         .build()
     {
         Ok(re) => re,
-        Err(err) => {
-            return RegexResult {
-                output: String::new(),
-                output_lines: vec![String::new()],
-                match_count: 0,
-                highlights: Vec::new(),
-                summary: "正则语法错误".to_owned(),
-                error: Some(format!("正则表达式无效: {err}")),
-            };
+        Err(base_err) => {
+            return run_fancy_regex(pattern, input, replacement, mode, flags, base_err);
         }
     };
 
@@ -117,6 +110,174 @@ pub fn run_regex_tool(
 
     let mut out = String::new();
     for caps in regex.captures_iter(input) {
+        let Some(full) = caps.get(0) else {
+            continue;
+        };
+        match_count += 1;
+        push_match_highlights(
+            input,
+            &line_starts,
+            full.start(),
+            full.end(),
+            &mut highlights,
+        );
+
+        let (start_line, start_col) = byte_to_line_col(input, &line_starts, full.start());
+        let (end_line, end_col) = byte_to_line_col(input, &line_starts, full.end());
+        if match_count > 1 {
+            out.push('\n');
+        }
+        if start_line == end_line {
+            let _ = writeln!(
+                out,
+                "#{match_count}  第 {} 行 ({}:{})  =>  {:?}",
+                start_line + 1,
+                start_col + 1,
+                end_col + 1,
+                full.as_str()
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "#{match_count}  第 {}-{} 行  =>  {:?}",
+                start_line + 1,
+                end_line + 1,
+                full.as_str()
+            );
+        }
+
+        for group_idx in 1..caps.len() {
+            let name = capture_names.get(group_idx).copied().flatten();
+            let label = match name {
+                Some(n) => format!("${group_idx} ({n})"),
+                None => format!("${group_idx}"),
+            };
+            match caps.get(group_idx) {
+                Some(m) => {
+                    let _ = writeln!(out, "    {label}: {:?}", m.as_str());
+                }
+                None => {
+                    let _ = writeln!(out, "    {label}: <未匹配>");
+                }
+            }
+        }
+    }
+
+    if match_count == 0 {
+        out.push_str("（未找到匹配项）");
+    } else if out.ends_with('\n') {
+        out.pop();
+    }
+
+    let output_lines = out.split('\n').map(str::to_owned).collect();
+    let summary = if match_count == 0 {
+        "0 处匹配".to_owned()
+    } else {
+        format!("{match_count} 处匹配")
+    };
+    RegexResult {
+        output: out,
+        output_lines,
+        match_count,
+        highlights,
+        summary,
+        error: None,
+    }
+}
+
+fn run_fancy_regex(
+    pattern: &str,
+    input: &str,
+    replacement: &str,
+    mode: RegexMode,
+    flags: RegexFlags,
+    base_err: regex::Error,
+) -> RegexResult {
+    let mut prefix = String::new();
+    if flags.case_insensitive || flags.multi_line || flags.dot_matches_new_line {
+        prefix.push_str("(?");
+        if flags.case_insensitive {
+            prefix.push('i');
+        }
+        if flags.multi_line {
+            prefix.push('m');
+        }
+        if flags.dot_matches_new_line {
+            prefix.push('s');
+        }
+        prefix.push(')');
+    }
+    let full_pattern = if prefix.is_empty() {
+        std::borrow::Cow::Borrowed(pattern)
+    } else {
+        std::borrow::Cow::Owned(format!("{prefix}{pattern}"))
+    };
+
+    let regex = match fancy_regex::RegexBuilder::new(&full_pattern)
+        .backtrack_limit(200_000)
+        .build()
+    {
+        Ok(re) => re,
+        Err(err) => {
+            return RegexResult {
+                output: String::new(),
+                output_lines: vec![String::new()],
+                match_count: 0,
+                highlights: Vec::new(),
+                summary: "正则语法错误".to_owned(),
+                error: Some(format!("正则表达式无效: {base_err} ({err})")),
+            };
+        }
+    };
+
+    let line_starts = compute_line_starts(input);
+    let mut highlights = Vec::new();
+    let mut match_count = 0usize;
+    let capture_names: Vec<Option<&str>> = regex.capture_names().collect();
+
+    if mode == RegexMode::Replace {
+        for m in regex.find_iter(input) {
+            let Ok(m) = m else {
+                return RegexResult {
+                    output: String::new(),
+                    output_lines: vec![String::new()],
+                    match_count: 0,
+                    highlights: Vec::new(),
+                    summary: "匹配超限".to_owned(),
+                    error: Some("正则回溯步数超出安全上限".to_owned()),
+                };
+            };
+            match_count += 1;
+            push_match_highlights(input, &line_starts, m.start(), m.end(), &mut highlights);
+        }
+        let replaced = regex.replace_all(input, replacement).into_owned();
+        let output_lines = if replaced.is_empty() {
+            vec![String::new()]
+        } else {
+            replaced.split('\n').map(str::to_owned).collect()
+        };
+        return RegexResult {
+            output: replaced,
+            output_lines,
+            match_count,
+            highlights,
+            summary: format!("替换 {match_count} 处匹配"),
+            error: None,
+        };
+    }
+
+    let mut out = String::new();
+    for caps in regex.captures_iter(input) {
+        let Ok(caps) = caps else {
+            return RegexResult {
+                output: String::new(),
+                output_lines: vec![String::new()],
+                match_count: 0,
+                highlights: Vec::new(),
+                summary: "匹配超限".to_owned(),
+                error: Some("正则回溯步数超出安全上限".to_owned()),
+            };
+        };
         let Some(full) = caps.get(0) else {
             continue;
         };
@@ -282,6 +443,32 @@ mod tests {
         assert!(res.error.is_none());
         assert_eq!(res.match_count, 2);
         assert_eq!(res.output, "hi world!\nhi rust!");
+    }
+
+    #[test]
+    fn supports_lookaround_and_backreferences_via_fancy_regex() {
+        let lookbehind = run_regex_tool(
+            r"(?<=\$)\d+",
+            "",
+            "price: $42, eur: 99, tip: $7",
+            RegexFlags::default(),
+            RegexMode::Match,
+        );
+        assert!(lookbehind.error.is_none());
+        assert_eq!(lookbehind.match_count, 2);
+        assert!(lookbehind.output.contains("\"42\""));
+        assert!(lookbehind.output.contains("\"7\""));
+
+        let backref = run_regex_tool(
+            r"\b(\w+)\s+\1\b",
+            "$1",
+            "hello hello world rust rust",
+            RegexFlags::default(),
+            RegexMode::Replace,
+        );
+        assert!(backref.error.is_none());
+        assert_eq!(backref.match_count, 2);
+        assert_eq!(backref.output, "hello world rust");
     }
 
     #[test]
