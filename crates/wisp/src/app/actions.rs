@@ -424,6 +424,9 @@ impl WispApp {
             UiAction::SetBoundaryWhitespace(enabled) => {
                 self.session.set_boundary_whitespace(enabled);
             }
+            UiAction::SetControlCharacters(enabled) => {
+                self.session.set_control_characters(enabled);
+            }
             UiAction::SetCaretBlink(enabled) => {
                 self.session.set_caret_blink(enabled);
                 if !enabled {

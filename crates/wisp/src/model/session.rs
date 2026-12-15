@@ -297,6 +297,14 @@ impl PersistentSession {
         }
     }
 
+    /// Store whether invisible control character badges are shown.
+    pub fn set_control_characters(&mut self, enabled: bool) {
+        if self.config.show_control_characters != enabled {
+            self.config.show_control_characters = enabled;
+            self.config_revision += 1;
+        }
+    }
+
     /// Store whether the editor caret blinks while focused.
     pub fn set_caret_blink(&mut self, enabled: bool) {
         if self.config.caret_blink != enabled {

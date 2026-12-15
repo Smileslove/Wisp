@@ -158,6 +158,7 @@ pub(crate) enum SettingKind {
     ColorSwatches,
     MarkdownLivePreview,
     BoundaryWhitespace,
+    ControlCharacters,
     CaretBlink,
 }
 
@@ -201,6 +202,7 @@ impl SettingKind {
             | Self::ColorSwatches
             | Self::MarkdownLivePreview
             | Self::BoundaryWhitespace
+            | Self::ControlCharacters
             | Self::CaretBlink => SettingsPage::Editor,
         }
     }
@@ -380,6 +382,17 @@ pub(crate) fn setting_matches_query(setting: SettingKind, query: &str) -> bool {
             "trailing",
             "space",
         ],
+        SettingKind::ControlCharacters => &[
+            "编辑器",
+            "控制字符",
+            "不可见",
+            "零宽",
+            "bom",
+            "nbsp",
+            "zwsp",
+            "control",
+            "invisible",
+        ],
         SettingKind::CaretBlink => &["编辑器", "光标", "闪烁", "caret", "blink", "cursor"],
     };
     text_matches_settings_query(query, fields)
@@ -498,6 +511,7 @@ pub(crate) enum SettingsFocus {
     ColorSwatches,
     MarkdownLivePreview,
     BoundaryWhitespace,
+    ControlCharacters,
     CaretBlink,
     Close,
 }
@@ -896,6 +910,9 @@ impl SettingsState {
         if visible(SettingKind::BoundaryWhitespace) {
             values.push(SettingsFocus::BoundaryWhitespace);
         }
+        if visible(SettingKind::ControlCharacters) {
+            values.push(SettingsFocus::ControlCharacters);
+        }
         if visible(SettingKind::CaretBlink) {
             values.push(SettingsFocus::CaretBlink);
         }
@@ -1009,6 +1026,9 @@ impl SettingsState {
             SettingsFocus::BoundaryWhitespace => {
                 HitTarget::SetBoundaryWhitespace(!self.options.show_boundary_whitespace)
             }
+            SettingsFocus::ControlCharacters => {
+                HitTarget::SetControlCharacters(!self.options.show_control_characters)
+            }
             SettingsFocus::CaretBlink => HitTarget::SetCaretBlink(!self.options.caret_blink),
             SettingsFocus::Close => HitTarget::CloseSettings,
         })
@@ -1071,6 +1091,7 @@ impl SettingsState {
             HitTarget::SetColorSwatches(_) => SettingsFocus::ColorSwatches,
             HitTarget::SetMarkdownLivePreview(_) => SettingsFocus::MarkdownLivePreview,
             HitTarget::SetBoundaryWhitespace(_) => SettingsFocus::BoundaryWhitespace,
+            HitTarget::SetControlCharacters(_) => SettingsFocus::ControlCharacters,
             HitTarget::SetCaretBlink(_) => SettingsFocus::CaretBlink,
             HitTarget::CloseSettings => SettingsFocus::Close,
             _ => return,
@@ -1107,6 +1128,7 @@ impl SettingsState {
             SettingsFocus::ColorSwatches => Some(SettingKind::ColorSwatches),
             SettingsFocus::MarkdownLivePreview => Some(SettingKind::MarkdownLivePreview),
             SettingsFocus::BoundaryWhitespace => Some(SettingKind::BoundaryWhitespace),
+            SettingsFocus::ControlCharacters => Some(SettingKind::ControlCharacters),
             SettingsFocus::CaretBlink => Some(SettingKind::CaretBlink),
             SettingsFocus::Search | SettingsFocus::Page(_) | SettingsFocus::Close => None,
         }
@@ -1141,6 +1163,7 @@ impl SettingsState {
                     SettingKind::ColorSwatches,
                     SettingKind::MarkdownLivePreview,
                     SettingKind::BoundaryWhitespace,
+                    SettingKind::ControlCharacters,
                     SettingKind::CaretBlink,
                 ][..],
             ),

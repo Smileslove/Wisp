@@ -618,11 +618,62 @@ impl Editor {
     }
 
     /// Indent the cursor or all lines touched by a multi-line selection.
+    ///
+    /// When the cursor is on leading whitespace of a line without a selection,
+    /// align directly to the contextual block indent of the nearest preceding
+    /// non-blank line if that target indent is deeper than the cursor column.
     pub fn indent_selection(&mut self, indent_spaces: u8) -> bool {
         let indent_unit = Self::indent_unit_string(indent_spaces);
+        if self.selection.is_cursor() {
+            if let Some(target_indent) = self.contextual_line_start_indent(&indent_unit) {
+                let (line_idx, col) = self.selection.start;
+                let line_start = self.content.line_to_char(line_idx);
+                let cursor_offset = line_start + col;
+                let existing = self.content.slice(line_start..cursor_offset).to_string();
+                let target_chars = target_indent.chars().count();
+                if target_chars > existing.chars().count() {
+                    let after = CharSelection::cursor(line_start + target_chars);
+                    return self.replace_range(line_start, cursor_offset, target_indent, after);
+                }
+            }
+        }
         let opts = Self::winc_edit_options(&indent_unit, "\n", indent_spaces);
         let tx = winc_edit::indent(&self.content, self.winc_selection(), &opts);
         self.commit_winc_transaction(tx)
+    }
+
+    fn contextual_line_start_indent(&self, indent_unit: &str) -> Option<String> {
+        let (line_idx, col) = self.selection.start;
+        if line_idx == 0 || line_idx >= self.content.len_lines() {
+            return None;
+        }
+        let line_slice = self.content.line(line_idx);
+        // Only apply contextual alignment when everything before the caret on this line is whitespace.
+        if line_slice.chars().take(col).any(|c| c != ' ' && c != '\t') {
+            return None;
+        }
+        let scan_start = line_idx.saturating_sub(128);
+        for prev_idx in (scan_start..line_idx).rev() {
+            let prev_line = self.content.line(prev_idx).to_string();
+            let trimmed_end = prev_line.trim_end_matches(['\r', '\n', ' ', '\t']);
+            if trimmed_end.is_empty() {
+                continue;
+            }
+            let leading: String = prev_line
+                .chars()
+                .take_while(|&c| c == ' ' || c == '\t')
+                .collect();
+            let opens_block = trimmed_end
+                .chars()
+                .last()
+                .is_some_and(|c| matches!(c, '{' | '[' | '(' | ':'));
+            let mut target = leading;
+            if opens_block {
+                target.push_str(indent_unit);
+            }
+            return (!target.is_empty()).then_some(target);
+        }
+        None
     }
 
     /// Indent every non-blank line touched by the cursor or selection (e.g. `Cmd+]`).
@@ -1664,5 +1715,43 @@ mod tests {
 
         editor.move_paragraph_up(false);
         assert_eq!(editor.selection.end, (3, 0));
+    }
+
+    #[test]
+    fn tab_at_line_start_aligns_to_contextual_block_indent() {
+        let mut editor = Editor::new();
+        editor.insert("    if ready {\n\n}");
+        editor.move_cursor_to((1, 0));
+
+        assert!(editor.indent_selection(2));
+        // Previous non-blank line has 4 spaces and ends with `{`, so target is 6 spaces.
+        assert_eq!(editor.get_content(), "    if ready {\n      \n}");
+        assert_eq!(editor.selection.end, (1, 6));
+
+        // Pressing Tab again once aligned indents by one normal unit.
+        assert!(editor.indent_selection(2));
+        assert_eq!(editor.get_content(), "    if ready {\n        \n}");
+    }
+
+    #[test]
+    fn consecutive_backspaces_and_deletes_coalesce_into_single_undo_step() {
+        let mut editor = Editor::new();
+        editor.insert("abcdef");
+        assert!(editor.backspace_smart(2));
+        assert!(editor.backspace_smart(2));
+        assert!(editor.backspace_smart(2));
+        assert_eq!(editor.get_content(), "abc");
+
+        // Single undo restores all three consecutive backspaces at once.
+        assert!(editor.undo());
+        assert_eq!(editor.get_content(), "abcdef");
+
+        // Consecutive forward deletes also coalesce into one undo step.
+        editor.move_cursor_to((0, 0));
+        assert!(editor.delete().is_some());
+        assert!(editor.delete().is_some());
+        assert_eq!(editor.get_content(), "cdef");
+        assert!(editor.undo());
+        assert_eq!(editor.get_content(), "abcdef");
     }
 }

@@ -62,6 +62,10 @@ pub struct Config {
     #[serde(default)]
     pub show_boundary_whitespace: bool,
 
+    /// Whether the editor highlights invisible control characters (ZWSP, BOM, NBSP, etc.)
+    #[serde(default)]
+    pub show_control_characters: bool,
+
     /// Whether the editor caret blinks while focused
     #[serde(default = "default_true")]
     pub caret_blink: bool,
@@ -165,6 +169,7 @@ impl Default for Config {
             show_color_swatches: true,
             markdown_live_preview: true,
             show_boundary_whitespace: false,
+            show_control_characters: false,
             caret_blink: true,
             sidebar_visible: true,
             window_width: 900,

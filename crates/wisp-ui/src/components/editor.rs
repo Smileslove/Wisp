@@ -1660,6 +1660,19 @@ fn draw_block_lines(
                     text_clip,
                 );
             }
+            if options.show_control_characters {
+                draw_control_characters(
+                    frame,
+                    line.as_ref(),
+                    positions,
+                    segment,
+                    text_origin,
+                    row,
+                    metrics.font_size,
+                    palette,
+                    text_clip,
+                );
+            }
 
             draw_syntax_line(
                 frame,
@@ -1788,6 +1801,81 @@ fn draw_block_lines(
                 }
             }
         }
+    }
+}
+
+fn control_character_label(ch: char) -> Option<&'static str> {
+    match ch {
+        '\u{200B}' => Some("ZWSP"),
+        '\u{200C}' => Some("ZWNJ"),
+        '\u{200D}' => Some("ZWJ"),
+        '\u{FEFF}' => Some("BOM"),
+        '\u{00A0}' => Some("NBSP"),
+        '\u{00AD}' => Some("SHY"),
+        '\u{200E}' => Some("LRM"),
+        '\u{200F}' => Some("RLM"),
+        '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' => Some("BIDI"),
+        c if c.is_control() && c != '\t' && c != '\n' && c != '\r' => Some("CTRL"),
+        _ => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_control_characters(
+    frame: &mut Painter<'_, '_>,
+    line: &str,
+    positions: &[f32],
+    segment: WrapSegment,
+    text_origin: f32,
+    row: Rect,
+    font_size: f32,
+    palette: &Palette,
+    text_clip: Rect,
+) {
+    if line.is_empty() || positions.is_empty() {
+        return;
+    }
+    let badge_font = (font_size * 0.64).round().max(8.0);
+    let badge_h = (row.h - 4.0).clamp(11.0, 16.0);
+    let badge_y = row.y + ((row.h - badge_h) * 0.5).round();
+    let bg = mix(palette.accent, palette.editor_bg, 0.22);
+    let fg = palette.accent;
+    let mut drawn = 0usize;
+    for (char_idx, ch) in line.chars().enumerate() {
+        if char_idx < segment.char_start {
+            continue;
+        }
+        if char_idx >= segment.char_end || drawn >= 32 {
+            break;
+        }
+        let Some(label) = control_character_label(ch) else {
+            continue;
+        };
+        let Some(&x0) = positions.get(char_idx) else {
+            continue;
+        };
+        let x = text_origin + x0 - segment.start_x;
+        if x > text_clip.right() {
+            break;
+        }
+        let w = frame.measure(FontKind::Mono, badge_font, label) + 4.0;
+        if x + w < text_clip.x {
+            continue;
+        }
+        let pill = Rect::new(x.round(), badge_y, w.ceil(), badge_h);
+        frame.rect_clipped(pill, bg, 3.0, text_clip);
+        draw_outline(frame, pill, fg.alpha(0.55), 3.0, text_clip);
+        let base = centered_baseline(frame, FontKind::Mono, badge_font, pill);
+        frame.text(
+            FontKind::Mono,
+            badge_font,
+            pill.x + 2.0,
+            base,
+            label,
+            fg,
+            text_clip,
+        );
+        drawn += 1;
     }
 }
 

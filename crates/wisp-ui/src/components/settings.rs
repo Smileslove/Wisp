@@ -569,6 +569,7 @@ fn draw_body(
                         SettingKind::ColorSwatches,
                         SettingKind::MarkdownLivePreview,
                         SettingKind::BoundaryWhitespace,
+                        SettingKind::ControlCharacters,
                         SettingKind::CaretBlink,
                     ],
                     metrics,
@@ -672,6 +673,7 @@ fn draw_search_results(
                 SettingKind::ColorSwatches,
                 SettingKind::MarkdownLivePreview,
                 SettingKind::BoundaryWhitespace,
+                SettingKind::ControlCharacters,
                 SettingKind::CaretBlink,
             ][..],
         ),
@@ -897,6 +899,10 @@ fn draw_setting_row(
             "显示首尾空白",
             std::borrow::Cow::Borrowed("标记行首缩进与行尾多余的空格和制表符"),
         ),
+        SettingKind::ControlCharacters => (
+            "显示不可见控制字符",
+            std::borrow::Cow::Borrowed("高亮标出零宽空格、BOM、NBSP 等隐形控制符"),
+        ),
         SettingKind::CaretBlink => (
             "光标闪烁",
             std::borrow::Cow::Borrowed("关闭后编辑光标保持静态常亮"),
@@ -915,6 +921,7 @@ fn draw_setting_row(
         | SettingKind::ColorSwatches
         | SettingKind::MarkdownLivePreview
         | SettingKind::BoundaryWhitespace
+        | SettingKind::ControlCharacters
         | SettingKind::CaretBlink => metrics.scale(40.0),
         SettingKind::UiFont | SettingKind::EditorFont => metrics.scale(176.0),
         SettingKind::UiFontSize | SettingKind::EditorFontSize => metrics.scale(98.0),
@@ -1163,6 +1170,17 @@ fn draw_setting_row(
             state.settings.options.show_boundary_whitespace,
             state.settings.keyboard && state.settings.focused == SettingsFocus::BoundaryWhitespace,
             HitTarget::SetBoundaryWhitespace(!state.settings.options.show_boundary_whitespace),
+            palette,
+            clip,
+            hits,
+        ),
+        SettingKind::ControlCharacters => draw_toggle(
+            frame,
+            control,
+            metrics,
+            state.settings.options.show_control_characters,
+            state.settings.keyboard && state.settings.focused == SettingsFocus::ControlCharacters,
+            HitTarget::SetControlCharacters(!state.settings.options.show_control_characters),
             palette,
             clip,
             hits,

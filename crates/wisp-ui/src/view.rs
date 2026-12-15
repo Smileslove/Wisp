@@ -282,6 +282,8 @@ pub struct EditorOptions {
     pub markdown_live_preview: bool,
     /// Whether leading and trailing whitespace markers are drawn.
     pub show_boundary_whitespace: bool,
+    /// Whether invisible Unicode/ASCII control characters are highlighted.
+    pub show_control_characters: bool,
     /// Whether the editor caret blinks while focused.
     pub caret_blink: bool,
 }
@@ -298,6 +300,7 @@ impl Default for EditorOptions {
             show_color_swatches: true,
             markdown_live_preview: true,
             show_boundary_whitespace: false,
+            show_control_characters: false,
             caret_blink: true,
         }
     }
