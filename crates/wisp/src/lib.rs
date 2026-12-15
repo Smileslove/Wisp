@@ -3,6 +3,7 @@
 mod app;
 pub mod cli;
 mod format_worker;
+pub mod markdown_paste;
 pub mod model;
 mod platform;
 pub mod preview;

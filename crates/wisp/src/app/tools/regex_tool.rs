@@ -337,7 +337,7 @@ pub(super) fn handle_inline_input_key(
                 outcome.reset_caret = true;
                 return true;
             }
-            Command::Paste => {
+            Command::Paste | Command::PastePlain => {
                 if let Some(pasted) = ctx.clipboard_text.take() {
                     target.insert_str(&pasted);
                     outcome.reset_caret = true;

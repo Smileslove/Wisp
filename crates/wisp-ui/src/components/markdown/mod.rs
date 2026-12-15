@@ -6,6 +6,7 @@
 //! reusing the exact same layout for height measurement, offscreen caret-reveal,
 //! and visible painting.
 
+pub(crate) mod emoji;
 pub(crate) mod image;
 pub(crate) mod layout;
 pub(crate) mod model;

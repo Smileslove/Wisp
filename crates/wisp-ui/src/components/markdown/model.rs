@@ -1001,7 +1001,20 @@ impl<'a> DocBuilder<'a> {
                     (self.source.get(range.clone()) == Some(text.as_ref())).then_some(range.start);
                 if let Some(inline) = self.current_inline_mut(&range) {
                     if let Some(src) = exact_src {
-                        inline.push_str(text.as_ref(), style, Some(src));
+                        if !style.code && text.contains(':') {
+                            for (piece, rel_start, rel_end) in
+                                super::emoji::expand_shortcodes(text.as_ref())
+                            {
+                                let abs_start = src + rel_start;
+                                if text.get(rel_start..rel_end) == Some(piece) {
+                                    inline.push_str(piece, style, Some(abs_start));
+                                } else {
+                                    inline.push_synthetic_at(piece, style, abs_start);
+                                }
+                            }
+                        } else {
+                            inline.push_str(text.as_ref(), style, Some(src));
+                        }
                     } else {
                         inline.push_synthetic_at(text.as_ref(), style, range.start);
                     }
@@ -1212,7 +1225,20 @@ pub(crate) fn parse_inline_slice(source: &str, range: Range<usize>) -> MdInline 
             Event::Text(text) => {
                 let style = depth.style();
                 if source.get(abs.clone()) == Some(text.as_ref()) {
-                    inline.push_str(text.as_ref(), style, Some(abs.start));
+                    if !style.code && text.contains(':') {
+                        for (piece, rel_start, rel_end) in
+                            super::emoji::expand_shortcodes(text.as_ref())
+                        {
+                            let piece_start = abs.start + rel_start;
+                            if text.get(rel_start..rel_end) == Some(piece) {
+                                inline.push_str(piece, style, Some(piece_start));
+                            } else {
+                                inline.push_synthetic_at(piece, style, piece_start);
+                            }
+                        }
+                    } else {
+                        inline.push_str(text.as_ref(), style, Some(abs.start));
+                    }
                 } else {
                     inline.push_synthetic_at(text.as_ref(), style, abs.start);
                 }
@@ -1374,7 +1400,20 @@ pub(crate) fn reveal_inline(
             Event::Text(text) => {
                 let st = depth.style();
                 if slice.get(rel.clone()) == Some(text.as_ref()) {
-                    text_segments.push((rel, st));
+                    if !st.code && text.contains(':') {
+                        for (piece, local_start, local_end) in
+                            super::emoji::expand_shortcodes(text.as_ref())
+                        {
+                            let seg_range = (rel.start + local_start)..(rel.start + local_end);
+                            if text.get(local_start..local_end) == Some(piece) {
+                                text_segments.push((seg_range, st));
+                            } else {
+                                transformed.push((seg_range, piece.to_owned(), st));
+                            }
+                        }
+                    } else {
+                        text_segments.push((rel, st));
+                    }
                 } else {
                     // Escapes (`\*`, `\\`, `\|`) and HTML entities (`&amp;`):
                     // reveal raw bytes when caret touches them, otherwise show rendered text.

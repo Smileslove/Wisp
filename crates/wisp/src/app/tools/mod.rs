@@ -246,7 +246,7 @@ pub(super) fn handle_single_editor_key(
                 mutated = true;
                 outcome.reset_caret = true;
             }
-            Command::Paste => {
+            Command::Paste | Command::PastePlain => {
                 if let Some(pasted) = ctx.clipboard_text.take() {
                     editor.insert(pasted);
                     mutated = true;

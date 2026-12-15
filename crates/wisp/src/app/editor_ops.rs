@@ -444,6 +444,11 @@ impl WispApp {
                             self.paste()?;
                         }
                     }
+                    Command::PastePlain => {
+                        if !self.is_active_block_markdown_locked() {
+                            self.paste_plain()?;
+                        }
+                    }
                     Command::DeleteLine => {
                         if !self.is_active_block_markdown_locked() {
                             self.session.model.delete_lines()?;
@@ -715,10 +720,68 @@ impl WispApp {
     }
 
     pub(super) fn paste(&mut self) -> Result<()> {
+        let is_markdown = self.is_active_block_markdown();
+        let text = if is_markdown {
+            self.read_markdown_clipboard()?
+        } else {
+            self.clipboard_mut()?
+                .get_text()
+                .context("clipboard does not contain readable text")?
+        };
+        self.insert_pasted_text(text)
+    }
+
+    pub(super) fn paste_plain(&mut self) -> Result<()> {
         let text = self
             .clipboard_mut()?
             .get_text()
             .context("clipboard does not contain readable text")?;
+        self.insert_pasted_text(text)
+    }
+
+    pub(super) fn is_active_block_markdown(&self) -> bool {
+        let Some(doc) = self.session.model.workspace().current_document() else {
+            return false;
+        };
+        let Some(block) = doc.blocks.get(doc.current_block_index) else {
+            return false;
+        };
+        let lang_hint = self.session.model.effective_language(block);
+        matches!(
+            wisp_syntax::Language::from_hint(lang_hint),
+            wisp_syntax::Language::Markdown
+        )
+    }
+
+    fn read_markdown_clipboard(&mut self) -> Result<String> {
+        let cb = self.clipboard_mut()?;
+        let plain_text = cb.get_text().ok();
+        // 1. Rich HTML on clipboard -> convert to clean Markdown when structure is present.
+        if let Ok(html) = cb.get().html() {
+            if let Some(md) =
+                crate::markdown_paste::html_to_markdown_if_rich(&html, plain_text.as_deref())
+            {
+                return Ok(md);
+            }
+        }
+        // 2. Non-empty plain text takes precedence when present (e.g. copied text/code).
+        if let Some(text) = plain_text.filter(|t| !t.is_empty()) {
+            return Ok(text);
+        }
+        // 3. Clipboard image (screenshot / copied image) -> inline Base64 PNG Data URI.
+        if let Ok(img) = cb.get_image() {
+            if let Ok(md_img) = crate::markdown_paste::rgba_image_to_markdown_data_uri(
+                img.width,
+                img.height,
+                img.bytes.as_ref(),
+            ) {
+                return Ok(md_img);
+            }
+        }
+        anyhow::bail!("clipboard does not contain readable text or image")
+    }
+
+    fn insert_pasted_text(&mut self, text: String) -> Result<()> {
         if self.shell.all_blocks_selected {
             self.session.model.clear_all_blocks()?;
             self.shell.all_blocks_selected = false;

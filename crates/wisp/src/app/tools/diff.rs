@@ -167,7 +167,7 @@ impl DiffController {
                     self.recompute();
                     outcome.reset_caret = true;
                 }
-                Command::Paste => {
+                Command::Paste | Command::PastePlain => {
                     if let Some(pasted) = ctx.clipboard_text.take() {
                         self.editor_mut(pane).insert(pasted);
                         self.recompute();

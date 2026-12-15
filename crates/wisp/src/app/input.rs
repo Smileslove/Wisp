@@ -399,6 +399,57 @@ impl WispApp {
                     } else {
                         false
                     }
+                } else if self.is_active_block_markdown() {
+                    let (has_selection, source, line_idx, col) = self
+                        .session
+                        .model
+                        .editor()
+                        .map(|e| {
+                            let (l, c) = (e.selection.end.0, e.selection.end.1);
+                            (
+                                e.selection.start != e.selection.end,
+                                e.content.to_string(),
+                                l,
+                                c,
+                            )
+                        })
+                        .unwrap_or((true, String::new(), 0, 0));
+                    if !has_selection {
+                        let lines_vec: Vec<&str> = source.split('\n').collect();
+                        let current_line = lines_vec
+                            .get(line_idx)
+                            .copied()
+                            .unwrap_or("")
+                            .trim_end_matches('\r');
+                        let in_fence = crate::markdown_paste::is_line_inside_markdown_code_fence(
+                            lines_vec.iter().copied(),
+                            line_idx,
+                        );
+                        match crate::markdown_paste::markdown_smart_enter(
+                            current_line,
+                            col,
+                            in_fence,
+                        ) {
+                            Some(crate::markdown_paste::SmartEnterAction::Continue(prefix)) => {
+                                self.session.model.insert(prefix)?;
+                                true
+                            }
+                            Some(crate::markdown_paste::SmartEnterAction::ExitPrefix {
+                                clear_chars,
+                            }) => {
+                                self.session.model.apply_range_edit(
+                                    Some(((line_idx, 0), (line_idx, clear_chars))),
+                                    "",
+                                    (line_idx, 0),
+                                    (line_idx, 0),
+                                )?;
+                                true
+                            }
+                            None => false,
+                        }
+                    } else {
+                        false
+                    }
                 } else {
                     false
                 };
@@ -1386,7 +1437,7 @@ impl WispApp {
             return Ok(());
         }
 
-        let clipboard_text = if matches!(command, Some(Command::Paste)) {
+        let clipboard_text = if matches!(command, Some(Command::Paste | Command::PastePlain)) {
             self.clipboard_mut()
                 .and_then(|cb| cb.get_text().context("clipboard unavailable"))
                 .ok()
