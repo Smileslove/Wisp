@@ -1475,6 +1475,24 @@ fn show_dock_icon_setting_toggles_and_persists() -> Result<()> {
 }
 
 #[test]
+fn app_icon_style_switches_and_persists() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    {
+        let session = PersistentSession::load(Some(directory.path()))?;
+        let mut app = WispApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+        assert_eq!(app.session.config.app_icon, "default");
+
+        app.apply_ui_action(UiAction::SetAppIcon(wisp_ui::AppIconStyle::LiquidGlass))?;
+        assert_eq!(app.session.config.app_icon, "liquid_glass");
+        app.session.save()?;
+    }
+
+    let reloaded = PersistentSession::load(Some(directory.path()))?;
+    assert_eq!(reloaded.config.app_icon, "liquid_glass");
+    Ok(())
+}
+
+#[test]
 fn diff_tool_supports_inline_cursor_positioning_editing_undo_and_live_recompute() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let session = PersistentSession::load(Some(directory.path()))?;

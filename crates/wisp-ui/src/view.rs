@@ -220,6 +220,8 @@ pub struct WindowOptions {
     pub launch_at_login: bool,
     /// Whether Wisp shows an application icon in the macOS Dock.
     pub show_dock_icon: bool,
+    /// Selected runtime application icon style.
+    pub app_icon: crate::AppIconStyle,
     /// Whether Wisp automatically checks for updates in the background.
     pub auto_check_updates: bool,
 }
@@ -231,6 +233,7 @@ impl Default for WindowOptions {
             follow_cursor_screen: true,
             launch_at_login: false,
             show_dock_icon: false,
+            app_icon: crate::AppIconStyle::Default,
             auto_check_updates: true,
         }
     }

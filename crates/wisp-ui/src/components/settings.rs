@@ -544,6 +544,7 @@ fn draw_body(
                     "界面",
                     &[
                         SettingKind::Theme,
+                        SettingKind::AppIcon,
                         SettingKind::Sidebar,
                         SettingKind::UiFont,
                         SettingKind::UiFontSize,
@@ -655,6 +656,7 @@ fn draw_search_results(
             "外观",
             &[
                 SettingKind::Theme,
+                SettingKind::AppIcon,
                 SettingKind::Sidebar,
                 SettingKind::UiFont,
                 SettingKind::UiFontSize,
@@ -837,6 +839,10 @@ fn draw_setting_row(
     let (title, description): (&str, std::borrow::Cow<'static, str>) = match setting {
         SettingKind::Theme => unreachable!("handled above"),
         SettingKind::Sidebar => ("显示侧栏", std::borrow::Cow::Borrowed("显示笔记与搜索区域")),
+        SettingKind::AppIcon => (
+            "应用图标",
+            std::borrow::Cow::Borrowed("实时切换 Dock 与任务切换器中的应用图标风格"),
+        ),
         SettingKind::AlwaysOnTop => (
             "始终置顶",
             std::borrow::Cow::Borrowed("钉住窗口悬浮在其他应用上方；关闭时按普通窗口层级显示"),
@@ -910,6 +916,7 @@ fn draw_setting_row(
     };
     let control_width = match setting {
         SettingKind::Theme => metrics.scale(112.0),
+        SettingKind::AppIcon => metrics.scale(216.0),
         SettingKind::Sidebar
         | SettingKind::AlwaysOnTop
         | SettingKind::FollowCursorScreen
@@ -984,6 +991,9 @@ fn draw_setting_row(
             clip,
             hits,
         ),
+        SettingKind::AppIcon => {
+            draw_app_icon_selector(frame, control, metrics, state, palette, clip, hits);
+        }
         SettingKind::AlwaysOnTop => draw_toggle(
             frame,
             control,
@@ -1625,6 +1635,82 @@ fn draw_theme_preview_card(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn draw_app_icon_selector(
+    frame: &mut Painter<'_, '_>,
+    control: Rect,
+    metrics: SettingsMetrics,
+    state: &ShellState,
+    palette: &Palette,
+    clip: Rect,
+    hits: &mut Vec<crate::HitRegion>,
+) {
+    let styles = crate::AppIconStyle::ALL;
+    let gap = metrics.scale(6.0);
+    let count = styles.len() as f32;
+    let item_w = ((control.w - gap * (count - 1.0)) / count).max(40.0);
+    let item_h = metrics.scale(28.0).min(control.h);
+    let y = control.y + (control.h - item_h) * 0.5;
+    let icon_px = metrics.scale(18.0).round().clamp(14.0, 22.0);
+    let label_font = metrics.scale(10.5).max(9.5);
+    let active_style = state.settings.window_options.app_icon;
+
+    for (idx, style) in styles.into_iter().enumerate() {
+        let x = control.x + idx as f32 * (item_w + gap);
+        let pill = Rect::new(x, y, item_w, item_h);
+        let selected = active_style == style;
+        let focused =
+            state.settings.keyboard && state.settings.focused == SettingsFocus::AppIcon(style);
+        let is_hov = hovered(state, pill.intersect(clip));
+        let bg = if selected {
+            crate::theme::mix(palette.accent, palette.group_bg, 0.18)
+        } else if is_hov {
+            palette.hover
+        } else {
+            crate::theme::mix(palette.group_bg, palette.editor_bg, 0.55)
+        };
+        frame.rect_clipped(pill, bg, RADIUS_ROW, clip);
+        let border = if selected || focused {
+            palette.accent
+        } else {
+            palette.border
+        };
+        draw_outline(frame, pill, border, RADIUS_ROW, clip);
+
+        let preview = crate::app_icon::cached_preview_rgba(style, 48);
+        let img_rect = Rect::new(
+            pill.x + metrics.scale(4.0),
+            pill.y + (pill.h - icon_px) * 0.5,
+            icon_px,
+            icon_px,
+        );
+        frame.pixels_scaled(img_rect, 48, 48, &preview, clip);
+
+        let text_x = img_rect.right() + metrics.scale(4.0);
+        let text_clip = Rect::new(
+            text_x,
+            pill.y,
+            (pill.right() - text_x - metrics.scale(3.0)).max(0.0),
+            pill.h,
+        )
+        .intersect(clip);
+        let base = centered_baseline(frame, FontKind::Ui, label_font, pill);
+        frame.text(
+            FontKind::Ui,
+            label_font,
+            text_x,
+            base,
+            style.label(),
+            if selected {
+                palette.accent
+            } else {
+                palette.text
+            },
+            text_clip,
+        );
+        push_clipped_hit(hits, pill, clip, HitTarget::SetAppIcon(style));
+    }
+}
+
 fn draw_toggle(
     frame: &mut Painter<'_, '_>,
     control: Rect,

@@ -972,6 +972,9 @@ impl ApplicationHandler<AppEvent> for WispApp {
             return;
         }
         wisp_ui::set_dock_icon_visible(self.session.config.show_dock_icon);
+        wisp_ui::set_app_icon_style(wisp_ui::AppIconStyle::from_id(
+            &self.session.config.app_icon,
+        ));
         let saved_position = if self.session.config.remember_window_position {
             self.session
                 .config

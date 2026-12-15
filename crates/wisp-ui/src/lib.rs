@@ -7,6 +7,7 @@
 #![warn(missing_docs)]
 
 pub mod actions;
+pub mod app_icon;
 mod backend;
 mod cache;
 mod components;
@@ -30,6 +31,7 @@ pub use actions::{
     TodoFilter, ToolKind, UiAction, UpdateAction, UpdateModalMode, UpdateStatusKind, UrlToolAction,
     UrlToolMode,
 };
+pub use app_icon::AppIconStyle;
 pub use backend::{font_catalog, load_font_catalog, FontFamily, ImageView, UiRenderer};
 pub use components::markdown::table::{
     is_cursor_in_markdown_table, markdown_fenced_code_inner_range, markdown_list_or_quote_enter,
@@ -50,4 +52,4 @@ pub use view::{
     TextLines, TextPosition, TextToolView, TimeToolView, TodoBlockView, TodoItemView,
     TypographyOptions, UiModel, UpdateView, UrlToolView, WindowOptions,
 };
-pub use window::{configure_accessory_app, set_dock_icon_visible, Window};
+pub use window::{configure_accessory_app, set_app_icon_style, set_dock_icon_visible, Window};

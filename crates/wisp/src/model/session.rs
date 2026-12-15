@@ -382,6 +382,14 @@ impl PersistentSession {
         }
     }
 
+    /// Persist the selected runtime application icon style identifier.
+    pub fn set_app_icon(&mut self, style_id: &str) {
+        if self.config.app_icon != style_id {
+            self.config.app_icon = style_id.to_owned();
+            self.config_revision += 1;
+        }
+    }
+
     /// Persist whether Wisp checks GitHub Releases automatically in the background.
     pub fn set_auto_check_updates(&mut self, enabled: bool) {
         if self.config.auto_check_updates != enabled {

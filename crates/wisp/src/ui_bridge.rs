@@ -320,6 +320,7 @@ impl<'a> AppView<'a> {
             follow_cursor_screen: config.follow_cursor_screen,
             launch_at_login: config.launch_at_login,
             show_dock_icon: config.show_dock_icon,
+            app_icon: wisp_ui::AppIconStyle::from_id(&config.app_icon),
             auto_check_updates: config.auto_check_updates,
         };
         view.typography = TypographyOptions {

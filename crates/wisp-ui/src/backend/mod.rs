@@ -528,6 +528,11 @@ pub(crate) fn decode_png(
     cpui_render::png::decode(data, max_pixels)
 }
 
+/// Encode an RGBA pixel buffer into a PNG byte vector.
+pub(crate) fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
+    cpui_render::png::encode(width, height, rgba)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

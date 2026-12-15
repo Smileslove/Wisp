@@ -140,6 +140,7 @@ pub(crate) struct FindState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SettingKind {
     Theme,
+    AppIcon,
     Sidebar,
     AlwaysOnTop,
     FollowCursorScreen,
@@ -190,7 +191,7 @@ impl SettingKind {
             | Self::ShowDockIcon
             | Self::AutoCheckUpdates
             | Self::CheckUpdates => SettingsPage::General,
-            Self::Theme | Self::Sidebar | Self::UiFont | Self::UiFontSize => {
+            Self::Theme | Self::AppIcon | Self::Sidebar | Self::UiFont | Self::UiFontSize => {
                 SettingsPage::Appearance
             }
             Self::EditorFont
@@ -244,6 +245,16 @@ pub(crate) fn setting_matches_query(setting: SettingKind, query: &str) -> bool {
             "theme",
         ],
         SettingKind::Sidebar => &["外观", "侧栏", "显示侧栏", "sidebar"],
+        SettingKind::AppIcon => &[
+            "外观",
+            "图标",
+            "应用图标",
+            "液态玻璃",
+            "墨夜",
+            "icon",
+            "liquid glass",
+            "dock",
+        ],
         SettingKind::AlwaysOnTop => &[
             "通用",
             "窗口",
@@ -488,6 +499,7 @@ pub(crate) enum SettingsFocus {
     Page(SettingsPage),
     AppearanceMode(AppearanceMode),
     Theme(PublicThemeMode),
+    AppIcon(crate::AppIconStyle),
     Sidebar,
     AlwaysOnTop,
     FollowCursorScreen,
@@ -868,6 +880,11 @@ impl SettingsState {
         if visible(SettingKind::Sidebar) {
             values.push(SettingsFocus::Sidebar);
         }
+        if visible(SettingKind::AppIcon) {
+            for style in crate::AppIconStyle::ALL {
+                values.push(SettingsFocus::AppIcon(style));
+            }
+        }
         if visible(SettingKind::UiFont) {
             values.push(SettingsFocus::UiFont);
         }
@@ -930,6 +947,7 @@ impl SettingsState {
             SettingsFocus::AppearanceMode(mode) => HitTarget::SetAppearanceMode(mode),
             SettingsFocus::Theme(theme) => HitTarget::SetTheme(theme),
             SettingsFocus::Sidebar => HitTarget::ToggleSidebar,
+            SettingsFocus::AppIcon(style) => HitTarget::SetAppIcon(style),
             SettingsFocus::AlwaysOnTop => {
                 HitTarget::SetAlwaysOnTop(!self.window_options.always_on_top)
             }
@@ -1050,6 +1068,7 @@ impl SettingsState {
             HitTarget::SetAppearanceMode(mode) => SettingsFocus::AppearanceMode(mode),
             HitTarget::SetTheme(theme) => SettingsFocus::Theme(theme),
             HitTarget::ToggleSidebar => SettingsFocus::Sidebar,
+            HitTarget::SetAppIcon(style) => SettingsFocus::AppIcon(style),
             HitTarget::SetAlwaysOnTop(_) => SettingsFocus::AlwaysOnTop,
             HitTarget::SetFollowCursorScreen(_) => SettingsFocus::FollowCursorScreen,
             HitTarget::SetLaunchAtLogin(_) => SettingsFocus::LaunchAtLogin,
@@ -1102,6 +1121,7 @@ impl SettingsState {
         match self.focused {
             SettingsFocus::AppearanceMode(_) | SettingsFocus::Theme(_) => Some(SettingKind::Theme),
             SettingsFocus::Sidebar => Some(SettingKind::Sidebar),
+            SettingsFocus::AppIcon(_) => Some(SettingKind::AppIcon),
             SettingsFocus::AlwaysOnTop => Some(SettingKind::AlwaysOnTop),
             SettingsFocus::FollowCursorScreen => Some(SettingKind::FollowCursorScreen),
             SettingsFocus::LaunchAtLogin => Some(SettingKind::LaunchAtLogin),
@@ -1146,6 +1166,7 @@ impl SettingsState {
                 SettingsPage::Appearance,
                 &[
                     SettingKind::Theme,
+                    SettingKind::AppIcon,
                     SettingKind::Sidebar,
                     SettingKind::UiFont,
                     SettingKind::UiFontSize,

@@ -1020,6 +1020,8 @@ pub enum UiAction {
     SetLaunchAtLogin(bool),
     /// Show or hide the macOS Dock icon and Cmd+Tab entry.
     SetShowDockIcon(bool),
+    /// Switch the runtime application icon style (Default, Liquid Glass, Midnight).
+    SetAppIcon(crate::AppIconStyle),
     /// Enable or disable background update checks on launch (at most once per 24h).
     SetAutoCheckUpdates(bool),
     /// Semantic action for the updater & What's New modal.

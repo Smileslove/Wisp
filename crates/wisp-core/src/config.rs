@@ -119,6 +119,10 @@ pub struct Config {
     #[serde(default)]
     pub show_dock_icon: bool,
 
+    /// Selected runtime application icon style (`default`, `liquid_glass`, `midnight`)
+    #[serde(default = "default_app_icon")]
+    pub app_icon: String,
+
     /// Persisted open document tab IDs in display order for session restoration
     #[serde(default)]
     pub open_tab_ids: Vec<String>,
@@ -189,6 +193,7 @@ impl Default for Config {
             follow_cursor_screen: true,
             launch_at_login: false,
             show_dock_icon: false,
+            app_icon: default_app_icon(),
             open_tab_ids: Vec::new(),
             last_cursor_line: 0,
             last_cursor_column: 0,
@@ -328,6 +333,10 @@ fn default_ui_font_size() -> u32 {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_app_icon() -> String {
+    "default".to_owned()
 }
 
 #[cfg(test)]

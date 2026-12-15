@@ -131,6 +131,14 @@ pub fn configure_accessory_app() {
     set_dock_icon_visible(false);
 }
 
+/// Apply the selected runtime application icon style (macOS Dock & Cmd+Tab icon).
+pub fn set_app_icon_style(style: crate::AppIconStyle) {
+    #[cfg(target_os = "macos")]
+    macos::set_app_icon_style(style);
+    #[cfg(not(target_os = "macos"))]
+    let _ = style;
+}
+
 /// Return whether a window rectangle has enough overlap with at least one
 /// monitor to remain reachable by the user.
 pub fn position_is_visible_on_monitors(
@@ -354,11 +362,11 @@ mod macos {
     use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
     use objc2::{sel, Encode, MainThreadMarker};
     use objc2_app_kit::{
-        NSApplication, NSApplicationActivationPolicy, NSEvent, NSFloatingWindowLevel,
+        NSApplication, NSApplicationActivationPolicy, NSEvent, NSFloatingWindowLevel, NSImage,
         NSNormalWindowLevel, NSScreen, NSTitlebarSeparatorStyle, NSToolbar, NSView, NSWindow,
         NSWindowCollectionBehavior, NSWindowToolbarStyle,
     };
-    use objc2_foundation::{ns_string, NSPoint, NSRect, NSSize};
+    use objc2_foundation::{ns_string, NSData, NSPoint, NSRect, NSSize};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use std::ffi::CString;
     use winit::window::Window as WinitWindow;
@@ -377,6 +385,21 @@ mod macos {
         if visible {
             #[allow(deprecated)]
             app.activateIgnoringOtherApps(true);
+        }
+    }
+
+    pub(super) fn set_app_icon_style(style: crate::AppIconStyle) {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let png = crate::app_icon::render_app_icon_png(style, 256);
+        let data = NSData::with_bytes(&png);
+        if let Some(image) = NSImage::initWithData(mtm.alloc(), &data) {
+            let app = NSApplication::sharedApplication(mtm);
+            // SAFETY: `image` is a valid retained `NSImage` on the main thread.
+            unsafe {
+                app.setApplicationIconImage(Some(&image));
+            }
         }
     }
 

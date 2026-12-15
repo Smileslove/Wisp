@@ -564,6 +564,12 @@ impl WispApp {
                     window.request_focus();
                 }
             }
+            UiAction::SetAppIcon(style) => {
+                self.session.set_app_icon(style.as_id());
+                if self.window.is_some() {
+                    wisp_ui::set_app_icon_style(style);
+                }
+            }
             UiAction::SetAutoCheckUpdates(enabled) => {
                 self.session.set_auto_check_updates(enabled);
             }
