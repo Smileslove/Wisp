@@ -142,11 +142,14 @@ impl LineCharCursor {
     }
 
     fn map(&mut self, line_index: usize, span: LineSpan, text: &str, abs_byte: usize) -> usize {
-        let local_byte = abs_byte
+        let mut local_byte = abs_byte
             .saturating_sub(span.start)
             .min(span.content_end - span.start);
         if span.is_ascii {
             return local_byte;
+        }
+        while local_byte > 0 && !text.is_char_boundary(span.start + local_byte) {
+            local_byte -= 1;
         }
         if self.line_index != line_index || local_byte < self.byte_offset {
             self.line_index = line_index;

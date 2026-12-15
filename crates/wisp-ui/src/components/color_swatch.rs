@@ -136,9 +136,10 @@ fn parse_hex_color(rest: &[u8]) -> Option<(usize, Color)> {
 }
 
 fn parse_rgb_fn(rest: &str) -> Option<(usize, Color)> {
-    let prefix_len = if rest.len() >= 5 && rest[..5].eq_ignore_ascii_case("rgba(") {
+    let bytes = rest.as_bytes();
+    let prefix_len = if bytes.len() >= 5 && bytes[..5].eq_ignore_ascii_case(b"rgba(") {
         5
-    } else if rest.len() >= 4 && rest[..4].eq_ignore_ascii_case("rgb(") {
+    } else if bytes.len() >= 4 && bytes[..4].eq_ignore_ascii_case(b"rgb(") {
         4
     } else {
         return None;
@@ -220,5 +221,13 @@ mod tests {
     #[test]
     fn rejects_identifiers_and_invalid_channels() {
         assert!(scan_line_colors("foo#fff rgb(300, 0, 0) #12345").is_empty());
+    }
+
+    #[test]
+    fn handles_multibyte_utf8_near_r_without_panicking() {
+        let line = "rust的(测试) r的 rgb的(1,2,3) rgba(10, 20, 30, 1)";
+        let swatches = scan_line_colors(line);
+        assert_eq!(swatches.len(), 1);
+        assert_eq!(swatches[0].color, Color::hex(0x0a141e));
     }
 }

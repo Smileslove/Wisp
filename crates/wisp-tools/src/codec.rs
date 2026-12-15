@@ -140,13 +140,19 @@ pub fn unicode_unescape(input: &str) -> Result<String> {
             if i + 6 > bytes.len() {
                 bail!("Unicode 转义序列不完整");
             }
-            let code = parse_hex_u16(&input[i + 2..i + 6])?;
+            let hex = input
+                .get(i + 2..i + 6)
+                .ok_or_else(|| anyhow!("无效的 Unicode 十六进制转义序列"))?;
+            let code = parse_hex_u16(hex)?;
             i += 6;
             if (0xD800..=0xDBFF).contains(&code) {
                 if i + 6 > bytes.len() || &bytes[i..i + 2] != b"\\u" {
                     bail!("缺少低位代理项（UTF-16 surrogate pair）");
                 }
-                let low = parse_hex_u16(&input[i + 2..i + 6])?;
+                let low_hex = input
+                    .get(i + 2..i + 6)
+                    .ok_or_else(|| anyhow!("无效的低位代理项十六进制转义序列"))?;
+                let low = parse_hex_u16(low_hex)?;
                 if !(0xDC00..=0xDFFF).contains(&low) {
                     bail!("无效的低位代理项 `\\u{low:04x}`");
                 }
@@ -618,6 +624,13 @@ mod tests {
         let escaped = unicode_escape(original);
         assert_eq!(escaped, r"Hello \u4e2d\u6587 \ud83d\ude80!");
         assert_eq!(unicode_unescape(&escaped).expect("unescape"), original);
+    }
+
+    #[test]
+    fn unicode_unescape_rejects_multibyte_utf8_after_escape_without_panicking() {
+        assert!(unicode_unescape(r"\u中文").is_err());
+        assert!(unicode_unescape(r"\u12中文").is_err());
+        assert!(unicode_unescape(r"\ud83d\u中文").is_err());
     }
 
     #[test]

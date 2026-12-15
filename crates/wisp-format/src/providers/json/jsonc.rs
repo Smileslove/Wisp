@@ -588,5 +588,9 @@ impl<'a> Parser<'a> {
 }
 
 fn char_offset(input: &str, byte_offset: usize) -> usize {
-    input[..byte_offset.min(input.len())].chars().count()
+    let mut end = byte_offset.min(input.len());
+    while end > 0 && !input.is_char_boundary(end) {
+        end -= 1;
+    }
+    input[..end].chars().count()
 }
