@@ -15,7 +15,7 @@
 <p align="center">
   <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-1.92%2B-orange?style=flat-square&logo=rust" alt="Rust 1.92+" /></a>
   <img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux-blue?style=flat-square" alt="Cross Platform" />
-  <a href="THIRD_PARTY_NOTICES.md"><img src="https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-green?style=flat-square" alt="License" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--or--later-green?style=flat-square" alt="License: GPL-3.0-or-later" /></a>
   <a href="https://github.com/smileslove"><img src="https://img.shields.io/badge/Crafted%20by-smileslove-f472b6?style=flat-square&logo=github" alt="Author smileslove" /></a>
 </p>
 
@@ -23,7 +23,7 @@
 
 **Wisp** is a local-first, keyboard-first native desktop workbench built for developers. It lives quietly in your menu bar / system tray and appears instantly over any desktop or fullscreen Space with a global shortcut; unpinned windows behave naturally across multi-monitor setups without vanishing when you click another screen, and the top-right pin keeps Wisp floating always on top.
 
-Unlike traditional note-taking apps, Wisp is designed around fragmented developer workflows: **multi-language code blocks inside a single note, structured time-grouped Todo blocks, live inline Math blocks, built-in zero-dependency offline code formatting across 15 languages, 6 curated themes with Follow System mode, and an 8-utility Developer Toolbox (Pro Text Diff, JSON Workbench, Text Processing, Codec & Hash, Time & Cron, JWT, URL, Regex)** — all rendered natively in pure Rust with zero Electron, fast startup, and minimal memory footprint.
+Unlike traditional note-taking apps, Wisp is designed around fragmented developer workflows: **multi-language code blocks inside a single note, uniform-height Markdown live preview with pure-Rust Mermaid diagrams, structured time-grouped Todo blocks, live inline Math blocks, built-in zero-dependency offline code formatting across 15 languages, 6 curated themes & 6 original switchable app icons, and an 8-utility Developer Toolbox (Pro Text Diff, JSON Workbench, Text Processing, Codec & Hash, Time & Cron, JWT, URL, Regex with lookaround/backreference support)** — all rendered natively in pure Rust with zero Electron, fast startup, and minimal memory footprint.
 
 ---
 
@@ -72,8 +72,13 @@ Unlike traditional note-taking apps, Wisp is designed around fragmented develope
   * Native OS window theme synchronization, double-click empty titlebar to maximize/restore, single-instance file lock with IPC wake-up, launch-at-login support, and automatic session restore.
 
 * **Multi-Block Mixed-Language Notes**
-  * Each note is composed of seamless vertical blocks — assign a language per block or leave it on `Auto` for automatic detection (**31 languages** detected via a three-stage funnel engine, plus **83 languages** for syntax highlighting powered by whole-block `limn-hl` caching with bounded lazy fallback).
-  * Compact zero-gap block layout with inline color swatches (`#hex` / `rgb()`), optional boundary whitespace markers, caret blink toggle, rainbow brackets, matching bracket highlight, same-word selection highlight, CJK/Latin word boundaries, line & block commenting (`⌘/` / `⇧⌥A`), paragraph jump/select (`⌥[` / `⌥]`), multiline & tab-preserving Find/Replace, top-bar & sidebar drag-to-reorder (with wheel tab switching), status-bar selection line/char counts, font zoom, block context menus, folding, one-click copy, quick delete, cross-block navigation, two-stage Select All, adaptive line numbers, and word wrap.
+  * Each note is composed of seamless vertical blocks — assign a language per block or leave it on `Auto` for automatic detection (**31 languages** detected via a three-stage funnel engine, plus **83+ languages** for syntax highlighting powered by whole-block `limn-hl` / `winc-syntax` caching).
+  * Compact zero-gap block layout with clickable inline color swatches & floating **HSVA Color Picker** (`#hex` / `rgb()` / `rgba()`), lexical **rainbow brackets** (toggleable in Settings), invisible control character badges (`ZWSP` / `BOM` / `NBSP` / `BIDI`), optional boundary whitespace markers, contextual `Tab` alignment, consecutive delete undo coalescing, pinned tabs, `↑`/`↓` search history, caret blink toggle, matching bracket & same-word highlight, CJK/Latin word boundaries, line & block commenting (`⌘/` / `⇧⌥A`), paragraph jump/select (`⌥[` / `⌥]`), multiline Find/Replace, top-bar & sidebar drag-to-reorder (with wheel tab switching & double-click inline rename), font zoom, folding, one-click copy, and two-stage Select All.
+
+* **Uniform-Height Markdown Live Preview & Pure-Rust Mermaid Diagrams**
+  * Real-time Markdown rich preview aligned to the editor's uniform line-height grid: `H1`–`H6` rounded badges, clickable task checkboxes, direct table cell editing with column sorting (`↑`/`↓`) and row/column mutations, fenced code block copy button with `✓` feedback, read-only preview lock, `⌘F` find highlighting, GFM `:emoji:` shortcodes, and scroll position memory.
+  * **Pure-Rust Native Mermaid Rendering**: Renders `flowchart`, `stateDiagram`, `sequenceDiagram`, `pie`, `classDiagram`, `erDiagram`, `mindmap`, `gitGraph`, and `gantt` directly on CPU with zero WebView — click any diagram to edit source and move away to preview.
+  * **Smart Markdown Clipboard & Editing**: Pasting rich HTML automatically converts to clean Markdown (`⌘⇧V` / `Ctrl+Shift+V` for plain text); pasting screenshots embeds inline Base64 PNG images with live preview; smart Enter continues and exits lists, tasks, and blockquotes cleanly.
 
 * **Structured Time-Grouped Todo Blocks (`Todo`)**
   * Create a dedicated todo block via `+ 待办块` or switch any block to `Todo` — tasks are automatically grouped by creation date into **Today / Yesterday / Earlier** with completed items sinking to the bottom.
@@ -87,8 +92,8 @@ Unlike traditional note-taking apps, Wisp is designed around fragmented develope
     * **Markup**: XML, HTML, SVG
     * **Stylesheets**: CSS, SCSS, Less
 
-* **6 Curated Themes & Follow System Appearance**
-  * Token-derived theme architecture shipping **3 Light themes** (`Light`, `Paper`, `Mist`) and **3 Dark themes** (`Dark`, `Charcoal`, `Slate`), with **Follow System / Light / Dark** appearance modes and live mini window preview cards in Settings.
+* **6 Curated Themes, Follow System Appearance & 6 Original App Icons**
+  * Token-derived theme architecture shipping **3 Light themes** (`Light`, `Paper`, `Mist`) and **3 Dark themes** (`Dark`, `Charcoal`, `Slate`), with **Follow System / Light / Dark** appearance modes, live mini window preview cards, and 6 original Wisp app icon styles switchable live in **Settings → Appearance**.
 
 * **Pure-Rust Live Math Blocks**
   * Switch any block to `Math` to evaluate line-by-line expressions with variable bindings, unit conversions (bytes / time), radix literals, and common math functions — with live inline results on the right.
@@ -101,10 +106,10 @@ Unlike traditional note-taking apps, Wisp is designed around fragmented develope
   * **Time & Cron**: Unix timestamp ↔ local date conversion and Cron schedule trigger preview.
   * **JWT Inspector**: Offline Header / Payload decoding and expiration inspection.
   * **URL Parser**: Interactive path and query parameter breakdown (with JSON view).
-  * **Regex Tester**: Live match highlighting, capture group inspection, and replacement preview.
+  * **Regex Tester**: Live match highlighting, capture group inspection, replacement preview, and automatic `fancy-regex` fallback for lookarounds (`(?=...)`, `(?<=...)`) and backreferences (`\1`).
 
 * **Local-First & Atomic Persistence**
-  * All notes and settings live in your local application data directory, written atomically per block on a background thread. No accounts, no cloud lock-in.
+  * All notes and settings live in your local application data directory, written atomically per block on a background thread, with bounded automatic panic logging (`crash.log`). No accounts, no cloud lock-in.
 
 ---
 
@@ -121,7 +126,7 @@ Unlike traditional note-taking apps, Wisp is designed around fragmented develope
 
 ### Prebuilt Releases & Automated Packaging
 
-Pushing a semantic version tag matching `Cargo.toml` (e.g. `git tag v0.2.2 && git push origin v0.2.2`) triggers GitHub Actions [release.yml](.github/workflows/release.yml) to build and publish three-platform archives with `SHA256SUMS.txt` and `latest.json`:
+Pushing a semantic version tag matching `Cargo.toml` (e.g. `git tag v0.3.0 && git push origin v0.3.0`) triggers GitHub Actions [release.yml](.github/workflows/release.yml) to build and publish three-platform archives with `SHA256SUMS.txt` and `latest.json`:
 
 * **macOS (Apple Silicon / Intel)**: `Wisp-v<ver>-macos-arm64.dmg` / `.zip`, `Wisp-v<ver>-macos-x86_64.dmg` / `.zip`
 * **Windows (x64)**: `Wisp-v<ver>-windows-x86_64.zip` (includes `Wisp.exe`)
@@ -172,6 +177,7 @@ cargo run -p wisp -- --preview target/preview-appearance.png --scene settings-ap
 | New block | `⌘↵` / `⌘⇧N` | `Ctrl+Enter` / `Ctrl+Shift+N` |
 | Toggle line comment | `⌘/` | `Ctrl+/` |
 | Toggle block comment | `⇧⌥A` | `Shift+Alt+A` |
+| Paste as plain text | `⌘⇧V` | `Ctrl+Shift+V` |
 | Jump / select by paragraph | `⌥[` / `⌥]` (`⇧⌥[` / `⇧⌥]`) | `Alt+[` / `Alt+]` (`Shift+Alt+[` / `]`) |
 | Format current block / selection | `⇧⌥F` | `Shift+Alt+F` |
 | Zoom editor font in / out / reset | `⌘=` / `⌘-` / `⌘0` | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |

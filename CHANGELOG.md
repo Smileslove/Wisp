@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-16
+
+### Added
+- **Uniform-Height Markdown Live Preview & In-Place Editing**: Added real-time Markdown rich preview with uniform line-height grid alignment, crisp `H1`–`H6` heading badges, clickable task checkboxes, direct table cell editing with column sorting (`↑`/`↓`) and quick row/column insertion & deletion, fenced code block copy button with in-place `✓` feedback, read-only preview lock toggle, two-stage `⌘A` selection (code block body → full block → whole note), `⌘F` find highlighting in preview, and cross-document / preview-source scroll position memory.
+- **Pure-Rust Native Mermaid Diagrams**: Added zero-WebView CPU vector rendering for ```` ```mermaid ```` code blocks inside Markdown live preview — supporting `flowchart`, `stateDiagram`, `sequenceDiagram`, `pie`, `classDiagram`, `erDiagram`, `mindmap`, `gitGraph`, and `gantt`. Click any diagram to reveal editable source; move the caret away to restore the rendered graphic.
+- **Markdown Clipboard & Authoring Boost**: Pasting rich HTML from browsers or docs into a Markdown block automatically converts it to clean Markdown (`⌘⇧V` / `Ctrl+Shift+V` pastes plain text); pasting screenshots encodes them as bounded inline PNG Base64 Data URIs with live Base64 image preview; added smart Enter continuation for lists, tasks, and quotes in both preview and source modes, plus GFM `:emoji:` shortcode rendering.
+- **Interactive Inline Color Picker**: Clicking any inline `#hex`, `rgb()`, or `rgba()` swatch opens a floating HSVA color picker popover (SV gradient pad, Hue rainbow slider, Alpha checkerboard slider, presets, and HEX/RGB/RGBA format switch) that writes back to source as a single undoable edit.
+- **Pinned Tabs, Shared Search History & 6 Original App Icons**: Added pinned document tabs (grouped left, protected from Close Others / Close to Right), `↑`/`↓` search & find history with draft preservation, and 6 original Wisp app icon palettes (folded note page + 4-point spark) switchable live in **Settings → Appearance** (macOS Dock & Cmd+Tab updated immediately).
+- **Editor & Tooling Refinements**: Added contextual `Tab` alignment at line start, consecutive `Backspace`/`Delete` undo coalescing, an invisible control character badge toggle (`ZWSP`, `BOM`, `NBSP`, `BIDI`, etc.), block-wide lexical rainbow brackets with a Settings toggle, `fancy-regex` fallback in the Regex Tester for lookarounds (`(?=...)`, `(?<=...)`) and backreferences (`\1`), and bounded automatic panic logging to `crash.log`.
+
+### Changed
+- **License Switched to `GPL-3.0-or-later`**: Re-licensed Wisp to `GPL-3.0-or-later`, synchronized vendored WinC crates (`winc-core`, `winc-syntax`, `winc-emoji`) to upstream `9d838c06` (adding 50+ `limn-hl` grammars, incremental cache fixes, and wide-char advance layout fixes), and upgraded `cpui-render` to `0.3.0`.
+
+### Fixed
+- **macOS Space Switching**: Replaced `CanJoinAllSpaces` with `MoveToActiveSpace` so switching macOS Spaces or displays never unexpectedly pulls Wisp along, while the global hotkey still summons Wisp cleanly to the active Space.
+- **Multi-Byte UTF-8 Slicing Hardening**: Fixed a multi-byte UTF-8 boundary panic in inline color swatch scanning (`color_swatch.rs`) and `unicode_unescape` (`wisp-tools/src/codec.rs`), and added boundary guards across syntax highlighting and JSONC formatting.
+
 ## [0.2.2] - 2026-12-12
 
 ### Added
