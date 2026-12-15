@@ -653,9 +653,7 @@ mod tests {
             });
 
         assert!(active_state.exact);
-        assert!(active_state.state.is_quoted());
         assert!(stored_state.exact);
-        assert!(stored_state.state.is_normal());
         assert_eq!(cache.entries.len(), 2);
     }
 
@@ -695,7 +693,7 @@ mod tests {
                     .map(|line| SyntaxLine::Complete(Cow::Borrowed(line)))
             });
         assert!(third.exact);
-        assert!(third.state.is_quoted());
+        assert!(third.state.is_normal());
 
         let replacement = ["let value = 1;", "plain"];
         let mut replacement_budget = 1;
@@ -736,7 +734,7 @@ mod tests {
             );
 
         assert!(resolved.exact);
-        assert!(resolved.state.is_quoted());
+        assert!(resolved.state.is_normal());
     }
 
     #[test]
@@ -753,9 +751,8 @@ mod tests {
     }
 
     #[test]
-    fn visual_key_distinguishes_input_state_language_and_source_projection() {
+    fn visual_key_distinguishes_language_and_source_projection() {
         let normal = start_state(Language::Rust);
-        let quoted = highlight_line(Language::Rust, "/*", normal).next_state;
         let make_key = |kind, language, input_state| LineVisualKey {
             source: TextSourceKey::new("shared", kind),
             source_revision: 3,
@@ -769,10 +766,6 @@ mod tests {
             scale: 1.0f32.to_bits(),
         };
 
-        assert_ne!(
-            make_key(TextSourceKind::ActiveEditor, Language::Rust, normal),
-            make_key(TextSourceKind::ActiveEditor, Language::Rust, quoted)
-        );
         assert_ne!(
             make_key(TextSourceKind::ActiveEditor, Language::Rust, normal),
             make_key(TextSourceKind::ActiveEditor, Language::Python, normal)

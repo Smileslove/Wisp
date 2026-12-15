@@ -1,10 +1,16 @@
-//! 光标移动：按字素、按词、按行，上下移动时保持目标显示列。
+//! 光标移动：按字素、按词、按行、按段落，上下移动时保持目标显示列。
 //!
 //! 位置都是 `char` 偏移，行号从 0 起。
+
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::text::{CellLayout, Lines, leading_whitespace};
+
+mod paragraph;
+
+pub use paragraph::{is_blank_line, paragraph_edge, paragraph_line};
 
 /// 查找字素边界时向前或向后最多读取的字符数（字符）。
 ///
@@ -77,30 +83,106 @@ pub fn snap_to_grapheme(text: &impl Lines, pos: usize) -> usize {
     }
 }
 
+/// 按词移动与选词时字符所属的类别；连续的同类字符算一个词。
+///
+/// 汉字、平假名、片假名、谚文各自成类，与拉丁字母和数字分开；全角标点属于标点。不按词典分词，
+/// 连续的汉字算一个词。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Class {
+pub enum WordClass {
     /// 空白字符。
     Space,
-    /// 单词字符：字母、数字和 `_`。
-    Word,
-    /// 除空白和单词字符以外的字符。
+    /// 标点与符号：空白和文字以外的字符，包括全角标点与 emoji。
     Punct,
+    /// 字母、数字和 `_`，汉字、假名、谚文除外。
+    Word,
+    /// 汉字，包括 `々`、`〇`。
+    Han,
+    /// 平假名。
+    Hiragana,
+    /// 片假名，包括长音符 `ー` 与半角片假名。
+    Katakana,
+    /// 谚文。
+    Hangul,
 }
 
-/// 返回字符所属的类别：空白、单词字符（字母、数字、`_`）或标点。
-fn class_of(c: char) -> Class {
-    if c.is_whitespace() {
-        Class::Space
-    } else if c.is_alphanumeric() || c == '_' {
-        Class::Word
-    } else {
-        Class::Punct
+impl WordClass {
+    /// 是否属于词，即空白和标点以外的类别。
+    pub fn is_word(self) -> bool {
+        !matches!(self, Self::Space | Self::Punct)
     }
 }
 
-/// 返回 `pos` 向左移动一个词后的位置：先跳过空白，再跳过同一类字符。
+/// 默认的 ASCII 分词符集合（与 VS Code `editor.wordSeparators` 默认值及内置规则一致）。
+pub const DEFAULT_WORD_SEPARATORS: &str = "`~!@#$%^&*()-=+[{]}\\|;:'\",.<>/?";
+
+/// 是否启用了自定义分词符（`editor.wordSeparators`）。
+static CUSTOM_SEPARATORS: AtomicBool = AtomicBool::new(false);
+/// 自定义模式下各 ASCII 字符是否为分词符（`WordClass::Punct`）。
+static ASCII_SEPARATORS: [AtomicBool; 128] = [const { AtomicBool::new(false) }; 128];
+
+/// 设置自定义分词符集合；传入 `None` 或空字符串时恢复内置分词规则。
 ///
-/// 在行首时等同于 [`prev_grapheme`]，即跳到上一行行末。
+/// 空白字符始终归为 [`WordClass::Space`]；非 ASCII 标点与中日韩文字保留既有边界规则，
+/// 避免直接粘贴纯 ASCII 分词符字符串时破坏中文等语言的分词体验。
+pub fn set_word_separators(separators: Option<&str>) {
+    let Some(separators) = separators.filter(|s| !s.is_empty()) else {
+        CUSTOM_SEPARATORS.store(false, Ordering::Release);
+        return;
+    };
+    let mut table = [false; 128];
+    for ch in separators.chars() {
+        if ch.is_ascii() && !ch.is_whitespace() {
+            table[ch as usize] = true;
+        }
+    }
+    for (slot, flag) in ASCII_SEPARATORS.iter().zip(table) {
+        slot.store(flag, Ordering::Relaxed);
+    }
+    CUSTOM_SEPARATORS.store(true, Ordering::Release);
+}
+
+/// 返回字符 `c` 按词移动时所属的类别。
+///
+/// 各类文字的码位区间依据 Unicode 的区块划分（`Blocks.txt`），只对字母和数字生效，区块中的标点
+/// 仍属于标点。
+pub fn word_class(c: char) -> WordClass {
+    if c.is_whitespace() {
+        return WordClass::Space;
+    }
+    if CUSTOM_SEPARATORS.load(Ordering::Acquire) {
+        if c.is_ascii() {
+            return if ASCII_SEPARATORS[c as usize].load(Ordering::Relaxed) {
+                WordClass::Punct
+            } else {
+                WordClass::Word
+            };
+        }
+    } else if c.is_ascii_alphanumeric() || c == '_' {
+        return WordClass::Word;
+    }
+    if !c.is_alphanumeric() {
+        return WordClass::Punct;
+    }
+    match u32::from(c) {
+        0x3005
+        | 0x3007
+        | 0x3021..=0x3029
+        | 0x3038..=0x303B
+        | 0x3400..=0x4DBF
+        | 0x4E00..=0x9FFF
+        | 0xF900..=0xFAFF
+        | 0x20000..=0x3FFFF => WordClass::Han,
+        0x3040..=0x309F => WordClass::Hiragana,
+        0x30A0..=0x30FF | 0x31F0..=0x31FF | 0xFF66..=0xFF9F => WordClass::Katakana,
+        0x1100..=0x11FF | 0x3130..=0x318F | 0xA960..=0xA97F | 0xAC00..=0xD7FF => WordClass::Hangul,
+        _ => WordClass::Word,
+    }
+}
+
+/// 返回 `pos` 向左移动一个词后的位置：先跳过空白，再跳过同一类字符，停在词首。
+///
+/// 类别见 [`WordClass`]。跳过空白后紧邻的是单个标点、且标点左侧紧邻词时，连同该词一起跳过，
+/// 停在词首。在行首时等同于 [`prev_grapheme`]，即跳到上一行行末。
 pub fn prev_word(text: &impl Lines, pos: usize) -> usize {
     let (line, col) = text.pos_to_line_col(pos);
 
@@ -109,17 +191,30 @@ pub fn prev_word(text: &impl Lines, pos: usize) -> usize {
     }
 
     let content = text.line_content(line);
-    let mut chars = content.slice().chars_at(col).reversed().peekable();
+    let slice = content.slice();
+    let mut chars = slice.chars_at(col).reversed().peekable();
     let mut i = col;
 
-    while chars.next_if(|&c| class_of(c) == Class::Space).is_some() {
+    while chars
+        .next_if(|&c| word_class(c) == WordClass::Space)
+        .is_some()
+    {
         i -= 1;
     }
 
     if let Some(&c) = chars.peek() {
-        let class = class_of(c);
+        let mut class = word_class(c);
 
-        while chars.next_if(|&c| class_of(c) == class).is_some() {
+        if class == WordClass::Punct && i >= 2 {
+            let beyond = word_class(slice.char(i - 2));
+            if beyond.is_word() {
+                chars.next();
+                i -= 1;
+                class = beyond;
+            }
+        }
+
+        while chars.next_if(|&c| word_class(c) == class).is_some() {
             i -= 1;
         }
     }
@@ -127,30 +222,45 @@ pub fn prev_word(text: &impl Lines, pos: usize) -> usize {
     text.line_start(line) + i
 }
 
-/// 返回 `pos` 向右移动一个词后的位置：先跳过当前字符所属类别的字符，再跳过空白。
+/// 返回 `pos` 向右移动一个词后的位置：先跳过空白，再跳过同一类字符，停在词尾。
 ///
-/// 在行末时等同于 [`next_grapheme`]，即跳到下一行行首。
+/// 类别见 [`WordClass`]。跳过空白后紧邻的是单个标点、且标点右侧紧邻词时，连同该词一起跳过，
+/// 停在词尾。行中其后只有空白时停在行末。在行末时等同于 [`next_grapheme`]，即跳到下一行行首。
 pub fn next_word(text: &impl Lines, pos: usize) -> usize {
     let (line, col) = text.pos_to_line_col(pos);
     let content = text.line_content(line);
     let slice = content.slice();
+    let len = slice.len_chars();
 
-    if col >= slice.len_chars() {
+    if col >= len {
         return next_grapheme(text, pos);
     }
 
-    let class = class_of(slice.char(col));
     let mut chars = slice.chars_at(col).peekable();
     let mut i = col;
 
-    if class != Class::Space {
-        while chars.next_if(|&c| class_of(c) == class).is_some() {
-            i += 1;
-        }
+    while chars
+        .next_if(|&c| word_class(c) == WordClass::Space)
+        .is_some()
+    {
+        i += 1;
     }
 
-    while chars.next_if(|&c| class_of(c) == Class::Space).is_some() {
-        i += 1;
+    if let Some(&c) = chars.peek() {
+        let mut class = word_class(c);
+
+        if class == WordClass::Punct && i + 1 < len {
+            let beyond = word_class(slice.char(i + 1));
+            if beyond.is_word() {
+                chars.next();
+                i += 1;
+                class = beyond;
+            }
+        }
+
+        while chars.next_if(|&c| word_class(c) == class).is_some() {
+            i += 1;
+        }
     }
 
     text.line_start(line) + i
@@ -158,8 +268,8 @@ pub fn next_word(text: &impl Lines, pos: usize) -> usize {
 
 /// 返回双击选词的位置范围 `(起点, 终点)`，终点不含。
 ///
-/// 范围是包含 `pos` 的同类字符区间。`pos` 紧跟在单词字符之后、且当前字符不是单词字符时，选中
-/// 左侧的词。
+/// 范围是包含 `pos` 的同类字符区间（类别见 [`WordClass`]）。`pos` 紧跟在词之后、且当前字符
+/// 不属于词时，选中左侧的词。
 pub fn word_at(text: &impl Lines, pos: usize) -> (usize, usize) {
     let (line, col) = text.pos_to_line_col(pos);
     let content = text.line_content(line);
@@ -171,21 +281,21 @@ pub fn word_at(text: &impl Lines, pos: usize) -> (usize, usize) {
         return (base, base);
     }
 
-    let at_word_end = col > 0 && class_of(slice.char(col - 1)) == Class::Word;
-    let at = if col == len || (at_word_end && class_of(slice.char(col)) != Class::Word) {
+    let at_word_end = col > 0 && word_class(slice.char(col - 1)).is_word();
+    let at = if col == len || (at_word_end && !word_class(slice.char(col)).is_word()) {
         col - 1
     } else {
         col
     };
-    let class = class_of(slice.char(at));
+    let class = word_class(slice.char(at));
     let before = slice
         .chars_at(at)
         .reversed()
-        .take_while(|&c| class_of(c) == class)
+        .take_while(|&c| word_class(c) == class)
         .count();
     let after = slice
         .chars_at(at)
-        .take_while(|&c| class_of(c) == class)
+        .take_while(|&c| word_class(c) == class)
         .count();
 
     (base + at - before, base + at + after)

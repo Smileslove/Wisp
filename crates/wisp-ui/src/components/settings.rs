@@ -571,6 +571,7 @@ fn draw_body(
                         SettingKind::MarkdownLivePreview,
                         SettingKind::BoundaryWhitespace,
                         SettingKind::ControlCharacters,
+                        SettingKind::RainbowBrackets,
                         SettingKind::CaretBlink,
                     ],
                     metrics,
@@ -676,6 +677,7 @@ fn draw_search_results(
                 SettingKind::MarkdownLivePreview,
                 SettingKind::BoundaryWhitespace,
                 SettingKind::ControlCharacters,
+                SettingKind::RainbowBrackets,
                 SettingKind::CaretBlink,
             ][..],
         ),
@@ -909,6 +911,10 @@ fn draw_setting_row(
             "显示不可见控制字符",
             std::borrow::Cow::Borrowed("高亮标出零宽空格、BOM、NBSP 等隐形控制符"),
         ),
+        SettingKind::RainbowBrackets => (
+            "彩虹括号",
+            std::borrow::Cow::Borrowed("按嵌套层级为配对括号着色，并标红未闭合括号"),
+        ),
         SettingKind::CaretBlink => (
             "光标闪烁",
             std::borrow::Cow::Borrowed("关闭后编辑光标保持静态常亮"),
@@ -928,6 +934,7 @@ fn draw_setting_row(
         | SettingKind::MarkdownLivePreview
         | SettingKind::BoundaryWhitespace
         | SettingKind::ControlCharacters
+        | SettingKind::RainbowBrackets
         | SettingKind::CaretBlink => metrics.scale(40.0),
         SettingKind::UiFont | SettingKind::EditorFont => metrics.scale(176.0),
         SettingKind::UiFontSize | SettingKind::EditorFontSize => metrics.scale(98.0),
@@ -1188,6 +1195,17 @@ fn draw_setting_row(
             state.settings.options.show_control_characters,
             state.settings.keyboard && state.settings.focused == SettingsFocus::ControlCharacters,
             HitTarget::SetControlCharacters(!state.settings.options.show_control_characters),
+            palette,
+            clip,
+            hits,
+        ),
+        SettingKind::RainbowBrackets => draw_toggle(
+            frame,
+            control,
+            metrics,
+            state.settings.options.rainbow_brackets,
+            state.settings.keyboard && state.settings.focused == SettingsFocus::RainbowBrackets,
+            HitTarget::SetRainbowBrackets(!state.settings.options.rainbow_brackets),
             palette,
             clip,
             hits,

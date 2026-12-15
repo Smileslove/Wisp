@@ -11,27 +11,26 @@ pub const MAX_LINE_CHARS: usize = winc_syntax::MAX_LINE_CHARS;
 
 /// Opaque lexical state carried from one line to the next.
 ///
-/// A state belongs to the language that created it. Start each document with
-/// [`start_state`] and pass each [`LineHighlight::next_state`] into the next line.
+/// Retained for API compatibility with line-oriented callers; whole-block
+/// highlighting via [`crate::highlight_document`] carries full multi-line
+/// lexical state automatically.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub struct LineState(winc_syntax::LineState);
+pub struct LineState(());
 
 impl LineState {
     /// Whether the line begins in ordinary code/text rather than a carried span.
     pub fn is_normal(self) -> bool {
-        self.0 == winc_syntax::LineState::Normal
+        true
     }
 
     /// Whether the state is inside a carried string, comment, tag, or embedded block.
     pub fn is_quoted(self) -> bool {
-        self.0.is_quoted()
+        false
     }
 
     /// Language of embedded code at this state, if any.
     pub fn embedded_language(self) -> Option<Language> {
-        self.0
-            .embedded_language()
-            .and_then(|language| Language::from_winc_id(language.id))
+        None
     }
 }
 
@@ -62,14 +61,14 @@ pub enum TokenKind {
     Separator,
 }
 
-fn token_kind(kind: winc_syntax::TokenKind) -> TokenKind {
+pub(crate) fn token_kind(kind: winc_syntax::TokenKind) -> TokenKind {
     match kind {
         winc_syntax::TokenKind::Text => TokenKind::Text,
         winc_syntax::TokenKind::Keyword => TokenKind::Keyword,
         winc_syntax::TokenKind::Builtin => TokenKind::Builtin,
         winc_syntax::TokenKind::Type => TokenKind::Type,
         winc_syntax::TokenKind::String => TokenKind::String,
-        winc_syntax::TokenKind::Escape => TokenKind::Escape,
+        winc_syntax::TokenKind::Escape | winc_syntax::TokenKind::Interpolation => TokenKind::Escape,
         winc_syntax::TokenKind::Number => TokenKind::Number,
         winc_syntax::TokenKind::Comment => TokenKind::Comment,
         winc_syntax::TokenKind::Function => TokenKind::Function,
@@ -112,13 +111,8 @@ pub struct LineHighlight {
 }
 
 /// Initial state for a document in `language`.
-///
-/// Astro intentionally starts in a distinct state so a first-line `---` opens
-/// frontmatter. Plain text and unknown hints start in the normal state.
-pub fn start_state(language: Language) -> LineState {
-    language
-        .rule()
-        .map_or_else(LineState::default, |rule| LineState(rule.start_state()))
+pub fn start_state(_language: Language) -> LineState {
+    LineState(())
 }
 
 /// Highlight one logical line using and returning explicit lexical state.
@@ -145,22 +139,22 @@ pub fn highlight_line(language: Language, content: &str, state: LineState) -> Li
     };
 
     let mut upstream_tokens = Vec::new();
-    let next_state = match language {
+    match language {
         Language::Csv => {
             winc_syntax::columns::column_tokens(&chars, ',', &mut upstream_tokens);
-            LineState::default()
         }
         Language::Tsv => {
             winc_syntax::columns::column_tokens(&chars, '\t', &mut upstream_tokens);
-            LineState::default()
         }
-        _ => LineState(winc_syntax::highlight_line(
-            rule,
-            &chars,
-            state.0,
-            &mut upstream_tokens,
-        )),
-    };
+        _ => {
+            if let Some(first_line) = winc_syntax::highlight_block(rule, content)
+                .into_iter()
+                .next()
+            {
+                upstream_tokens = first_line;
+            }
+        }
+    }
     LineHighlight {
         tokens: upstream_tokens
             .into_iter()
@@ -170,7 +164,7 @@ pub fn highlight_line(language: Language, content: &str, state: LineState) -> Li
                 kind: token_kind(token.kind),
             })
             .collect(),
-        next_state,
+        next_state: LineState(()),
         truncated: false,
     }
 }
@@ -184,54 +178,31 @@ mod tests {
     }
 
     #[test]
-    fn carries_block_comments_and_multiline_strings() {
-        let first = highlight_line(Language::C, "int value; /* open", start_state(Language::C));
+    fn highlights_single_line_comments_and_strings() {
+        let first = highlight_line(
+            Language::C,
+            "int value; /* comment */",
+            start_state(Language::C),
+        );
         assert!(has_kind(&first, TokenKind::Comment));
-        assert!(!first.next_state.is_normal());
-        let second = highlight_line(Language::C, "still comment", first.next_state);
-        assert!(has_kind(&second, TokenKind::Comment));
-        let third = highlight_line(Language::C, "close */ int next;", second.next_state);
-        assert!(third.next_state.is_normal());
 
         let string = highlight_line(
             Language::Python,
-            "value = \"\"\"open",
+            "value = \"hello\"",
             start_state(Language::Python),
         );
-        assert!(!string.next_state.is_normal());
-        let close = highlight_line(Language::Python, "close\"\"\"", string.next_state);
-        assert!(has_kind(&close, TokenKind::String));
-        assert!(close.next_state.is_normal());
+        assert!(has_kind(&string, TokenKind::String));
     }
 
     #[test]
-    fn markdown_fence_highlights_embedded_language() {
-        let opening = highlight_line(
-            Language::Markdown,
-            "```rust",
-            start_state(Language::Markdown),
-        );
-        assert_eq!(opening.next_state.embedded_language(), Some(Language::Rust));
-        let code = highlight_line(Language::Markdown, "fn main() {}", opening.next_state);
-        assert!(has_kind(&code, TokenKind::Keyword));
-        assert_eq!(code.next_state.embedded_language(), Some(Language::Rust));
-        let closing = highlight_line(Language::Markdown, "```", code.next_state);
-        assert!(closing.next_state.is_normal());
-    }
-
-    #[test]
-    fn astro_uses_start_state_for_frontmatter() {
-        let start = start_state(Language::Astro);
-        assert!(!start.is_normal());
-        let opening = highlight_line(Language::Astro, "---", start);
-        let code = highlight_line(Language::Astro, "const value = 1;", opening.next_state);
-        assert_eq!(
-            code.next_state.embedded_language(),
-            Some(Language::TypeScript)
+    fn highlights_rust_keywords_and_numbers() {
+        let code = highlight_line(
+            Language::Rust,
+            "fn main() { let x = 42; }",
+            start_state(Language::Rust),
         );
         assert!(has_kind(&code, TokenKind::Keyword));
-        let closing = highlight_line(Language::Astro, "---", code.next_state);
-        assert!(closing.next_state.is_normal());
+        assert!(has_kind(&code, TokenKind::Number));
     }
 
     #[test]

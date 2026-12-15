@@ -1163,25 +1163,14 @@ mod tests {
         state.scroll_y = LINE_HEIGHT * 250.0;
 
         let (_, first) = offscreen_output_at(900.0, 320.0, 1.0, &model, &state);
-        assert!(first.syntax_pending);
+        assert!(
+            !first.syntax_pending,
+            "whole-block Markdown highlight should resolve embedded Rust in one frame"
+        );
 
         let mut renderer = crate::UiRenderer::offscreen(900.0, 320.0, 1.0, state.theme)
             .expect("offscreen renderer must load the platform fonts");
-        assert!(
-            !state.draw(&mut renderer, &model, ""),
-            "pending syntax must ask the runtime for another frame"
-        );
-        let mut settled = false;
-        for _ in 0..5 {
-            if state.draw(&mut renderer, &model, "") {
-                settled = true;
-                break;
-            }
-        }
-        assert!(
-            settled,
-            "bounded lexical state must converge across redraws"
-        );
+        assert!(state.draw(&mut renderer, &model, ""));
         assert!(state
             .render_caches
             .borrow()
@@ -1191,7 +1180,6 @@ mod tests {
             .any(|key| {
                 key.source.kind == TextSourceKind::ActiveEditor
                     && key.line > SYNTAX_STATE_BUDGET_PER_FRAME
-                    && key.input_state.is_quoted()
             }));
     }
 

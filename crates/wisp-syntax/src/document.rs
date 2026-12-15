@@ -7,7 +7,7 @@
 //! `None` so callers fall back to lazy line-by-line highlighting without
 //! reading or allocating the entire document.
 
-use crate::highlighter::{Token, MAX_LINE_CHARS};
+use crate::highlighter::{token_kind, Token, TokenKind, MAX_LINE_CHARS};
 use crate::languages::Language;
 use crate::limn_backend;
 
@@ -17,6 +17,17 @@ pub const DOCUMENT_HIGHLIGHT_MAX_BYTES: usize = 256 * 1024;
 /// Maximum logical line count eligible for whole-block `limn-hl` highlighting.
 pub const DOCUMENT_HIGHLIGHT_MAX_LINES: usize = 4_096;
 
+/// One rainbow bracket highlight on a logical line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BracketHighlight {
+    /// Line-local Unicode scalar (`char`) column of the bracket.
+    pub col: usize,
+    /// Zero-based nesting depth (`0` = outermost pair).
+    pub level: u32,
+    /// Whether this bracket has a matching partner in the block.
+    pub paired: bool,
+}
+
 /// Pre-highlighted semantic tokens for every logical line of one block.
 ///
 /// Token `start`/`end` offsets are line-local Unicode scalar (`char`) indexes,
@@ -24,12 +35,18 @@ pub const DOCUMENT_HIGHLIGHT_MAX_LINES: usize = 4_096;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DocumentHighlight {
     lines: Vec<Vec<Token>>,
+    brackets: Vec<Vec<BracketHighlight>>,
 }
 
 impl DocumentHighlight {
     /// Semantic tokens for `line`, or an empty slice if out of bounds.
     pub fn line_tokens(&self, line: usize) -> &[Token] {
         self.lines.get(line).map_or(&[], Vec::as_slice)
+    }
+
+    /// Rainbow bracket entries for `line` (sorted by column), or empty if out of bounds.
+    pub fn line_brackets(&self, line: usize) -> &[BracketHighlight] {
+        self.brackets.get(line).map_or(&[], Vec::as_slice)
     }
 
     /// Number of logical lines represented by this highlight table.
@@ -42,19 +59,40 @@ impl DocumentHighlight {
         let outer = self
             .lines
             .capacity()
-            .saturating_mul(std::mem::size_of::<Vec<Token>>());
-        let inner: usize = self
+            .saturating_mul(std::mem::size_of::<Vec<Token>>())
+            .saturating_add(
+                self.brackets
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<Vec<BracketHighlight>>()),
+            );
+        let inner_tokens: usize = self
             .lines
             .iter()
             .map(|line| line.capacity().saturating_mul(std::mem::size_of::<Token>()))
             .sum();
-        outer.saturating_add(inner)
+        let inner_brackets: usize = self
+            .brackets
+            .iter()
+            .map(|line| {
+                line.capacity()
+                    .saturating_mul(std::mem::size_of::<BracketHighlight>())
+            })
+            .sum();
+        outer
+            .saturating_add(inner_tokens)
+            .saturating_add(inner_brackets)
     }
 }
 
-/// Whether `language` is supported by the whole-block `limn-hl` engine.
+/// Whether `language` is supported by the whole-block syntax engine.
 pub fn supports_document_highlight(language: Language) -> bool {
-    limn_backend::supports(language)
+    if matches!(
+        language,
+        Language::Csv | Language::Tsv | Language::Text | Language::Unknown
+    ) {
+        return false;
+    }
+    limn_backend::supports(language) || language.rule().is_some()
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -165,65 +203,182 @@ impl LineCharCursor {
     }
 }
 
-/// Highlight an entire block with `limn-hl` when supported and within bounds.
+fn bracket_kind(ch: char) -> Option<(u8, bool)> {
+    match ch {
+        '(' => Some((0, true)),
+        ')' => Some((0, false)),
+        '[' => Some((1, true)),
+        ']' => Some((1, false)),
+        '{' => Some((2, true)),
+        '}' => Some((2, false)),
+        _ => None,
+    }
+}
+
+fn supports_rainbow_brackets(language: Language) -> bool {
+    !matches!(
+        language,
+        Language::Markdown
+            | Language::Diff
+            | Language::Log
+            | Language::Csv
+            | Language::Tsv
+            | Language::Text
+            | Language::Unknown
+    )
+}
+
+fn compute_rainbow_brackets(
+    language: Language,
+    text: &str,
+    spans: &[LineSpan],
+    lines: &[Vec<Token>],
+) -> Vec<Vec<BracketHighlight>> {
+    let mut brackets = vec![Vec::new(); spans.len()];
+    if !supports_rainbow_brackets(language) {
+        return brackets;
+    }
+
+    // Stack of (bracket_type, line_index, entry_index_in_line, level).
+    let mut stack: Vec<(u8, usize, usize, u32)> = Vec::new();
+    for (line_idx, span) in spans.iter().enumerate() {
+        if span.too_long {
+            continue;
+        }
+        let line_text = &text[span.start..span.content_end];
+        let line_tokens = &lines[line_idx];
+        let mut tok_idx = 0usize;
+
+        for (col, ch) in line_text.chars().enumerate() {
+            let Some((kind, is_open)) = bracket_kind(ch) else {
+                continue;
+            };
+            while tok_idx < line_tokens.len() && line_tokens[tok_idx].end <= col {
+                tok_idx += 1;
+            }
+            if let Some(tok) = line_tokens.get(tok_idx) {
+                if tok.start <= col
+                    && col < tok.end
+                    && matches!(
+                        tok.kind,
+                        TokenKind::Comment | TokenKind::String | TokenKind::Escape
+                    )
+                {
+                    continue;
+                }
+            }
+
+            if is_open {
+                let level = stack.len() as u32;
+                let entry_idx = brackets[line_idx].len();
+                brackets[line_idx].push(BracketHighlight {
+                    col,
+                    level,
+                    paired: false,
+                });
+                stack.push((kind, line_idx, entry_idx, level));
+            } else if let Some(pos) = stack
+                .iter()
+                .rposition(|&(open_kind, _, _, _)| open_kind == kind)
+            {
+                let (_, open_line, open_entry, level) = stack[pos];
+                stack.truncate(pos);
+                brackets[open_line][open_entry].paired = true;
+                brackets[line_idx].push(BracketHighlight {
+                    col,
+                    level,
+                    paired: true,
+                });
+            } else {
+                brackets[line_idx].push(BracketHighlight {
+                    col,
+                    level: 0,
+                    paired: false,
+                });
+            }
+        }
+    }
+
+    brackets
+}
+
+/// Highlight an entire block with `limn-hl` / `winc-syntax` when supported and within bounds.
 ///
 /// Returns `None` if `language` uses the line-by-line backend or if `text`
 /// exceeds [`DOCUMENT_HIGHLIGHT_MAX_BYTES`] or [`DOCUMENT_HIGHLIGHT_MAX_LINES`].
 pub fn highlight_document(language: Language, text: &str) -> Option<DocumentHighlight> {
-    if text.len() > DOCUMENT_HIGHLIGHT_MAX_BYTES {
+    if text.len() > DOCUMENT_HIGHLIGHT_MAX_BYTES || !supports_document_highlight(language) {
         return None;
     }
-    let grammar = limn_backend::grammar(language)?;
     let spans = compute_line_spans(text)?;
-    let raw_tokens = limn_backend::tokenize(grammar, text);
 
     let mut lines: Vec<Vec<Token>> = vec![Vec::new(); spans.len()];
-    let mut line_index = 0usize;
-    let mut cursor = LineCharCursor::new();
+    if let Some(grammar) = limn_backend::grammar(language) {
+        let raw_tokens = limn_backend::tokenize(grammar, text);
+        let mut line_index = 0usize;
+        let mut cursor = LineCharCursor::new();
 
-    for raw in raw_tokens {
-        let Some(kind) = limn_backend::map_token_kind(raw.kind) else {
-            continue;
-        };
-        let tok_start = (raw.start as usize).min(text.len());
-        let tok_end = (raw.end as usize).min(text.len());
-        if tok_start >= tok_end {
-            continue;
-        }
-
-        while line_index + 1 < spans.len() && spans[line_index].raw_end <= tok_start {
-            line_index += 1;
-        }
-
-        let mut scan_line = line_index;
-        while scan_line < spans.len() {
-            let span = spans[scan_line];
-            if span.start >= tok_end {
-                break;
+        for raw in raw_tokens {
+            let Some(kind) = limn_backend::map_token_kind(raw.kind) else {
+                continue;
+            };
+            let tok_start = (raw.start as usize).min(text.len());
+            let tok_end = (raw.end as usize).min(text.len());
+            if tok_start >= tok_end {
+                continue;
             }
-            if !span.too_long {
-                let seg_start = tok_start.max(span.start);
-                let seg_end = tok_end.min(span.content_end);
-                if seg_start < seg_end {
-                    let char_start = cursor.map(scan_line, span, text, seg_start);
-                    let char_end = cursor.map(scan_line, span, text, seg_end);
-                    if char_start < char_end {
-                        lines[scan_line].push(Token {
-                            start: char_start,
-                            end: char_end,
-                            kind,
-                        });
+
+            while line_index + 1 < spans.len() && spans[line_index].raw_end <= tok_start {
+                line_index += 1;
+            }
+
+            let mut scan_line = line_index;
+            while scan_line < spans.len() {
+                let span = spans[scan_line];
+                if span.start >= tok_end {
+                    break;
+                }
+                if !span.too_long {
+                    let seg_start = tok_start.max(span.start);
+                    let seg_end = tok_end.min(span.content_end);
+                    if seg_start < seg_end {
+                        let char_start = cursor.map(scan_line, span, text, seg_start);
+                        let char_end = cursor.map(scan_line, span, text, seg_end);
+                        if char_start < char_end {
+                            lines[scan_line].push(Token {
+                                start: char_start,
+                                end: char_end,
+                                kind,
+                            });
+                        }
                     }
                 }
+                if tok_end <= span.raw_end {
+                    break;
+                }
+                scan_line += 1;
             }
-            if tok_end <= span.raw_end {
-                break;
+        }
+    } else {
+        let rule = language.rule()?;
+        let block_lines = winc_syntax::highlight_block(rule, text);
+        for (line_idx, upstream_tokens) in block_lines.into_iter().enumerate() {
+            if line_idx >= spans.len() || spans[line_idx].too_long {
+                continue;
             }
-            scan_line += 1;
+            lines[line_idx] = upstream_tokens
+                .into_iter()
+                .map(|token| Token {
+                    start: token.start,
+                    end: token.end,
+                    kind: token_kind(token.kind),
+                })
+                .collect();
         }
     }
 
-    Some(DocumentHighlight { lines })
+    let brackets = compute_rainbow_brackets(language, text, &spans, &lines);
+    Some(DocumentHighlight { lines, brackets })
 }
 
 #[cfg(test)]
@@ -307,20 +462,39 @@ mod tests {
     #[test]
     fn specialized_languages_remain_on_line_backend() {
         for language in [
-            Language::Markdown,
-            Language::Astro,
-            Language::Html,
-            Language::Xml,
             Language::Csv,
             Language::Tsv,
-            Language::Diff,
-            Language::Log,
             Language::Text,
             Language::Unknown,
         ] {
             assert!(!supports_document_highlight(language));
             assert!(highlight_document(language, "sample").is_none());
         }
+    }
+
+    #[test]
+    fn rainbow_brackets_pair_nested_levels_and_ignore_strings_comments() {
+        let src = "fn f(a: [i32; 1]) {\n    let s = \"([{\"; // )\n    let x = (1 + 2);\n}";
+        let doc = highlight_document(Language::Rust, src).expect("Rust document highlight");
+        let l0 = doc.line_brackets(0);
+        // '(' level 0, '[' level 1, ']' level 1, ')' level 0, '{' level 0
+        assert_eq!(l0.len(), 5);
+        assert_eq!((l0[0].level, l0[0].paired), (0, true));
+        assert_eq!((l0[1].level, l0[1].paired), (1, true));
+        assert_eq!((l0[2].level, l0[2].paired), (1, true));
+        assert_eq!((l0[3].level, l0[3].paired), (0, true));
+        assert_eq!((l0[4].level, l0[4].paired), (0, true));
+        // Line 1 brackets are inside string & comment -> ignored
+        assert!(doc.line_brackets(1).is_empty());
+        // Line 2 '(' and ')' are inside '{' -> level 1
+        let l2 = doc.line_brackets(2);
+        assert_eq!(l2.len(), 2);
+        assert_eq!((l2[0].level, l2[0].paired), (1, true));
+        assert_eq!((l2[1].level, l2[1].paired), (1, true));
+        // Line 3 '}' closes '{' -> level 0
+        let l3 = doc.line_brackets(3);
+        assert_eq!(l3.len(), 1);
+        assert_eq!((l3[0].level, l3[0].paired), (0, true));
     }
 
     #[test]

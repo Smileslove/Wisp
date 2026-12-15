@@ -83,6 +83,7 @@ pub struct AppView<'a> {
     markdown_live_preview: bool,
     show_boundary_whitespace: bool,
     show_control_characters: bool,
+    rainbow_brackets: bool,
     caret_blink: bool,
     window_options: WindowOptions,
     typography: TypographyOptions<'a>,
@@ -139,6 +140,7 @@ impl<'a> AppView<'a> {
             markdown_live_preview: EditorOptions::default().markdown_live_preview,
             show_boundary_whitespace: EditorOptions::default().show_boundary_whitespace,
             show_control_characters: EditorOptions::default().show_control_characters,
+            rainbow_brackets: EditorOptions::default().rainbow_brackets,
             caret_blink: EditorOptions::default().caret_blink,
             window_options: WindowOptions::default(),
             typography: TypographyOptions::default(),
@@ -314,6 +316,7 @@ impl<'a> AppView<'a> {
         view.markdown_live_preview = config.markdown_live_preview;
         view.show_boundary_whitespace = config.show_boundary_whitespace;
         view.show_control_characters = config.show_control_characters;
+        view.rainbow_brackets = config.rainbow_brackets;
         view.caret_blink = config.caret_blink;
         view.window_options = WindowOptions {
             always_on_top: config.always_on_top,
@@ -421,6 +424,7 @@ impl UiModel for AppView<'_> {
             markdown_live_preview: self.markdown_live_preview,
             show_boundary_whitespace: self.show_boundary_whitespace,
             show_control_characters: self.show_control_characters,
+            rainbow_brackets: self.rainbow_brackets,
             caret_blink: self.caret_blink,
         }
     }

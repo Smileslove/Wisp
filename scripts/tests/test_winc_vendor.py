@@ -16,7 +16,7 @@ resolver = "3"
 members = ["crates/*"]
 [workspace.package]
 edition = "2024"
-license = "Apache-2.0"
+license = "GPL-3.0-or-later"
 [workspace.dependencies]
 winc-emoji = { path = "crates/winc-emoji" }
 winc-core = { path = "crates/winc-core" }
@@ -41,7 +41,7 @@ class VendorTests(unittest.TestCase):
         self.run_git("init", "-q")
         (self.source / "Cargo.toml").write_text(WORKSPACE)
         for name in vendor.LICENSES:
-            (self.source / name).write_text("Apache-2.0 fixture\n")
+            (self.source / name).write_text("GPL-3.0-or-later fixture\n")
         for crate in sorted(set(vendor.CRATES) | set(vendor.LEGACY_CRATES)):
             directory = self.source / "crates" / crate
             (directory / "src").mkdir(parents=True)
@@ -145,32 +145,39 @@ class VendorTests(unittest.TestCase):
         self.assertEqual(vendor.verify(self.current)["revision"], self.revision)
 
     def test_apply_can_migrate_a_known_legacy_crate_policy(self):
+        (self.source / "Cargo.toml").write_text(WORKSPACE.replace("GPL-3.0-or-later", "Apache-2.0"))
+        legacy_rev = self.commit()
         legacy = self.root / "legacy"
-        vendor.stage(self.source, self.revision, legacy, vendor.LEGACY_CRATES)
+        vendor.stage(self.source, legacy_rev, legacy, vendor.LEGACY_CRATES, expected_license="Apache-2.0")
+        (self.source / "Cargo.toml").write_text(WORKSPACE)
+        new_rev = self.commit()
         candidate = self.root / "candidate"
-        vendor.stage(self.source, self.revision, candidate)
+        vendor.stage(self.source, new_rev, candidate)
 
         legacy_manifest_hash = vendor.digest((legacy / vendor.MANIFEST).read_bytes())
         with (
-            patch.object(vendor, "LEGACY_REVISION", self.revision),
+            patch.object(vendor, "LEGACY_REVISION", legacy_rev),
             patch.object(vendor, "LEGACY_MANIFEST_SHA256", legacy_manifest_hash),
         ):
             backup = vendor.apply(candidate, legacy, self.root / "backups")
 
         self.assertEqual(vendor.verify(legacy)["imported_crates"], list(vendor.CRATES))
-        with self.assertRaisesRegex(vendor.VendorError, "Imported-crate policy"):
+        self.assertEqual(vendor.verify(legacy)["license"], "GPL-3.0-or-later")
+        with self.assertRaisesRegex(vendor.VendorError, "Snapshot license"):
             vendor.verify(backup)
 
     def test_legacy_migration_rejects_an_unreviewed_manifest(self):
+        (self.source / "Cargo.toml").write_text(WORKSPACE.replace("GPL-3.0-or-later", "Apache-2.0"))
+        legacy_rev = self.commit()
         legacy = self.root / "legacy"
-        vendor.stage(self.source, self.revision, legacy, vendor.LEGACY_CRATES)
+        vendor.stage(self.source, legacy_rev, legacy, vendor.LEGACY_CRATES, expected_license="Apache-2.0")
         reviewed_hash = vendor.digest((legacy / vendor.MANIFEST).read_bytes())
         record = json.loads((legacy / vendor.MANIFEST).read_text())
         record["workspace_policy"] = "unreviewed"
         (legacy / vendor.MANIFEST).write_text(json.dumps(record))
 
         with (
-            patch.object(vendor, "LEGACY_REVISION", self.revision),
+            patch.object(vendor, "LEGACY_REVISION", legacy_rev),
             patch.object(vendor, "LEGACY_MANIFEST_SHA256", reviewed_hash),
             self.assertRaisesRegex(vendor.VendorError, "reviewed migration source"),
         ):

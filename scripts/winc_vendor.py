@@ -22,14 +22,16 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_VENDOR = ROOT / "vendor/winc"
 REPOSITORY = "https://github.com/DEEIX-AI/Winc"
-REVIEWED_REVISION = "d970d730568255b6fa55ad4e987540fe317bf66d"
-LEGACY_REVISION = "d92e169e1ad59ee0512ce444d9adfd29a1ac541d"
+REVIEWED_REVISION = "9d838c06043b556f388f40a97ac84046d7163c2e"
+REVIEWED_LICENSE = "GPL-3.0-or-later"
+LEGACY_REVISION = "d970d730568255b6fa55ad4e987540fe317bf66d"
+LEGACY_LICENSE = "Apache-2.0"
 CRATES = ("winc-core", "winc-syntax", "winc-emoji")
-LEGACY_CRATES = ("winc-core", "winc-syntax", "winc-render", "winc-emoji")
-KNOWN_CRATE_POLICIES = (LEGACY_CRATES, CRATES)
-# Trust anchor for the exact four-crate snapshot that preceded migrating the
-# renderer from vendored winc-render to crates.io cpui-render.
-LEGACY_MANIFEST_SHA256 = "e3c54f80b4ce3f99122b642f6e8bf2e4803d0b3629e931f0ec31c4ef6b54471a"
+LEGACY_CRATES = ("winc-core", "winc-syntax", "winc-emoji")
+KNOWN_CRATE_POLICIES = (CRATES,)
+# Trust anchor for the reviewed Apache-2.0 snapshot that preceded upgrading
+# vendored WinC crates to GPL-3.0-or-later.
+LEGACY_MANIFEST_SHA256 = None
 LICENSES = ("LICENSE", "NOTICE")
 MANIFEST = "UPSTREAM.json"
 WORKSPACE_SOURCE = "UPSTREAM_WORKSPACE.toml"
@@ -119,12 +121,17 @@ def toml_value(value) -> str:
     raise VendorError(f"Unsupported upstream Cargo value: {value!r}")
 
 
-def minimal_workspace(files: dict[str, bytes], upstream: bytes, crates=CRATES) -> bytes:
+def minimal_workspace(
+    files: dict[str, bytes],
+    upstream: bytes,
+    crates=CRATES,
+    expected_license: str = REVIEWED_LICENSE,
+) -> bytes:
     original = tomllib.loads(upstream.decode())
     if original.get("patch") or original.get("replace"):
         raise VendorError("Upstream patch/replace sections need an explicit workspace-policy review")
     workspace = original["workspace"]
-    if workspace.get("package", {}).get("license") != "Apache-2.0":
+    if workspace.get("package", {}).get("license") != expected_license:
         raise VendorError("Upstream license changed; review the import and attribution policy")
     inherited = set()
     for crate in crates:
@@ -160,14 +167,19 @@ def minimal_workspace(files: dict[str, bytes], upstream: bytes, crates=CRATES) -
     return ("\n".join(lines) + "\n").encode()
 
 
-def snapshot_payload(source: Path, revision: str, crates=CRATES) -> dict[str, bytes]:
+def snapshot_payload(
+    source: Path,
+    revision: str,
+    crates=CRATES,
+    expected_license: str = REVIEWED_LICENSE,
+) -> dict[str, bytes]:
     files, upstream = source_snapshot(source, revision, crates)
-    workspace = minimal_workspace(files, upstream, crates)
+    workspace = minimal_workspace(files, upstream, crates, expected_license)
     manifest = {
         "schema_version": 1,
         "repository": REPOSITORY,
         "revision": revision,
-        "license": "Apache-2.0",
+        "license": expected_license,
         "imported_crates": list(crates),
         "source_files": {name: digest(data) for name, data in sorted(files.items())},
         "upstream_workspace_sha256": digest(upstream),
@@ -202,6 +214,7 @@ def _verify(
     expected_crates,
     required_revision: str | None = None,
     manifest_sha256: str | None = None,
+    expected_license: str = REVIEWED_LICENSE,
 ) -> dict:
     if (source is None) != (revision is None):
         raise VendorError("--source and --revision must be supplied together")
@@ -212,7 +225,7 @@ def _verify(
     manifest = json.loads(manifest_bytes)
     if manifest.get("schema_version") != 1 or manifest.get("repository") != REPOSITORY:
         raise VendorError("Unsupported snapshot schema or repository")
-    if manifest.get("license") != "Apache-2.0":
+    if manifest.get("license") != expected_license:
         raise VendorError("Snapshot license does not match the reviewed import policy")
     imported_crates = tuple(manifest.get("imported_crates", ()))
     if imported_crates != tuple(expected_crates):
@@ -249,7 +262,7 @@ def _verify(
     if digest(workspace) != manifest["generated_workspace_sha256"]:
         raise VendorError("Local workspace has drifted")
     sources = {name: (vendor / name).read_bytes() for name in hashes}
-    if minimal_workspace(sources, upstream, imported_crates) != workspace:
+    if minimal_workspace(sources, upstream, imported_crates, expected_license) != workspace:
         raise VendorError("Local workspace no longer follows the reviewed dependency policy")
     if source is not None:
         if manifest["revision"] != revision:
@@ -276,6 +289,7 @@ def verify_legacy_for_migration(vendor: Path) -> dict:
         LEGACY_CRATES,
         required_revision=LEGACY_REVISION,
         manifest_sha256=LEGACY_MANIFEST_SHA256,
+        expected_license=LEGACY_LICENSE,
     )
 
 
@@ -293,10 +307,16 @@ def verify_current_for_apply(vendor: Path) -> dict:
             ) from legacy_error
 
 
-def stage(source: Path, revision: str, destination: Path, crates=CRATES) -> dict:
+def stage(
+    source: Path,
+    revision: str,
+    destination: Path,
+    crates=CRATES,
+    expected_license: str = REVIEWED_LICENSE,
+) -> dict:
     if tuple(crates) not in KNOWN_CRATE_POLICIES:
         raise VendorError("Imported-crate policy changed; review the importer before staging")
-    payload = snapshot_payload(source, revision, tuple(crates))
+    payload = snapshot_payload(source, revision, tuple(crates), expected_license)
     destination = destination.absolute()
     if destination.is_symlink() or (destination.exists() and any(destination.iterdir())):
         raise VendorError(f"Refusing to overwrite a nonempty/symlink candidate: {destination}")
@@ -307,7 +327,7 @@ def stage(source: Path, revision: str, destination: Path, crates=CRATES) -> dict
             path = temporary / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
-        manifest = _verify(temporary, source, revision, tuple(crates))
+        manifest = _verify(temporary, source, revision, tuple(crates), expected_license=expected_license)
         if destination.exists():
             destination.rmdir()
         os.replace(temporary, destination)

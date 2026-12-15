@@ -1472,20 +1472,23 @@ fn draw_block_lines(
         (resolved.exact, resolved.state)
     };
 
-    let rainbow_enabled = rainbow_brackets_enabled(language);
-    let mut bracket_depth =
-        if rainbow_enabled && first_line > 0 && line_count <= MAX_EXACT_WRAP_LINES {
-            initial_bracket_depth(first_line, |index| {
-                if let Some(editor) = editor.filter(|_| active) {
-                    editor.text.line(index).unwrap_or(Cow::Borrowed(""))
-                } else {
-                    let caches = state.render_caches.borrow();
-                    Cow::Owned(caches.offsets.line(block, index).to_owned())
-                }
-            })
-        } else {
-            0
-        };
+    let rainbow_enabled = options.rainbow_brackets && rainbow_brackets_enabled(language);
+    let mut bracket_depth = if rainbow_enabled
+        && block_highlight.is_none()
+        && first_line > 0
+        && line_count <= MAX_EXACT_WRAP_LINES
+    {
+        initial_bracket_depth(first_line, |index| {
+            if let Some(editor) = editor.filter(|_| active) {
+                editor.text.line(index).unwrap_or(Cow::Borrowed(""))
+            } else {
+                let caches = state.render_caches.borrow();
+                Cow::Owned(caches.offsets.line(block, index).to_owned())
+            }
+        })
+    } else {
+        0
+    };
     let matching_brackets = if active && state.editor_focused && !state.all_blocks_selected {
         model.active_matching_brackets()
     } else {
@@ -1538,7 +1541,21 @@ fn draw_block_lines(
         }
 
         let bracket_colors = if rainbow_enabled {
-            line_bracket_colors(line.as_ref(), &visual.runs, &mut bracket_depth, palette)
+            if let Some(doc) = block_highlight.as_deref() {
+                doc.line_brackets(line_index)
+                    .iter()
+                    .map(|b| {
+                        let color = if b.paired {
+                            palette.rainbow_bracket_color(b.level as usize)
+                        } else {
+                            palette.error
+                        };
+                        (b.col, color)
+                    })
+                    .collect()
+            } else {
+                line_bracket_colors(line.as_ref(), &visual.runs, &mut bracket_depth, palette)
+            }
         } else {
             Vec::new()
         };
@@ -2885,28 +2902,25 @@ mod tests {
     }
 
     #[test]
-    fn stateful_runs_cover_block_comments_multiline_strings_and_markdown_fences() {
-        let rust_start = wisp_syntax::start_state(Language::Rust);
-        let rust_open = highlight_line(Language::Rust, "/* open", rust_start);
-        assert!(rust_open.next_state.is_quoted());
-        let rust_body = highlight_line(Language::Rust, "still comment", rust_open.next_state);
-        assert!(syntax_runs("still comment", &rust_body.tokens)
+    fn document_highlight_runs_cover_block_comments_multiline_strings_and_markdown_fences() {
+        let rust_doc =
+            wisp_syntax::highlight_document(Language::Rust, "/* open\nstill comment\n*/")
+                .expect("rust document highlight");
+        assert!(syntax_runs("still comment", rust_doc.line_tokens(1))
             .iter()
             .all(|run| run.kind == TokenKind::Comment));
 
-        let python_start = wisp_syntax::start_state(Language::Python);
-        let python_open = highlight_line(Language::Python, "\"\"\"doc", python_start);
-        assert!(python_open.next_state.is_quoted());
-        let python_body = highlight_line(Language::Python, "still doc", python_open.next_state);
-        assert!(syntax_runs("still doc", &python_body.tokens)
+        let python_doc =
+            wisp_syntax::highlight_document(Language::Python, "\"\"\"doc\nstill doc\n\"\"\"")
+                .expect("python document highlight");
+        assert!(syntax_runs("still doc", python_doc.line_tokens(1))
             .iter()
             .all(|run| run.kind == TokenKind::String));
 
-        let markdown_start = wisp_syntax::start_state(Language::Markdown);
-        let fence = highlight_line(Language::Markdown, "```rust", markdown_start);
-        assert!(fence.next_state.is_quoted());
-        let code = highlight_line(Language::Markdown, "fn main() {}", fence.next_state);
-        assert!(syntax_runs("fn main() {}", &code.tokens)
+        let md_doc =
+            wisp_syntax::highlight_document(Language::Markdown, "```rust\nfn main() {}\n```")
+                .expect("markdown document highlight");
+        assert!(syntax_runs("fn main() {}", md_doc.line_tokens(1))
             .iter()
             .any(|run| run.kind == TokenKind::Keyword));
     }

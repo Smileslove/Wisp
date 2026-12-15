@@ -528,6 +528,9 @@ impl WispApp {
             UiAction::SetControlCharacters(enabled) => {
                 self.session.set_control_characters(enabled);
             }
+            UiAction::SetRainbowBrackets(enabled) => {
+                self.session.set_rainbow_brackets(enabled);
+            }
             UiAction::SetCaretBlink(enabled) => {
                 self.session.set_caret_blink(enabled);
                 if !enabled {

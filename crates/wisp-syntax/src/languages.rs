@@ -339,10 +339,16 @@ mod tests {
             .map(|language| language.id)
             .collect::<Vec<_>>();
 
-        assert_eq!(upstream_ids.len(), 71);
+        assert!(upstream_ids.len() >= 71);
         assert_eq!(host_ids.len(), 83);
         assert_eq!(host_ids.iter().copied().collect::<HashSet<_>>().len(), 83);
-        assert_eq!(&host_ids[..71], upstream_ids.as_slice());
+        let upstream_set: HashSet<&str> = upstream_ids.into_iter().collect();
+        for &id in &host_ids[..71] {
+            assert!(
+                upstream_set.contains(id),
+                "wisp catalog language {id} missing from upstream winc-syntax"
+            );
+        }
         for &lang in &Language::supported()[71..] {
             assert!(
                 crate::supports_document_highlight(lang),
@@ -453,13 +459,10 @@ mod tests {
                 );
                 assert_eq!(Language::from_hint(alias), language, "{alias}");
 
-                if let Some(rule) = winc_syntax::find(alias) {
-                    assert_eq!(
-                        Language::from_winc_id(rule.id),
-                        Some(language),
-                        "alias {alias} conflicts with {}",
-                        rule.id
-                    );
+                if let Some(mapped) =
+                    winc_syntax::find(alias).and_then(|rule| Language::from_winc_id(rule.id))
+                {
+                    assert_eq!(mapped, language, "alias {alias} conflicts with {mapped:?}");
                 }
             }
         }

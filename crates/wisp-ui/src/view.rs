@@ -288,7 +288,10 @@ pub struct EditorOptions {
     /// Whether leading and trailing whitespace markers are drawn.
     pub show_boundary_whitespace: bool,
     /// Whether invisible Unicode/ASCII control characters are highlighted.
+    /// Highlight invisible control characters (ZWSP, BOM, NBSP, etc.).
     pub show_control_characters: bool,
+    /// Colorize nested bracket pairs by nesting depth.
+    pub rainbow_brackets: bool,
     /// Whether the editor caret blinks while focused.
     pub caret_blink: bool,
 }
@@ -306,6 +309,7 @@ impl Default for EditorOptions {
             markdown_live_preview: true,
             show_boundary_whitespace: false,
             show_control_characters: false,
+            rainbow_brackets: true,
             caret_blink: true,
         }
     }

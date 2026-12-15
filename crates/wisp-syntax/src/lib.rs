@@ -18,7 +18,7 @@ pub use detector::{
     detect_content, Detection, LanguageDetector, DETECTION_MAX_BYTES, DETECTION_MAX_LINES,
 };
 pub use document::{
-    highlight_document, supports_document_highlight, DocumentHighlight,
+    highlight_document, supports_document_highlight, BracketHighlight, DocumentHighlight,
     DOCUMENT_HIGHLIGHT_MAX_BYTES, DOCUMENT_HIGHLIGHT_MAX_LINES,
 };
 pub use highlighter::{

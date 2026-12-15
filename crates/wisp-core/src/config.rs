@@ -66,6 +66,10 @@ pub struct Config {
     #[serde(default)]
     pub show_control_characters: bool,
 
+    /// Whether the editor colorizes nested bracket pairs by nesting depth
+    #[serde(default = "default_true")]
+    pub rainbow_brackets: bool,
+
     /// Whether the editor caret blinks while focused
     #[serde(default = "default_true")]
     pub caret_blink: bool,
@@ -174,6 +178,7 @@ impl Default for Config {
             markdown_live_preview: true,
             show_boundary_whitespace: false,
             show_control_characters: false,
+            rainbow_brackets: true,
             caret_blink: true,
             sidebar_visible: true,
             window_width: 900,

@@ -1010,6 +1010,8 @@ pub enum UiAction {
     SetBoundaryWhitespace(bool),
     /// Show or hide invisible control character badges (ZWSP, BOM, NBSP, etc.).
     SetControlCharacters(bool),
+    /// Enable or disable rainbow bracket pair colorization by nesting depth.
+    SetRainbowBrackets(bool),
     /// Enable or disable caret blinking while focused.
     SetCaretBlink(bool),
     /// Enable or disable floating above other applications and fullscreen spaces.

@@ -160,6 +160,7 @@ pub(crate) enum SettingKind {
     MarkdownLivePreview,
     BoundaryWhitespace,
     ControlCharacters,
+    RainbowBrackets,
     CaretBlink,
 }
 
@@ -204,6 +205,7 @@ impl SettingKind {
             | Self::MarkdownLivePreview
             | Self::BoundaryWhitespace
             | Self::ControlCharacters
+            | Self::RainbowBrackets
             | Self::CaretBlink => SettingsPage::Editor,
         }
     }
@@ -404,6 +406,16 @@ pub(crate) fn setting_matches_query(setting: SettingKind, query: &str) -> bool {
             "control",
             "invisible",
         ],
+        SettingKind::RainbowBrackets => &[
+            "编辑器",
+            "彩虹括号",
+            "括号",
+            "配对",
+            "层级",
+            "rainbow",
+            "brackets",
+            "pair",
+        ],
         SettingKind::CaretBlink => &["编辑器", "光标", "闪烁", "caret", "blink", "cursor"],
     };
     text_matches_settings_query(query, fields)
@@ -524,6 +536,7 @@ pub(crate) enum SettingsFocus {
     MarkdownLivePreview,
     BoundaryWhitespace,
     ControlCharacters,
+    RainbowBrackets,
     CaretBlink,
     Close,
 }
@@ -930,6 +943,9 @@ impl SettingsState {
         if visible(SettingKind::ControlCharacters) {
             values.push(SettingsFocus::ControlCharacters);
         }
+        if visible(SettingKind::RainbowBrackets) {
+            values.push(SettingsFocus::RainbowBrackets);
+        }
         if visible(SettingKind::CaretBlink) {
             values.push(SettingsFocus::CaretBlink);
         }
@@ -1047,6 +1063,9 @@ impl SettingsState {
             SettingsFocus::ControlCharacters => {
                 HitTarget::SetControlCharacters(!self.options.show_control_characters)
             }
+            SettingsFocus::RainbowBrackets => {
+                HitTarget::SetRainbowBrackets(!self.options.rainbow_brackets)
+            }
             SettingsFocus::CaretBlink => HitTarget::SetCaretBlink(!self.options.caret_blink),
             SettingsFocus::Close => HitTarget::CloseSettings,
         })
@@ -1111,6 +1130,7 @@ impl SettingsState {
             HitTarget::SetMarkdownLivePreview(_) => SettingsFocus::MarkdownLivePreview,
             HitTarget::SetBoundaryWhitespace(_) => SettingsFocus::BoundaryWhitespace,
             HitTarget::SetControlCharacters(_) => SettingsFocus::ControlCharacters,
+            HitTarget::SetRainbowBrackets(_) => SettingsFocus::RainbowBrackets,
             HitTarget::SetCaretBlink(_) => SettingsFocus::CaretBlink,
             HitTarget::CloseSettings => SettingsFocus::Close,
             _ => return,
@@ -1149,6 +1169,7 @@ impl SettingsState {
             SettingsFocus::MarkdownLivePreview => Some(SettingKind::MarkdownLivePreview),
             SettingsFocus::BoundaryWhitespace => Some(SettingKind::BoundaryWhitespace),
             SettingsFocus::ControlCharacters => Some(SettingKind::ControlCharacters),
+            SettingsFocus::RainbowBrackets => Some(SettingKind::RainbowBrackets),
             SettingsFocus::CaretBlink => Some(SettingKind::CaretBlink),
             SettingsFocus::Search | SettingsFocus::Page(_) | SettingsFocus::Close => None,
         }
@@ -1185,6 +1206,7 @@ impl SettingsState {
                     SettingKind::MarkdownLivePreview,
                     SettingKind::BoundaryWhitespace,
                     SettingKind::ControlCharacters,
+                    SettingKind::RainbowBrackets,
                     SettingKind::CaretBlink,
                 ][..],
             ),

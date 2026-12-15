@@ -305,6 +305,14 @@ impl PersistentSession {
         }
     }
 
+    /// Store whether rainbow bracket pair colorization is enabled.
+    pub fn set_rainbow_brackets(&mut self, enabled: bool) {
+        if self.config.rainbow_brackets != enabled {
+            self.config.rainbow_brackets = enabled;
+            self.config_revision += 1;
+        }
+    }
+
     /// Store whether the editor caret blinks while focused.
     pub fn set_caret_blink(&mut self, enabled: bool) {
         if self.config.caret_blink != enabled {
