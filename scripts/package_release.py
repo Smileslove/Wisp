@@ -40,8 +40,7 @@ DOC_FILES: tuple[str, ...] = (
     "README.zh-CN.md",
     "CHANGELOG.md",
     "CHANGELOG.zh-CN.md",
-    "LICENSE-MIT",
-    "LICENSE-APACHE",
+    "LICENSE",
     "THIRD_PARTY_NOTICES.md",
 )
 

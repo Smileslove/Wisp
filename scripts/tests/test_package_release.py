@@ -53,8 +53,7 @@ class PackageReleaseTests(unittest.TestCase):
                 names = set(zf.namelist())
             self.assertIn("Wisp-v0.1.0-windows-x86_64/Wisp.exe", names)
             self.assertIn("Wisp-v0.1.0-windows-x86_64/README.md", names)
-            self.assertIn("Wisp-v0.1.0-windows-x86_64/LICENSE-MIT", names)
-            self.assertIn("Wisp-v0.1.0-windows-x86_64/LICENSE-APACHE", names)
+            self.assertIn("Wisp-v0.1.0-windows-x86_64/LICENSE", names)
             self.assertIn("Wisp-v0.1.0-windows-x86_64/THIRD_PARTY_NOTICES.md", names)
 
     def test_packages_linux_tarball_with_desktop_entry_and_icon(self) -> None:
@@ -76,7 +75,7 @@ class PackageReleaseTests(unittest.TestCase):
             self.assertIn("Wisp-v0.1.0-linux-x86_64/wisp", names)
             self.assertIn("Wisp-v0.1.0-linux-x86_64/wisp.desktop", names)
             self.assertIn("Wisp-v0.1.0-linux-x86_64/wisp-icon.svg", names)
-            self.assertIn("Wisp-v0.1.0-linux-x86_64/LICENSE-MIT", names)
+            self.assertIn("Wisp-v0.1.0-linux-x86_64/LICENSE", names)
 
     def test_extracts_bilingual_release_notes_from_changelogs(self) -> None:
         sample = """# Changelog

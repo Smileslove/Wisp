@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 //
 // Thin adaptation boundary for `cpui-render` (extracted from WinC's renderer).
 // No `cpui_render` type crosses the public Wisp UI API; upgrading the renderer

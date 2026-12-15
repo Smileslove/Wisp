@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 //
 // Default Dark/Light palettes preserve Wisp's calibrated Winc Night/Day baseline;
 // Charcoal, Slate, Paper, and Mist are bespoke Wisp palettes tuned for

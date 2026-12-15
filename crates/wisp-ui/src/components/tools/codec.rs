@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Dual-pane Codec & Hash workbench UI (Base64, URL, Unicode, JSON escape, Hex, Hash).
 

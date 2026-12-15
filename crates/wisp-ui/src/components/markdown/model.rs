@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Markdown AST, bidirectional `SourceMap`, and cursor-aware local syntax reveal.
 //!

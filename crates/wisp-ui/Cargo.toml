@@ -3,8 +3,7 @@ name = "wisp-ui"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-# This crate adapts Apache-2.0 Winc UI code; keep its licensing unambiguous.
-license = "Apache-2.0"
+license.workspace = true
 repository.workspace = true
 authors.workspace = true
 description = "Winc-derived desktop shell for Wisp quick notes"

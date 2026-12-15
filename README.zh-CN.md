@@ -231,11 +231,11 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 Wisp 的诞生深度受益于以下优秀的开源项目，特此诚挚致谢并说明代码与设计思想来源：
 
-* **[WinC](https://github.com/DEEIX-AI/Winc)**（Copyright 2026 Chenyme and DEEIX AI，[Apache-2.0](vendor/winc/LICENSE)）& **[cpui-render](https://crates.io/crates/cpui-render)**（[Apache-2.0](LICENSE-APACHE)）
+* **[WinC](https://github.com/DEEIX-AI/Winc)**（Copyright 2026 Chenyme and DEEIX AI，[Apache-2.0](vendor/winc/LICENSE)）& **[cpui-render](https://crates.io/crates/cpui-render)**（Apache-2.0）
   * Wisp 采用 `cpui-render` 进行纯 Rust 原生 CPU 渲染，并复用 WinC 的 Apache-2.0 核心组件（`winc-core`、`winc-syntax`、`winc-emoji`），涵盖文本排版、特色语法规则、Myers 文本差异与严格 JSON 格式化内核，以及克制高效的双岛桌面布局与设置面板交互设计。
   * 上游源码快照与修改说明均按规范记录于 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)、[vendor/winc/UPSTREAM.json](vendor/winc/UPSTREAM.json)，并完整保留了上游 [LICENSE](vendor/winc/LICENSE) 与 [NOTICE](vendor/winc/NOTICE)。
 
-* **[limn-hl](https://crates.io/crates/limn-hl)**（[MIT](LICENSE-MIT)）
+* **[limn-hl](https://crates.io/crates/limn-hl)**（MIT）
   * 零依赖纯 Rust 语法高亮引擎，驱动 Wisp 的通用编程与配置语言块级高亮。
 
 * **[Heynote](https://github.com/heyman/heynote)**（by Jonatan Heyman，[MIT](https://github.com/heyman/heynote/blob/main/LICENSE)）
@@ -245,7 +245,7 @@ Wisp 的诞生深度受益于以下优秀的开源项目，特此诚挚致谢并
 
 ## 许可证
 
-本项目自有代码采用 **[MIT](LICENSE-MIT) OR [Apache-2.0](LICENSE-APACHE)** 双许可协议（其中 `wisp-ui` 采用 `Apache-2.0`）。所包含的第三方开源代码与依赖分别遵循其各自原始许可协议，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+本项目采用 **[GNU General Public License v3.0 or later（GPL-3.0-or-later）](LICENSE)** 开源许可协议。所包含的第三方开源代码与依赖分别遵循其各自原始许可协议，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 <p align="center">
   <sub>Crafted with ♥ by <a href="https://github.com/smileslove">smileslove</a></sub>

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Dual-pane JSON Workbench UI: validation, relaxed repair, formatting & key
 //! sorting, escape/unescape & deep nested JSON expansion, JSONPath query, and

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Shared dual-pane input/output workbench painting helpers for standalone
 //! developer tools (Text Workbench, Codec & Hash, and future tools).

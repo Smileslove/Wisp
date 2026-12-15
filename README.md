@@ -231,11 +231,11 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 Wisp stands on the shoulders of the following open-source projects:
 
-* **[WinC](https://github.com/DEEIX-AI/Winc)** (Copyright 2026 Chenyme and DEEIX AI, [Apache-2.0](vendor/winc/LICENSE)) & **[cpui-render](https://crates.io/crates/cpui-render)** ([Apache-2.0](LICENSE-APACHE))
+* **[WinC](https://github.com/DEEIX-AI/Winc)** (Copyright 2026 Chenyme and DEEIX AI, [Apache-2.0](vendor/winc/LICENSE)) & **[cpui-render](https://crates.io/crates/cpui-render)** (Apache-2.0)
   * Wisp uses `cpui-render` for pure-Rust native CPU rendering and reuses WinC's Apache-2.0 core crates (`winc-core`, `winc-syntax`, `winc-emoji`) for text layout, specialized syntax rules, Myers diff, strict JSON formatting, and the clean dual-island desktop shell design.
   * Upstream snapshots and modifications are documented in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [vendor/winc/UPSTREAM.json](vendor/winc/UPSTREAM.json), with original [LICENSE](vendor/winc/LICENSE) and [NOTICE](vendor/winc/NOTICE) preserved intact.
 
-* **[limn-hl](https://crates.io/crates/limn-hl)** ([MIT](LICENSE-MIT))
+* **[limn-hl](https://crates.io/crates/limn-hl)** (MIT)
   * Zero-dependency pure-Rust syntax highlighting engine powering Wisp's bounded whole-block highlighter across general-purpose programming and configuration languages.
 
 * **[Heynote](https://github.com/heyman/heynote)** (by Jonatan Heyman, [MIT](https://github.com/heyman/heynote/blob/main/LICENSE))
@@ -245,7 +245,7 @@ Wisp stands on the shoulders of the following open-source projects:
 
 ## License
 
-First-party code in this repository is dual-licensed under **[MIT](LICENSE-MIT) OR [Apache-2.0](LICENSE-APACHE)** (`wisp-ui` is licensed under `Apache-2.0`). Third-party components retain their respective original licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+This project is licensed under the **[GNU General Public License v3.0 or later (GPL-3.0-or-later)](LICENSE)**. Third-party components retain their respective original licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 <p align="center">
   <sub>Crafted with ♥ by <a href="https://github.com/smileslove">smileslove</a></sub>
