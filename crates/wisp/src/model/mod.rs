@@ -1975,7 +1975,42 @@ impl AppModel {
         Ok(true)
     }
 
-    /// Close every open tab except `keep_index`, preserving closed tabs for reopen.
+    /// Pin or unpin a document tab, keeping pinned tabs grouped at the left of the tab strip.
+    pub fn toggle_pin_document(&mut self, index: usize) -> Result<bool> {
+        let Some(doc) = self.workspace.documents.get_mut(index) else {
+            return Ok(false);
+        };
+        doc.pinned = !doc.pinned;
+        let doc_id = doc.id.clone();
+        if !self.open_document_ids.iter().any(|id| id == &doc_id) {
+            self.open_document_ids.push(doc_id);
+        }
+        self.sort_pinned_open_tabs();
+        self.revision += 1;
+        Ok(true)
+    }
+
+    fn sort_pinned_open_tabs(&mut self) {
+        let mut pinned = Vec::new();
+        let mut unpinned = Vec::new();
+        for id in self.open_document_ids.drain(..) {
+            let is_pinned = self
+                .workspace
+                .documents
+                .iter()
+                .find(|d| d.id == id)
+                .is_some_and(|d| d.pinned);
+            if is_pinned {
+                pinned.push(id);
+            } else {
+                unpinned.push(id);
+            }
+        }
+        self.open_document_ids.extend(pinned);
+        self.open_document_ids.extend(unpinned);
+    }
+
+    /// Close every open tab except `keep_index` (and any pinned tabs), preserving closed tabs for reopen.
     pub fn close_other_documents(&mut self, keep_index: usize) -> Result<bool> {
         let Some(keep_id) = self
             .workspace
@@ -1985,17 +2020,25 @@ impl AppModel {
         else {
             return Ok(false);
         };
-        if !self.open_document_ids.iter().any(|id| id != &keep_id) {
+        let pinned_ids: std::collections::HashSet<String> = self
+            .workspace
+            .documents
+            .iter()
+            .filter(|d| d.pinned)
+            .map(|d| d.id.clone())
+            .collect();
+        let is_protected = |id: &str| id == keep_id || pinned_ids.contains(id);
+        if !self.open_document_ids.iter().any(|id| !is_protected(id)) {
             return Ok(false);
         }
         self.sync_active_block()?;
         let closing: Vec<String> = self
             .open_document_ids
             .iter()
-            .filter(|id| *id != &keep_id)
+            .filter(|id| !is_protected(id))
             .cloned()
             .collect();
-        self.open_document_ids.retain(|id| id == &keep_id);
+        self.open_document_ids.retain(|id| is_protected(id));
         for id in closing {
             self.closed_document_ids.retain(|closed| closed != &id);
             self.closed_document_ids.push(id);
@@ -2006,7 +2049,7 @@ impl AppModel {
         Ok(true)
     }
 
-    /// Close every open tab to the right of `index` in the tab strip.
+    /// Close every open unpinned tab to the right of `index` in the tab strip.
     pub fn close_documents_to_right(&mut self, index: usize) -> Result<bool> {
         let Some(anchor_id) = self
             .workspace
@@ -2027,7 +2070,25 @@ impl AppModel {
             return Ok(false);
         }
         self.sync_active_block()?;
-        let closing: Vec<String> = self.open_document_ids.drain((anchor_pos + 1)..).collect();
+        let mut kept_right = Vec::new();
+        let mut closing = Vec::new();
+        for id in self.open_document_ids.drain((anchor_pos + 1)..) {
+            let is_pinned = self
+                .workspace
+                .documents
+                .iter()
+                .find(|d| d.id == id)
+                .is_some_and(|d| d.pinned);
+            if is_pinned {
+                kept_right.push(id);
+            } else {
+                closing.push(id);
+            }
+        }
+        self.open_document_ids.extend(kept_right);
+        if closing.is_empty() {
+            return Ok(false);
+        }
         let active_was_closed = self
             .workspace
             .current_document()

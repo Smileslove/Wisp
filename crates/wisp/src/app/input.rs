@@ -234,13 +234,27 @@ impl WispApp {
         }
         if self.shell.search_focused {
             match logical_key {
+                Key::Named(NamedKey::ArrowUp) => {
+                    if self.shell.search_history_step(true) {
+                        self.session
+                            .model
+                            .refresh_search(&self.shell.search_query)?;
+                    }
+                }
+                Key::Named(NamedKey::ArrowDown) => {
+                    if self.shell.search_history_step(false) {
+                        self.session
+                            .model
+                            .refresh_search(&self.shell.search_query)?;
+                    }
+                }
                 Key::Named(NamedKey::Backspace | NamedKey::Delete) => {
                     self.shell.search_backspace();
                 }
                 Key::Named(NamedKey::Enter) => {
-                    self.session
-                        .model
-                        .refresh_search(&self.shell.search_query)?;
+                    let query = self.shell.search_query.clone();
+                    self.shell.record_search_history(&query);
+                    self.session.model.refresh_search(&query)?;
                     if !self.session.model.search_results().is_empty() {
                         self.apply_ui_action(UiAction::SelectSearchResult(0))?;
                     }
@@ -660,6 +674,16 @@ impl WispApp {
                     self.shell.find_set_focus(next_replace);
                 }
             }
+            Key::Named(NamedKey::ArrowUp) => {
+                if self.shell.find_history_step(true) {
+                    self.run_find_step(true, true)?;
+                }
+            }
+            Key::Named(NamedKey::ArrowDown) => {
+                if self.shell.find_history_step(false) {
+                    self.run_find_step(true, true)?;
+                }
+            }
             Key::Named(NamedKey::Enter) => {
                 if self.modifiers.alt_key() {
                     let is_query = !self.shell.find_focus_is_replace();
@@ -670,6 +694,8 @@ impl WispApp {
                 } else if self.shell.find_focus_is_replace() {
                     self.apply_ui_action(UiAction::FindReplaceOne)?;
                 } else {
+                    let query = self.shell.find_query().to_owned();
+                    self.shell.record_search_history(&query);
                     self.run_find_step(!self.modifiers.shift_key(), false)?;
                 }
             }

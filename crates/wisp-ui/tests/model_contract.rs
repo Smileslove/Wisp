@@ -52,6 +52,7 @@ impl UiModel for VirtualNote {
             block_count: 1,
             current_block_index: 0,
             dirty: false,
+            pinned: false,
         })
     }
 

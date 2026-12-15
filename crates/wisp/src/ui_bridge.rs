@@ -348,6 +348,7 @@ impl UiModel for AppView<'_> {
             block_count: document.blocks.len(),
             current_block_index: document.current_block_index,
             dirty: self.model.document_is_dirty(&document.id),
+            pinned: document.pinned,
         })
     }
 

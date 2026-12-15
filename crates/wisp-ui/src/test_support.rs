@@ -151,6 +151,7 @@ impl UiModel for MockModel {
             block_count: document.blocks.len(),
             current_block_index: document.current_block,
             dirty: document.dirty,
+            pinned: false,
         })
     }
 

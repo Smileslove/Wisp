@@ -1552,6 +1552,11 @@ pub struct ShellState {
     pub(crate) todo_input: Option<TodoInputState>,
     pub(crate) pending_todo_delete: Option<PendingTodoDelete>,
     pub(crate) color_picker: Option<crate::components::color_picker::ColorPickerState>,
+    search_history: Vec<String>,
+    search_history_idx: Option<usize>,
+    search_history_draft: String,
+    find_history_idx: Option<usize>,
+    find_history_draft: String,
 }
 
 impl ShellState {
@@ -1632,6 +1637,11 @@ impl ShellState {
             todo_input: None,
             pending_todo_delete: None,
             color_picker: None,
+            search_history: Vec::new(),
+            search_history_idx: None,
+            search_history_draft: String::new(),
+            find_history_idx: None,
+            find_history_draft: String::new(),
         }
     }
 
@@ -3286,6 +3296,92 @@ impl ShellState {
     pub fn color_picker_set_preset(&mut self, rgba: [u8; 4]) {
         if let Some(picker) = self.color_picker.as_mut() {
             picker.set_rgba(rgba);
+        }
+    }
+
+    /// Record a non-empty search or find query into the shared search history ring.
+    pub fn record_search_history(&mut self, query: &str) {
+        const MAX_SEARCH_HISTORY: usize = 25;
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.search_history.retain(|entry| entry != trimmed);
+        self.search_history.insert(0, trimmed.to_owned());
+        if self.search_history.len() > MAX_SEARCH_HISTORY {
+            self.search_history.truncate(MAX_SEARCH_HISTORY);
+        }
+        self.search_history_idx = None;
+        self.find_history_idx = None;
+    }
+
+    /// Navigate global search history (`older == true` for Up, `false` for Down).
+    pub fn search_history_step(&mut self, older: bool) -> bool {
+        if self.search_history.is_empty() {
+            return false;
+        }
+        if older {
+            let next_idx = match self.search_history_idx {
+                None => {
+                    self.search_history_draft = self.search_query.clone();
+                    0
+                }
+                Some(idx) if idx + 1 < self.search_history.len() => idx + 1,
+                Some(_) => return false,
+            };
+            self.search_history_idx = Some(next_idx);
+            self.search_query = self.search_history[next_idx].clone();
+            self.search_all_selected = false;
+            true
+        } else {
+            let Some(idx) = self.search_history_idx else {
+                return false;
+            };
+            if idx == 0 {
+                self.search_history_idx = None;
+                self.search_query = std::mem::take(&mut self.search_history_draft);
+            } else {
+                let next_idx = idx - 1;
+                self.search_history_idx = Some(next_idx);
+                self.search_query = self.search_history[next_idx].clone();
+            }
+            self.search_all_selected = false;
+            true
+        }
+    }
+
+    /// Navigate in-block find query history (`older == true` for Up, `false` for Down).
+    pub fn find_history_step(&mut self, older: bool) -> bool {
+        if self.search_history.is_empty() || self.find_focus_is_replace() {
+            return false;
+        }
+        if older {
+            let next_idx = match self.find_history_idx {
+                None => {
+                    self.find_history_draft = self.find.query.clone();
+                    0
+                }
+                Some(idx) if idx + 1 < self.search_history.len() => idx + 1,
+                Some(_) => return false,
+            };
+            self.find_history_idx = Some(next_idx);
+            self.find.query = self.search_history[next_idx].clone();
+            self.find.query_all_selected = false;
+            true
+        } else {
+            let Some(idx) = self.find_history_idx else {
+                return false;
+            };
+            if idx == 0 {
+                self.find_history_idx = None;
+                self.find.query = std::mem::take(&mut self.find_history_draft);
+            } else {
+                let next_idx = idx - 1;
+                self.find_history_idx = Some(next_idx);
+                self.find.query = self.search_history[next_idx].clone();
+            }
+            self.find.query_all_selected = false;
+            true
         }
     }
 

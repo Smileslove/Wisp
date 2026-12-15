@@ -121,6 +121,8 @@ pub struct DocumentView<'a> {
     pub current_block_index: usize,
     /// Whether the document has unsaved edits.
     pub dirty: bool,
+    /// Whether this document tab is pinned to the left of the tab strip.
+    pub pinned: bool,
 }
 
 /// One stored block. Active editor text is supplied separately by

@@ -742,6 +742,10 @@ pub enum MarkdownTableMutation {
     InsertColumnRight,
     /// Delete the active column (disabled when only one column remains).
     DeleteColumn,
+    /// Sort body rows ascending by the active column.
+    SortColumnAsc,
+    /// Sort body rows descending by the active column.
+    SortColumnDesc,
 }
 
 /// Application or shell action associated with a hit region.
@@ -857,6 +861,8 @@ pub enum UiAction {
     DuplicateDocument(usize),
     /// Close every open tab except the target document.
     CloseOtherDocuments(usize),
+    /// Pin or unpin a document tab on the left side of the tab bar.
+    TogglePinDocument(usize),
     /// Close every open tab to the right of the target document.
     CloseDocumentsToRight(usize),
     /// Request inline delete confirmation for a workspace document in the sidebar.

@@ -3176,3 +3176,51 @@ fn inline_color_picker_replaces_literal_and_undoes_cleanly() -> Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn pinned_tabs_search_history_and_markdown_table_sort_work_end_to_end() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let session = PersistentSession::load(Some(dir.path()))?;
+    let mut app = WispApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+    app.apply_ui_action(UiAction::NewDocument)?;
+    app.apply_ui_action(UiAction::NewDocument)?;
+    // Pin the third document (index 2); it moves to the left of the tab strip
+    // and survives CloseOtherDocuments(1).
+    app.apply_ui_action(UiAction::TogglePinDocument(2))?;
+    assert!(app.session.model.workspace().documents[2].pinned);
+    assert_eq!(app.session.model.open_document_index(0), Some(2));
+    app.apply_ui_action(UiAction::CloseOtherDocuments(1))?;
+    assert_eq!(app.session.model.open_document_ids().len(), 2);
+
+    // Search history Up/Down cycles recorded queries and restores draft.
+    app.shell.record_search_history("alpha");
+    app.shell.record_search_history("beta");
+    app.shell.search_query = "draft".to_owned();
+    assert!(app.shell.search_history_step(true));
+    assert_eq!(app.shell.search_query, "beta");
+    assert!(app.shell.search_history_step(true));
+    assert_eq!(app.shell.search_query, "alpha");
+    assert!(app.shell.search_history_step(false));
+    assert_eq!(app.shell.search_query, "beta");
+    assert!(app.shell.search_history_step(false));
+    assert_eq!(app.shell.search_query, "draft");
+
+    // Markdown table numeric column sort (Asc) with single-step Undo.
+    app.apply_ui_action(UiAction::SetLanguage("markdown"))?;
+    let table = "| Name | Score |\n|---|---|\n| Bob | 10 |\n| Ada | 2 |\n| Zoe | 25 |";
+    app.session.model.insert(table.to_owned())?;
+    app.apply_ui_action(UiAction::MutateMarkdownTable {
+        block_index: 0,
+        line: 2,
+        column: 9,
+        mutation: wisp_ui::MarkdownTableMutation::SortColumnAsc,
+    })?;
+    assert_eq!(
+        app.session.model.editor()?.get_content(),
+        "| Name | Score |\n|---|---|\n| Ada | 2 |\n| Bob | 10 |\n| Zoe | 25 |"
+    );
+    app.run_command(Command::Undo)?;
+    assert_eq!(app.session.model.editor()?.get_content(), table);
+
+    Ok(())
+}

@@ -589,6 +589,65 @@ pub fn mutate_markdown_table(
                 selection_end: caret,
             })
         }
+        MarkdownTableMutation::SortColumnAsc | MarkdownTableMutation::SortColumnDesc => {
+            let body_start = delim + 1;
+            if body_start >= end {
+                return None;
+            }
+            let sort_col = col_idx.min(header_cols.saturating_sub(1));
+            let ascending = matches!(mutation, MarkdownTableMutation::SortColumnAsc);
+            let mut body_rows: Vec<(usize, &str, String)> = lines[body_start..=end]
+                .iter()
+                .enumerate()
+                .map(|(idx, &line)| {
+                    let cells = parse_table_row_cells(line);
+                    let key = cells
+                        .get(sort_col)
+                        .map(|c| line[c.content.clone()].trim().to_owned())
+                        .unwrap_or_default();
+                    (idx, line, key)
+                })
+                .collect();
+            body_rows.sort_by(|a, b| {
+                let ord = compare_table_cell_keys(&a.2, &b.2);
+                let ord = if ascending { ord } else { ord.reverse() };
+                ord.then_with(|| a.0.cmp(&b.0))
+            });
+            let mut rebuilt: Vec<&str> = Vec::with_capacity(end - start + 1);
+            rebuilt.extend_from_slice(&lines[start..body_start]);
+            for (_, line, _) in &body_rows {
+                rebuilt.push(line);
+            }
+            let new_text = rebuilt.join("\n");
+            let old_text = lines[start..=end].join("\n");
+            if new_text == old_text {
+                return None;
+            }
+            let caret = TextPosition::new(cursor.line.min(end), cursor.column);
+            Some(MarkdownEditPlan {
+                replace: Some((
+                    TextPosition::new(start, 0),
+                    TextPosition::new(end, lines[end].chars().count()),
+                    new_text,
+                )),
+                selection_start: caret,
+                selection_end: caret,
+            })
+        }
+    }
+}
+
+fn compare_table_cell_keys(a: &str, b: &str) -> std::cmp::Ordering {
+    let parse_num = |s: &str| -> Option<f64> {
+        let cleaned = s.trim().trim_end_matches('%').replace(',', "");
+        cleaned.parse::<f64>().ok().filter(|v| v.is_finite())
+    };
+    match (parse_num(a), parse_num(b)) {
+        (Some(na), Some(nb)) => na.total_cmp(&nb),
+        _ => a
+            .to_lowercase()
+            .cmp(&b.to_lowercase())
+            .then_with(|| a.cmp(b)),
     }
 }
 

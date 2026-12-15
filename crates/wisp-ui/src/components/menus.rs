@@ -271,7 +271,17 @@ fn draw_tab_context_menu(
     let has_others = open_docs.len() > 1;
     let has_right = tab_pos.is_some_and(|pos| pos + 1 < open_docs.len());
 
+    let is_pinned = model.document(document_index).is_some_and(|doc| doc.pinned);
     let mut items: Vec<Option<(&'static str, &'static str, HitTarget)>> = vec![
+        Some((
+            if is_pinned {
+                "取消固定标签"
+            } else {
+                "固定标签页"
+            },
+            "",
+            HitTarget::TogglePinDocument(document_index),
+        )),
         Some(("重命名", "", HitTarget::StartRenameTab(document_index))),
         Some(("复制笔记", "", HitTarget::DuplicateDocument(document_index))),
         None,

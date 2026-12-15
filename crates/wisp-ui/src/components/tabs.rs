@@ -395,6 +395,27 @@ fn paint_tab_item(
     output
         .hits
         .push((tab, HitTarget::SelectDocument(document_index)));
+    if document.pinned {
+        let pin_hovered = !dragged && hovered(state, close);
+        if pin_hovered {
+            frame.rect_clipped(close, palette.hover, close.h / 2.0, tab_clip);
+        }
+        icons::pin(
+            frame,
+            center(close),
+            true,
+            if pin_hovered {
+                palette.text
+            } else {
+                palette.accent
+            },
+            tab_clip,
+        );
+        output
+            .hits
+            .push((close, HitTarget::TogglePinDocument(document_index)));
+        return;
+    }
     if document.dirty && !tab_hovered {
         let dot_size = metrics.scale(6.0);
         let dot = Rect::new(

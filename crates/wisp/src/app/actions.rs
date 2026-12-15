@@ -445,6 +445,10 @@ impl WispApp {
                     self.shell.editor_focused = self.session.model.has_open_documents();
                 }
             }
+            UiAction::TogglePinDocument(index) => {
+                self.shell.close_popup_menu();
+                self.session.model.toggle_pin_document(index)?;
+            }
             UiAction::CloseDocumentsToRight(index) => {
                 self.cancel_ime_composition();
                 if self.session.model.close_documents_to_right(index)? {

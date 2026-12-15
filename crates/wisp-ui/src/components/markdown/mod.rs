@@ -1753,9 +1753,11 @@ fn paint_table_overlay_controls(
         ("−行", MarkdownTableMutation::DeleteRow, !is_header),
         ("+列", MarkdownTableMutation::InsertColumnRight, true),
         ("−列", MarkdownTableMutation::DeleteColumn, col_count > 1),
+        ("↑", MarkdownTableMutation::SortColumnAsc, true),
+        ("↓", MarkdownTableMutation::SortColumnDesc, true),
     ];
 
-    let mut widths = [0.0f32; 4];
+    let mut widths = [0.0f32; 6];
     let mut total_w = 4.0; // inner left + right padding
     for (i, (label, _, _)) in items.iter().enumerate() {
         let w = (frame.measure(FontKind::Ui, font_size, label) + pad_x * 2.0).ceil();

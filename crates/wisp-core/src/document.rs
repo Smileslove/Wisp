@@ -27,6 +27,10 @@ pub struct Document {
 
     /// When this document was last modified
     pub modified_at: DateTime<Utc>,
+
+    /// Whether this document tab is pinned to the left side of the tab bar
+    #[serde(default)]
+    pub pinned: bool,
 }
 
 impl Document {
@@ -40,6 +44,7 @@ impl Document {
             current_block_index: 0,
             created_at: now,
             modified_at: now,
+            pinned: false,
         }
     }
 
@@ -53,6 +58,7 @@ impl Document {
             current_block_index: 0,
             created_at: now,
             modified_at: now,
+            pinned: false,
         }
     }
 
