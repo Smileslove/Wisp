@@ -3142,3 +3142,37 @@ fn markdown_preview_two_stage_select_all_lock_and_scroll_memory() -> Result<()> 
 
     Ok(())
 }
+
+#[test]
+fn inline_color_picker_replaces_literal_and_undoes_cleanly() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let session = PersistentSession::load(Some(dir.path()))?;
+    let mut app = WispApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+    app.session.model.insert("color: #3b82f6;".to_owned())?;
+
+    app.apply_ui_action(UiAction::OpenColorPicker {
+        block_index: 0,
+        line: 0,
+        char_start: 7,
+        char_end: 14,
+        rgba: [0x3b, 0x82, 0xf6, 255],
+        is_rgb_fn: false,
+    })?;
+    assert!(app.shell.color_picker_is_open());
+
+    // Pick preset Red and switch output format to RGB, then apply.
+    app.apply_ui_action(UiAction::ColorPickerPreset([239, 68, 68, 255]))?;
+    app.apply_ui_action(UiAction::ColorPickerFormat(1))?;
+    app.apply_ui_action(UiAction::ApplyColorPicker)?;
+    assert!(!app.shell.color_picker_is_open());
+    assert_eq!(
+        app.session.model.editor()?.get_content(),
+        "color: rgb(239, 68, 68);"
+    );
+
+    // Single Undo restores original hex literal.
+    app.run_command(Command::Undo)?;
+    assert_eq!(app.session.model.editor()?.get_content(), "color: #3b82f6;");
+
+    Ok(())
+}

@@ -1551,6 +1551,7 @@ pub struct ShellState {
     todo_bucket_overrides: HashMap<(String, TodoBucket), bool>,
     pub(crate) todo_input: Option<TodoInputState>,
     pub(crate) pending_todo_delete: Option<PendingTodoDelete>,
+    pub(crate) color_picker: Option<crate::components::color_picker::ColorPickerState>,
 }
 
 impl ShellState {
@@ -1630,6 +1631,7 @@ impl ShellState {
             todo_bucket_overrides: HashMap::new(),
             todo_input: None,
             pending_todo_delete: None,
+            color_picker: None,
         }
     }
 
@@ -2693,6 +2695,10 @@ impl ShellState {
             self.close_open_menu();
             return true;
         }
+        if self.color_picker.is_some() {
+            self.color_picker = None;
+            return true;
+        }
         if self.settings.choice.is_some() {
             self.settings.close_choice();
             self.clear_preedit();
@@ -3181,6 +3187,121 @@ impl ShellState {
             .copied()
             .unwrap_or(0.0)
             .max(0.0);
+    }
+
+    /// Open the floating color picker popover for a color literal.
+    pub fn open_color_picker(
+        &mut self,
+        block_index: usize,
+        line: usize,
+        char_start: usize,
+        char_end: usize,
+        rgba: [u8; 4],
+        is_rgb_fn: bool,
+    ) {
+        let anchor = self.pointer.unwrap_or((160.0, 160.0));
+        self.close_open_menu();
+        self.color_picker = Some(crate::components::color_picker::ColorPickerState::new(
+            block_index,
+            line,
+            char_start,
+            char_end,
+            anchor,
+            rgba,
+            is_rgb_fn,
+        ));
+    }
+
+    /// Close the floating color picker popover.
+    pub fn close_color_picker(&mut self) {
+        self.color_picker = None;
+    }
+
+    /// Whether the floating color picker popover is currently open.
+    pub fn color_picker_is_open(&self) -> bool {
+        self.color_picker.is_some()
+    }
+
+    /// Update the open color picker from the current pointer coordinates inside the SV pad.
+    pub fn color_picker_pick_sv(&mut self, window_width: f32, window_height: f32) -> bool {
+        let Some((px, py)) = self.pointer else {
+            return false;
+        };
+        let metrics = self.settings.metrics();
+        let window = Rect::new(0.0, 0.0, window_width, window_height);
+        let Some(picker) = self.color_picker.as_mut() else {
+            return false;
+        };
+        let geom =
+            crate::components::color_picker::color_picker_geometry(picker.anchor, window, metrics);
+        picker.sat = ((px - geom.sv.x) / geom.sv.w.max(1.0)).clamp(0.0, 1.0);
+        picker.val = (1.0 - (py - geom.sv.y) / geom.sv.h.max(1.0)).clamp(0.0, 1.0);
+        true
+    }
+
+    /// Update the open color picker hue from the current pointer x coordinate.
+    pub fn color_picker_pick_hue(&mut self, window_width: f32, window_height: f32) -> bool {
+        let Some((px, _)) = self.pointer else {
+            return false;
+        };
+        let metrics = self.settings.metrics();
+        let window = Rect::new(0.0, 0.0, window_width, window_height);
+        let Some(picker) = self.color_picker.as_mut() else {
+            return false;
+        };
+        let geom =
+            crate::components::color_picker::color_picker_geometry(picker.anchor, window, metrics);
+        picker.hue = (((px - geom.hue.x) / geom.hue.w.max(1.0)).clamp(0.0, 1.0)) * 360.0;
+        true
+    }
+
+    /// Update the open color picker alpha from the current pointer x coordinate.
+    pub fn color_picker_pick_alpha(&mut self, window_width: f32, window_height: f32) -> bool {
+        let Some((px, _)) = self.pointer else {
+            return false;
+        };
+        let metrics = self.settings.metrics();
+        let window = Rect::new(0.0, 0.0, window_width, window_height);
+        let Some(picker) = self.color_picker.as_mut() else {
+            return false;
+        };
+        let geom =
+            crate::components::color_picker::color_picker_geometry(picker.anchor, window, metrics);
+        picker.alpha = ((px - geom.alpha.x) / geom.alpha.w.max(1.0)).clamp(0.0, 1.0);
+        true
+    }
+
+    /// Switch the open color picker output format (`0` = Hex, `1` = RGB, `2` = RGBA).
+    pub fn color_picker_set_format(&mut self, code: u8) {
+        if let Some(picker) = self.color_picker.as_mut() {
+            picker.format = match code {
+                1 => crate::components::color_swatch::ColorFormat::Rgb,
+                2 => crate::components::color_swatch::ColorFormat::Rgba,
+                _ => crate::components::color_swatch::ColorFormat::Hex,
+            };
+        }
+    }
+
+    /// Apply a quick preset RGBA color inside the open color picker.
+    pub fn color_picker_set_preset(&mut self, rgba: [u8; 4]) {
+        if let Some(picker) = self.color_picker.as_mut() {
+            picker.set_rgba(rgba);
+        }
+    }
+
+    /// Consume the open color picker and return `(block_index, line, char_start, char_end, text)`.
+    pub fn take_color_picker_replacement(
+        &mut self,
+    ) -> Option<(usize, usize, usize, usize, String)> {
+        let picker = self.color_picker.take()?;
+        let formatted = picker.formatted();
+        Some((
+            picker.block_index,
+            picker.line,
+            picker.char_start,
+            picker.char_end,
+            formatted,
+        ))
     }
 
     /// Move the caret vertically across variable-height visual rows (e.g., Markdown

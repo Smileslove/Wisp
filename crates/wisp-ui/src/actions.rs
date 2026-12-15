@@ -783,6 +783,35 @@ pub enum UiAction {
     ToggleMarkdownPreview(usize),
     /// Toggle read-only preview lock for a Markdown block.
     ToggleMarkdownLock(usize),
+    /// Open the floating color picker popover anchored to an inline color swatch.
+    OpenColorPicker {
+        /// Block index within the active document.
+        block_index: usize,
+        /// Zero-based logical line containing the color literal.
+        line: usize,
+        /// Start Unicode scalar column of the color literal.
+        char_start: usize,
+        /// End Unicode scalar column (exclusive) of the color literal.
+        char_end: usize,
+        /// Initial RGBA bytes.
+        rgba: [u8; 4],
+        /// Whether the source literal used `rgb(...)`/`rgba(...)` syntax.
+        is_rgb_fn: bool,
+    },
+    /// Interact with the SV gradient pad inside the color picker popover.
+    ColorPickerSv,
+    /// Interact with the Hue slider bar inside the color picker popover.
+    ColorPickerHue,
+    /// Interact with the Alpha slider bar inside the color picker popover.
+    ColorPickerAlpha,
+    /// Switch the color picker output format (`0` = Hex, `1` = RGB, `2` = RGBA).
+    ColorPickerFormat(u8),
+    /// Select a quick preset RGBA swatch inside the color picker.
+    ColorPickerPreset([u8; 4]),
+    /// Write the currently picked color back to the source literal and close the popover.
+    ApplyColorPicker,
+    /// Dismiss the color picker popover without modifying the document.
+    CloseColorPicker,
     /// Toggle a GFM task-list checkbox on a specific line inside a Markdown block.
     ToggleMarkdownTask {
         /// Block index within the active document.

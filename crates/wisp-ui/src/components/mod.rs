@@ -11,7 +11,8 @@
 
 #![allow(clippy::too_many_arguments)]
 
-mod color_swatch;
+pub(crate) mod color_picker;
+pub(crate) mod color_swatch;
 mod common;
 mod editor;
 pub(crate) mod markdown;

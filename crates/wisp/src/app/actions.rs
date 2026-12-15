@@ -15,6 +15,21 @@ impl WispApp {
             // Reset the native composition as well as the UI's preedit display.
             self.cancel_ime_composition();
         }
+        if self.shell.color_picker_is_open()
+            && !matches!(
+                action,
+                UiAction::OpenColorPicker { .. }
+                    | UiAction::ColorPickerSv
+                    | UiAction::ColorPickerHue
+                    | UiAction::ColorPickerAlpha
+                    | UiAction::ColorPickerFormat(_)
+                    | UiAction::ColorPickerPreset(_)
+                    | UiAction::ApplyColorPicker
+                    | UiAction::CloseColorPicker
+            )
+        {
+            self.shell.close_color_picker();
+        }
         match action {
             UiAction::ToggleSidebar => self.toggle_sidebar(),
             UiAction::NewDocument => {
@@ -195,6 +210,88 @@ impl WispApp {
                         self.shell.toggle_markdown_lock(&block_id);
                     }
                 }
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::OpenColorPicker {
+                block_index,
+                line,
+                char_start,
+                char_end,
+                rgba,
+                is_rgb_fn,
+            } => {
+                self.cancel_ime_composition();
+                self.shell.open_color_picker(
+                    block_index,
+                    line,
+                    char_start,
+                    char_end,
+                    rgba,
+                    is_rgb_fn,
+                );
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::ColorPickerSv => {
+                let (w, h) = self
+                    .renderer
+                    .as_ref()
+                    .map(wisp_ui::UiRenderer::logical_size)
+                    .unwrap_or((1000.0, 700.0));
+                self.shell.color_picker_pick_sv(w, h);
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::ColorPickerHue => {
+                let (w, h) = self
+                    .renderer
+                    .as_ref()
+                    .map(wisp_ui::UiRenderer::logical_size)
+                    .unwrap_or((1000.0, 700.0));
+                self.shell.color_picker_pick_hue(w, h);
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::ColorPickerAlpha => {
+                let (w, h) = self
+                    .renderer
+                    .as_ref()
+                    .map(wisp_ui::UiRenderer::logical_size)
+                    .unwrap_or((1000.0, 700.0));
+                self.shell.color_picker_pick_alpha(w, h);
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::ColorPickerFormat(code) => {
+                self.shell.color_picker_set_format(code);
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::ColorPickerPreset(rgba) => {
+                self.shell.color_picker_set_preset(rgba);
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::ApplyColorPicker => {
+                if let Some((block_index, line, char_start, char_end, formatted)) =
+                    self.shell.take_color_picker_replacement()
+                {
+                    self.session.model.select_block(block_index)?;
+                    let new_end = char_start + formatted.chars().count();
+                    self.session.model.apply_range_edit(
+                        Some(((line, char_start), (line, char_end))),
+                        &formatted,
+                        (line, new_end),
+                        (line, new_end),
+                    )?;
+                    self.shell.editor_focused = true;
+                }
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::CloseColorPicker => {
+                self.shell.close_color_picker();
                 self.request_redraw();
                 return Ok(());
             }

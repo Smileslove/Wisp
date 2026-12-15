@@ -1687,20 +1687,6 @@ fn draw_block_lines(
                 text_clip,
             );
 
-            if options.show_color_swatches {
-                draw_color_swatches(
-                    frame,
-                    line.as_ref(),
-                    positions,
-                    segment,
-                    text_origin,
-                    baseline,
-                    row,
-                    palette,
-                    text_clip,
-                );
-            }
-
             push_editor_hits(
                 hits,
                 clip,
@@ -1713,6 +1699,23 @@ fn draw_block_lines(
                 line_index,
                 options.show_line_numbers,
             );
+
+            if options.show_color_swatches {
+                draw_color_swatches(
+                    frame,
+                    line.as_ref(),
+                    positions,
+                    segment,
+                    text_origin,
+                    baseline,
+                    row,
+                    block_index,
+                    line_index,
+                    palette,
+                    text_clip,
+                    hits,
+                );
+            }
 
             if seg_index + 1 == segments.len() {
                 if let Some(annotation) = model.block_line_annotation(block_index, line_index) {
@@ -1951,6 +1954,7 @@ fn draw_boundary_whitespace(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_color_swatches(
     frame: &mut Painter<'_, '_>,
     line: &str,
@@ -1959,8 +1963,11 @@ fn draw_color_swatches(
     text_origin: f32,
     baseline: f32,
     row: Rect,
+    block_index: usize,
+    line_index: usize,
     palette: &Palette,
     text_clip: Rect,
+    hits: &mut Vec<HitRegion>,
 ) {
     let swatches = super::color_swatch::scan_line_colors(line);
     if swatches.is_empty() {
@@ -1997,6 +2004,21 @@ fn draw_color_swatches(
             );
         }
         frame.rect_clipped(rect, swatch.color, 1.25, text_clip);
+        let hit_top = (bar_y - 3.0).max(row.y);
+        let hit_rect = Rect::new(left, hit_top, width, (row.bottom() - hit_top).max(6.0));
+        push_clipped_hit(
+            hits,
+            hit_rect,
+            text_clip,
+            HitTarget::OpenColorPicker {
+                block_index,
+                line: line_index,
+                char_start: swatch.char_start,
+                char_end: swatch.char_end,
+                rgba: swatch.rgba,
+                is_rgb_fn: swatch.is_rgb_fn,
+            },
+        );
     }
 }
 

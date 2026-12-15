@@ -57,6 +57,9 @@ pub(super) fn draw_overlays(
     if state.undo_banner.is_some() && !state.settings_is_open() {
         draw_undo_banner(frame, layout, state, palette, output);
     }
+    if state.color_picker.is_some() && !state.settings_is_open() {
+        super::color_picker::draw_color_picker(frame, layout, state, palette, &mut output.hits);
+    }
     let Some(menu) = state.open_menu else {
         return;
     };
