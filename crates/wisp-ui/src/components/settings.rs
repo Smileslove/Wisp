@@ -544,10 +544,10 @@ fn draw_body(
                     "界面",
                     &[
                         SettingKind::Theme,
-                        SettingKind::AppIcon,
                         SettingKind::Sidebar,
                         SettingKind::UiFont,
                         SettingKind::UiFontSize,
+                        SettingKind::AppIcon,
                     ],
                     metrics,
                     state,
@@ -656,10 +656,10 @@ fn draw_search_results(
             "外观",
             &[
                 SettingKind::Theme,
-                SettingKind::AppIcon,
                 SettingKind::Sidebar,
                 SettingKind::UiFont,
                 SettingKind::UiFontSize,
+                SettingKind::AppIcon,
             ][..],
         ),
         (
@@ -836,13 +836,13 @@ fn draw_setting_row(
         draw_theme_row(frame, row, metrics, state, palette, clip, hits);
         return;
     }
+    if setting == SettingKind::AppIcon {
+        draw_app_icon_row(frame, row, metrics, state, palette, clip, hits);
+        return;
+    }
     let (title, description): (&str, std::borrow::Cow<'static, str>) = match setting {
-        SettingKind::Theme => unreachable!("handled above"),
+        SettingKind::Theme | SettingKind::AppIcon => unreachable!("handled above"),
         SettingKind::Sidebar => ("显示侧栏", std::borrow::Cow::Borrowed("显示笔记与搜索区域")),
-        SettingKind::AppIcon => (
-            "应用图标",
-            std::borrow::Cow::Borrowed("实时切换 Dock 与任务切换器中的应用图标风格"),
-        ),
         SettingKind::AlwaysOnTop => (
             "始终置顶",
             std::borrow::Cow::Borrowed("钉住窗口悬浮在其他应用上方；关闭时按普通窗口层级显示"),
@@ -915,8 +915,7 @@ fn draw_setting_row(
         ),
     };
     let control_width = match setting {
-        SettingKind::Theme => metrics.scale(112.0),
-        SettingKind::AppIcon => metrics.scale(216.0),
+        SettingKind::Theme | SettingKind::AppIcon => metrics.scale(112.0),
         SettingKind::Sidebar
         | SettingKind::AlwaysOnTop
         | SettingKind::FollowCursorScreen
@@ -991,9 +990,7 @@ fn draw_setting_row(
             clip,
             hits,
         ),
-        SettingKind::AppIcon => {
-            draw_app_icon_selector(frame, control, metrics, state, palette, clip, hits);
-        }
+        SettingKind::AppIcon => unreachable!("handled above"),
         SettingKind::AlwaysOnTop => draw_toggle(
             frame,
             control,
@@ -1635,79 +1632,133 @@ fn draw_theme_preview_card(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_app_icon_selector(
+fn draw_app_icon_row(
     frame: &mut Painter<'_, '_>,
-    control: Rect,
+    row: Rect,
     metrics: SettingsMetrics,
     state: &ShellState,
     palette: &Palette,
     clip: Rect,
     hits: &mut Vec<crate::HitRegion>,
 ) {
+    let inset = metrics.scale(SETTING_INSET);
+    let title_y = row.y + metrics.scale(12.0);
+    let title_h = metrics.scale(18.0);
+    let title_rect = Rect::new(
+        row.x + inset,
+        title_y,
+        (row.w - inset * 2.0).max(0.0),
+        title_h,
+    );
+    frame.text(
+        FontKind::Ui,
+        metrics.shell.ui_font_size,
+        title_rect.x,
+        centered_baseline(frame, FontKind::Ui, metrics.shell.ui_font_size, title_rect),
+        "应用图标",
+        palette.text,
+        clip,
+    );
+    let desc_rect = Rect::new(
+        title_rect.x,
+        title_rect.bottom() + metrics.scale(2.0),
+        title_rect.w,
+        metrics.scale(14.0),
+    );
+    frame.text(
+        FontKind::Ui,
+        metrics.small_font(),
+        desc_rect.x,
+        centered_baseline(frame, FontKind::Ui, metrics.small_font(), desc_rect),
+        "点击切换 Dock 与任务切换器中的应用图标",
+        palette.text_dim,
+        clip,
+    );
+
+    let cols = 3usize;
     let styles = crate::AppIconStyle::ALL;
-    let gap = metrics.scale(6.0);
-    let count = styles.len() as f32;
-    let item_w = ((control.w - gap * (count - 1.0)) / count).max(40.0);
-    let item_h = metrics.scale(28.0).min(control.h);
-    let y = control.y + (control.h - item_h) * 0.5;
-    let icon_px = metrics.scale(18.0).round().clamp(14.0, 22.0);
-    let label_font = metrics.scale(10.5).max(9.5);
+    let grid_top = desc_rect.bottom() + metrics.scale(10.0);
+    let grid_w = (row.w - inset * 2.0).max(0.0);
+    let col_gap = metrics.scale(12.0);
+    let row_gap = metrics.scale(10.0);
+    let tile_w = ((grid_w - col_gap * (cols as f32 - 1.0)) / cols as f32).max(56.0);
+    let icon_size = metrics.scale(48.0).round().clamp(36.0, 56.0);
+    let label_h = metrics.scale(18.0);
+    let tile_h = icon_size + metrics.scale(8.0) + label_h;
+    let label_font = metrics.small_font();
     let active_style = state.settings.window_options.app_icon;
 
     for (idx, style) in styles.into_iter().enumerate() {
-        let x = control.x + idx as f32 * (item_w + gap);
-        let pill = Rect::new(x, y, item_w, item_h);
+        let col = idx % cols;
+        let grid_row = idx / cols;
+        let tile_x = row.x + inset + col as f32 * (tile_w + col_gap);
+        let tile_y = grid_top + grid_row as f32 * (tile_h + row_gap);
+        let tile = Rect::new(tile_x, tile_y, tile_w, tile_h);
+
         let selected = active_style == style;
         let focused =
             state.settings.keyboard && state.settings.focused == SettingsFocus::AppIcon(style);
-        let is_hov = hovered(state, pill.intersect(clip));
-        let bg = if selected {
-            crate::theme::mix(palette.accent, palette.group_bg, 0.18)
-        } else if is_hov {
-            palette.hover
-        } else {
-            crate::theme::mix(palette.group_bg, palette.editor_bg, 0.55)
-        };
-        frame.rect_clipped(pill, bg, RADIUS_ROW, clip);
-        let border = if selected || focused {
-            palette.accent
-        } else {
-            palette.border
-        };
-        draw_outline(frame, pill, border, RADIUS_ROW, clip);
+        let is_hov = hovered(state, tile.intersect(clip));
 
-        let preview = crate::app_icon::cached_preview_rgba(style, 48);
         let img_rect = Rect::new(
-            pill.x + metrics.scale(4.0),
-            pill.y + (pill.h - icon_px) * 0.5,
-            icon_px,
-            icon_px,
+            (tile.x + (tile.w - icon_size) * 0.5).round(),
+            tile.y + metrics.scale(2.0),
+            icon_size,
+            icon_size,
         );
-        frame.pixels_scaled(img_rect, 48, 48, &preview, clip);
 
-        let text_x = img_rect.right() + metrics.scale(4.0);
-        let text_clip = Rect::new(
-            text_x,
-            pill.y,
-            (pill.right() - text_x - metrics.scale(3.0)).max(0.0),
-            pill.h,
-        )
-        .intersect(clip);
-        let base = centered_baseline(frame, FontKind::Ui, label_font, pill);
+        // Selection / hover outer halo frame tightly hugging the squircle icon.
+        if selected || focused || is_hov {
+            let pad = metrics.scale(3.0);
+            let ring = Rect::new(
+                img_rect.x - pad,
+                img_rect.y - pad,
+                img_rect.w + pad * 2.0,
+                img_rect.h + pad * 2.0,
+            );
+            let ring_radius = (icon_size * 0.28).round();
+            if is_hov && !selected {
+                frame.rect_clipped(ring, palette.hover, ring_radius, clip);
+            }
+            if selected || focused {
+                draw_outline(frame, ring, palette.accent, ring_radius, clip);
+                let outer = Rect::new(ring.x - 1.0, ring.y - 1.0, ring.w + 2.0, ring.h + 2.0);
+                draw_outline(
+                    frame,
+                    outer,
+                    palette.accent.alpha(0.55),
+                    ring_radius + 1.0,
+                    clip,
+                );
+            }
+        }
+
+        let preview = crate::app_icon::cached_preview_rgba(style, 96);
+        frame.pixels_scaled(img_rect, 96, 96, &preview, clip);
+
+        let label = style.label();
+        let label_w = frame.measure(FontKind::Ui, label_font, label);
+        let label_rect = Rect::new(
+            tile.x,
+            img_rect.bottom() + metrics.scale(5.0),
+            tile.w,
+            label_h,
+        );
+        let base = centered_baseline(frame, FontKind::Ui, label_font, label_rect);
         frame.text(
             FontKind::Ui,
             label_font,
-            text_x,
+            (tile.x + (tile.w - label_w) * 0.5).max(tile.x),
             base,
-            style.label(),
+            label,
             if selected {
-                palette.accent
-            } else {
                 palette.text
+            } else {
+                palette.text_muted
             },
-            text_clip,
+            tile.intersect(clip),
         );
-        push_clipped_hit(hits, pill, clip, HitTarget::SetAppIcon(style));
+        push_clipped_hit(hits, tile, clip, HitTarget::SetAppIcon(style));
     }
 }
 
@@ -2975,10 +3026,13 @@ mod tests {
         assert!(state.wheel(-10_000.0));
         assert!(state.settings.scroll_y > 0.0);
         assert!(state.draw(&mut renderer, &model, ""));
-        assert!(state
-            .hit_regions()
-            .iter()
-            .any(|(_, action)| *action == HitTarget::SetUiFontSize(23)));
+        assert!(
+            state
+                .hit_regions()
+                .iter()
+                .any(|(_, action)| *action
+                    == HitTarget::SetAppIcon(crate::AppIconStyle::ObsidianMint))
+        );
         let outside = state
             .hit_regions()
             .iter()

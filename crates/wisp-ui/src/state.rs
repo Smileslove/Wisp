@@ -1166,10 +1166,10 @@ impl SettingsState {
                 SettingsPage::Appearance,
                 &[
                     SettingKind::Theme,
-                    SettingKind::AppIcon,
                     SettingKind::Sidebar,
                     SettingKind::UiFont,
                     SettingKind::UiFontSize,
+                    SettingKind::AppIcon,
                 ][..],
             ),
             (
@@ -1310,6 +1310,7 @@ impl ThemeRowMetrics {
 pub(crate) fn setting_row_height(setting: SettingKind, ui_font_size: u32) -> f32 {
     match setting {
         SettingKind::Theme => ThemeRowMetrics::new(ui_font_size).total_height(),
+        SettingKind::AppIcon => settings_grow(ui_font_size, 224.0),
         _ => settings_grow(ui_font_size, 54.0),
     }
 }
