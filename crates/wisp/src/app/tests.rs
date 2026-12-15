@@ -3089,6 +3089,56 @@ fn markdown_table_mutations_and_code_block_copy_undo_cleanly() -> Result<()> {
         start_line: 5,
         line_count: 2,
     })?;
+    assert!(app.shell.is_markdown_code_copied(0, 5));
+
+    Ok(())
+}
+
+#[test]
+fn markdown_preview_two_stage_select_all_lock_and_scroll_memory() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let session = PersistentSession::load(Some(dir.path()))?;
+    let mut app = WispApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+    app.apply_ui_action(UiAction::SetLanguage("markdown"))?;
+    let md = "# Title\n\n- [ ] task\n\n```rust\nlet a = 1;\nlet b = 2;\n```\n\n![dot](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==)";
+    app.session.model.insert(md.to_owned())?;
+
+    // Place caret inside fenced code block and trigger SelectAll twice.
+    app.session.model.move_cursor_to(5, 2)?;
+    app.run_command(Command::SelectAll)?;
+    assert_eq!(
+        app.session.model.selected_text()?.as_deref(),
+        Some("let a = 1;\nlet b = 2;")
+    );
+    app.run_command(Command::SelectAll)?;
+    assert_eq!(app.session.model.selected_text()?.as_deref(), Some(md));
+
+    // Scroll memory across documents and preview/source toggle.
+    app.shell.scroll_y = 240.0;
+    app.apply_ui_action(UiAction::NewDocument)?;
+    assert_eq!(app.shell.scroll_y, 0.0);
+    app.apply_ui_action(UiAction::SelectDocument(0))?;
+    assert_eq!(app.shell.scroll_y, 240.0);
+    app.apply_ui_action(UiAction::ToggleMarkdownPreview(0))?;
+    assert_eq!(app.shell.scroll_y, 240.0);
+    app.apply_ui_action(UiAction::ToggleMarkdownPreview(0))?;
+    assert_eq!(app.shell.scroll_y, 240.0);
+
+    // Lock Markdown preview: text edits are blocked while checkbox toggling still works.
+    app.apply_ui_action(UiAction::ToggleMarkdownLock(0))?;
+    assert!(app.is_active_block_markdown_locked());
+    app.handle_ime_commit("blocked".to_owned())?;
+    assert_eq!(app.session.model.editor()?.get_content(), md);
+    app.apply_ui_action(UiAction::ToggleMarkdownTask {
+        block_index: 0,
+        line: 2,
+    })?;
+    assert!(app
+        .session
+        .model
+        .editor()?
+        .get_content()
+        .contains("- [x] task"));
 
     Ok(())
 }

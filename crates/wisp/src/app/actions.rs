@@ -18,6 +18,15 @@ impl WispApp {
         match action {
             UiAction::ToggleSidebar => self.toggle_sidebar(),
             UiAction::NewDocument => {
+                if let Some(prev_id) = self
+                    .session
+                    .model
+                    .workspace()
+                    .current_document()
+                    .map(|doc| doc.id.clone())
+                {
+                    self.shell.remember_doc_scroll(&prev_id);
+                }
                 self.shell.all_blocks_selected = false;
                 self.shell.todo_input_cancel();
                 self.shell.clear_pending_todo_delete();
@@ -28,12 +37,31 @@ impl WispApp {
                 self.shell.editor_focused = true;
             }
             UiAction::SelectDocument(index) => {
+                if let Some(prev_id) = self
+                    .session
+                    .model
+                    .workspace()
+                    .current_document()
+                    .map(|doc| doc.id.clone())
+                {
+                    self.shell.remember_doc_scroll(&prev_id);
+                }
                 self.shell.all_blocks_selected = false;
                 self.shell.todo_input_cancel();
                 self.shell.clear_pending_todo_delete();
                 self.cancel_ime_composition();
                 if self.session.model.select_document(index)? {
-                    self.shell.scroll_y = 0.0;
+                    if let Some(next_id) = self
+                        .session
+                        .model
+                        .workspace()
+                        .current_document()
+                        .map(|doc| doc.id.clone())
+                    {
+                        self.shell.restore_doc_scroll(&next_id);
+                    } else {
+                        self.shell.scroll_y = 0.0;
+                    }
                     self.shell.scroll_x = 0.0;
                 }
                 self.shell.editor_focused = true;
@@ -145,7 +173,26 @@ impl WispApp {
                         self.session.model.select_block(index)?;
                         self.shell.find_blur();
                         self.shell.editor_focused = true;
-                        self.shell.request_reveal_caret();
+                    }
+                }
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::ToggleMarkdownLock(index) => {
+                self.cancel_ime_composition();
+                if let Some((block_id, is_md)) = self
+                    .session
+                    .model
+                    .workspace()
+                    .current_document()
+                    .and_then(|doc| doc.blocks.get(index))
+                    .map(|b| {
+                        let lang = self.session.model.effective_language(b);
+                        (b.id.clone(), lang.trim().eq_ignore_ascii_case("markdown"))
+                    })
+                {
+                    if is_md {
+                        self.shell.toggle_markdown_lock(&block_id);
                     }
                 }
                 self.request_redraw();
@@ -186,6 +233,8 @@ impl WispApp {
                     if let Ok(cb) = self.clipboard_mut() {
                         let _ = cb.set_text(code);
                     }
+                    self.shell
+                        .mark_markdown_code_copied(block_index, start_line);
                 }
                 self.request_redraw();
                 return Ok(());
@@ -198,6 +247,10 @@ impl WispApp {
             } => {
                 self.cancel_ime_composition();
                 self.session.model.select_block(block_index)?;
+                if self.is_active_block_markdown_locked() {
+                    self.request_redraw();
+                    return Ok(());
+                }
                 if let Some(source) = self.session.model.block_text(block_index)? {
                     if let Some(plan) = wisp_ui::mutate_markdown_table(
                         &source,
@@ -568,7 +621,7 @@ impl WispApp {
             UiAction::EditorSelectAll => {
                 self.shell.close_popup_menu();
                 self.shell.editor_focused = true;
-                self.session.model.select_all()?;
+                self.select_all_smart()?;
             }
             UiAction::EditorFormat => {
                 self.shell.close_popup_menu();

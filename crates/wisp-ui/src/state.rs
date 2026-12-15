@@ -5,6 +5,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use crate::layout::{Layout, ShellMetrics, DEFAULT_SIDEBAR_WIDTH};
 use crate::renderer::{
@@ -1520,6 +1521,9 @@ pub struct ShellState {
     collapsed_blocks: HashSet<String>,
     markdown_live_preview_default: bool,
     markdown_mode_overrides: HashMap<String, bool>,
+    markdown_locked_blocks: HashSet<String>,
+    copied_code_block: Option<(usize, usize, Instant)>,
+    doc_scroll_positions: HashMap<String, f32>,
     todo_filters: HashMap<String, TodoFilter>,
     todo_bucket_overrides: HashMap<(String, TodoBucket), bool>,
     pub(crate) todo_input: Option<TodoInputState>,
@@ -1596,6 +1600,9 @@ impl ShellState {
             collapsed_blocks: HashSet::new(),
             markdown_live_preview_default: true,
             markdown_mode_overrides: HashMap::new(),
+            markdown_locked_blocks: HashSet::new(),
+            copied_code_block: None,
+            doc_scroll_positions: HashMap::new(),
             todo_filters: HashMap::new(),
             todo_bucket_overrides: HashMap::new(),
             todo_input: None,
@@ -3080,6 +3087,77 @@ impl ShellState {
                 .insert(block_id.to_owned(), next);
         }
         next
+    }
+
+    /// Whether a Markdown block is currently locked to read-only preview mode.
+    pub fn is_markdown_locked(&self, block_id: &str, language: &str) -> bool {
+        self.is_markdown_preview_active(block_id, language)
+            && self.markdown_locked_blocks.contains(block_id)
+    }
+
+    /// Toggle read-only preview lock for a Markdown block, returning the new locked state.
+    pub fn toggle_markdown_lock(&mut self, block_id: &str) -> bool {
+        if self.markdown_locked_blocks.remove(block_id) {
+            false
+        } else {
+            self.markdown_locked_blocks.insert(block_id.to_owned());
+            true
+        }
+    }
+
+    /// Record that a fenced Markdown code block was just copied for transient UI feedback.
+    pub fn mark_markdown_code_copied(&mut self, block_index: usize, start_line: usize) {
+        self.copied_code_block = Some((block_index, start_line, Instant::now()));
+    }
+
+    /// Return whether the copy confirmation checkmark should be displayed for `(block_index, start_line)`.
+    pub fn is_markdown_code_copied(&self, block_index: usize, start_line: usize) -> bool {
+        const COPY_FEEDBACK_DURATION: Duration = Duration::from_millis(1200);
+        self.copied_code_block.is_some_and(|(b, l, at)| {
+            b == block_index && l == start_line && at.elapsed() < COPY_FEEDBACK_DURATION
+        })
+    }
+
+    /// Clear an expired code-block copy checkmark at `now`, returning whether state changed.
+    pub fn expire_markdown_copy_feedback(&mut self, now: Instant) -> bool {
+        const COPY_FEEDBACK_DURATION: Duration = Duration::from_millis(1200);
+        if let Some((_, _, at)) = self.copied_code_block {
+            if now >= at + COPY_FEEDBACK_DURATION {
+                self.copied_code_block = None;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Return the instant when the transient code-block copy checkmark expires.
+    pub fn markdown_copy_feedback_deadline(&self) -> Option<Instant> {
+        const COPY_FEEDBACK_DURATION: Duration = Duration::from_millis(1200);
+        self.copied_code_block
+            .map(|(_, _, at)| at + COPY_FEEDBACK_DURATION)
+    }
+
+    /// Remember the current vertical scroll offset for `doc_id`.
+    pub fn remember_doc_scroll(&mut self, doc_id: &str) {
+        if doc_id.is_empty() {
+            return;
+        }
+        if self.doc_scroll_positions.len() >= 64 && !self.doc_scroll_positions.contains_key(doc_id)
+        {
+            self.doc_scroll_positions.clear();
+        }
+        self.doc_scroll_positions
+            .insert(doc_id.to_owned(), self.scroll_y.max(0.0));
+    }
+
+    /// Restore the previously remembered vertical scroll offset for `doc_id` (or `0.0`).
+    pub fn restore_doc_scroll(&mut self, doc_id: &str) {
+        self.scroll_y = self
+            .doc_scroll_positions
+            .get(doc_id)
+            .copied()
+            .unwrap_or(0.0)
+            .max(0.0);
     }
 
     /// Move the caret vertically across variable-height visual rows (e.g., Markdown

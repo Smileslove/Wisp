@@ -401,6 +401,40 @@ pub fn pin(
     );
 }
 
+/// Draw a compact padlock icon (closed when `locked`, open shackle when unlocked).
+pub fn lock(
+    frame: &mut Painter<'_, '_>,
+    (cx, cy): (f32, f32),
+    size: f32,
+    locked: bool,
+    color: Color,
+    clip: Rect,
+) {
+    let s = (size / 12.0).clamp(0.75, 1.35);
+    let bw = 4.2 * s;
+    let body_top = cy - 0.6 * s;
+    let body_bot = cy + 4.8 * s;
+    let shackle_w = 2.6 * s;
+    let shackle_top = cy - 4.6 * s;
+    let right_foot_y = if locked { body_top } else { cy - 2.3 * s };
+    frame.stroke(
+        &[
+            // Lock body rectangle
+            Stroke::Line(cx - bw, body_top, cx + bw, body_top),
+            Stroke::Line(cx + bw, body_top, cx + bw, body_bot),
+            Stroke::Line(cx + bw, body_bot, cx - bw, body_bot),
+            Stroke::Line(cx - bw, body_bot, cx - bw, body_top),
+            // Shackle arch
+            Stroke::Line(cx - shackle_w, body_top, cx - shackle_w, shackle_top),
+            Stroke::Line(cx - shackle_w, shackle_top, cx + shackle_w, shackle_top),
+            Stroke::Line(cx + shackle_w, shackle_top, cx + shackle_w, right_foot_y),
+        ],
+        STROKE,
+        color,
+        clip,
+    );
+}
+
 fn gear_shape((cx, cy): (f32, f32), (root, tip, hub): (f32, f32, f32)) -> [Stroke; 33] {
     let step = PI / 4.0;
     let (base, top) = (step * 0.3, step * 0.17);

@@ -781,6 +781,8 @@ pub enum UiAction {
     ToggleCollapseBlock(usize),
     /// Toggle between live Markdown preview and raw source view for a Markdown block.
     ToggleMarkdownPreview(usize),
+    /// Toggle read-only preview lock for a Markdown block.
+    ToggleMarkdownLock(usize),
     /// Toggle a GFM task-list checkbox on a specific line inside a Markdown block.
     ToggleMarkdownTask {
         /// Block index within the active document.

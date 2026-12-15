@@ -787,6 +787,92 @@ pub(crate) fn byte_to_col(line: &str, byte: usize) -> usize {
     line[..clamped].chars().count()
 }
 
+/// If `cursor` lies inside a fenced Markdown code block (between its opening
+/// and closing fence lines, inclusive of the inner content lines), return the
+/// `(start, end)` `TextPosition` covering the inner code content.
+pub fn markdown_fenced_code_inner_range(
+    source: &str,
+    cursor: TextPosition,
+) -> Option<(TextPosition, TextPosition)> {
+    let lines: Vec<&str> = source.split('\n').collect();
+    let mut open: Option<(char, usize, usize)> = None; // (fence_ch, fence_len, open_line)
+    for (idx, raw) in lines.iter().enumerate() {
+        let line = raw.strip_suffix('\r').unwrap_or(raw);
+        let trimmed = &line[strip_blockquote_prefix_len(line)..];
+        if let Some((open_ch, open_len, open_line)) = open {
+            if is_closing_fence(trimmed, open_ch, open_len) {
+                let first_content = open_line + 1;
+                if cursor.line >= open_line && cursor.line <= idx && first_content < idx {
+                    let last_content = idx - 1;
+                    let last_line = lines[last_content]
+                        .strip_suffix('\r')
+                        .unwrap_or(lines[last_content]);
+                    return Some((
+                        TextPosition::new(first_content, 0),
+                        TextPosition::new(last_content, last_line.chars().count()),
+                    ));
+                }
+                open = None;
+            }
+        } else if let Some((ch, len)) = parse_opening_fence(trimmed) {
+            open = Some((ch, len, idx));
+        }
+    }
+    // Handle an unclosed fenced block reaching EOF.
+    if let Some((_, _, open_line)) = open {
+        let first_content = open_line + 1;
+        if cursor.line >= open_line && first_content < lines.len() {
+            let last_content = lines.len() - 1;
+            let last_line = lines[last_content]
+                .strip_suffix('\r')
+                .unwrap_or(lines[last_content]);
+            return Some((
+                TextPosition::new(first_content, 0),
+                TextPosition::new(last_content, last_line.chars().count()),
+            ));
+        }
+    }
+    None
+}
+
+fn is_closing_fence(trimmed: &str, open_ch: char, open_len: usize) -> bool {
+    let bytes = trimmed.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() && i < 3 && bytes[i] == b' ' {
+        i += 1;
+    }
+    let ch_byte = open_ch as u8;
+    let mut count = 0;
+    while i + count < bytes.len() && bytes[i + count] == ch_byte {
+        count += 1;
+    }
+    count >= open_len && trimmed[i + count..].trim().is_empty()
+}
+
+fn parse_opening_fence(trimmed: &str) -> Option<(char, usize)> {
+    let bytes = trimmed.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() && i < 3 && bytes[i] == b' ' {
+        i += 1;
+    }
+    let &first = bytes.get(i)?;
+    if first != b'`' && first != b'~' {
+        return None;
+    }
+    let mut count = 0;
+    while i + count < bytes.len() && bytes[i + count] == first {
+        count += 1;
+    }
+    if count < 3 {
+        return None;
+    }
+    let rest = &trimmed[i + count..];
+    if first == b'`' && rest.contains('`') {
+        return None;
+    }
+    Some((first as char, count))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1008,5 +1094,22 @@ mod tests {
             MarkdownTableMutation::DeleteColumn
         )
         .is_none());
+    }
+
+    #[test]
+    fn fenced_code_inner_range_finds_active_code_block_body() {
+        let md = "intro\n```rust\nlet x = 1;\nlet y = 2;\n```\noutro";
+        assert_eq!(
+            markdown_fenced_code_inner_range(md, TextPosition::new(0, 0)),
+            None
+        );
+        assert_eq!(
+            markdown_fenced_code_inner_range(md, TextPosition::new(2, 4)),
+            Some((TextPosition::new(2, 0), TextPosition::new(3, 10)))
+        );
+        assert_eq!(
+            markdown_fenced_code_inner_range(md, TextPosition::new(5, 0)),
+            None
+        );
     }
 }

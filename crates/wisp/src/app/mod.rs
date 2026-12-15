@@ -1441,10 +1441,19 @@ impl ApplicationHandler<AppEvent> for WispApp {
         if self.shell.expire_undo_banner(now) {
             self.request_redraw();
         }
+        if self.shell.expire_markdown_copy_feedback(now) {
+            self.request_redraw();
+        }
 
         let mut wake_at = None;
         if let Some(deadline) = self.shell.undo_banner_deadline() {
             wake_at = Some(deadline);
+        }
+        if let Some(deadline) = self.shell.markdown_copy_feedback_deadline() {
+            wake_at = Some(match wake_at {
+                Some(current) => current.min(deadline),
+                None => deadline,
+            });
         }
         if self.shell.has_active_animations() {
             let deadline = now + Duration::from_millis(16);

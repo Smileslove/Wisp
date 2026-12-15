@@ -1836,6 +1836,13 @@ impl AppModel {
         Ok(())
     }
 
+    /// Set the active block's selection to `(start, end)` without editing text.
+    pub fn select_range(&mut self, start: (usize, usize), end: (usize, usize)) -> Result<()> {
+        let editor = self.editor_mut()?;
+        editor.selection = Selection::new(start, end);
+        Ok(())
+    }
+
     /// Return selected text, or `None` for a caret-only selection.
     pub fn selected_text(&self) -> Result<Option<String>> {
         let editor = self.editor()?;

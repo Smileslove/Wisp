@@ -32,9 +32,9 @@ pub use actions::{
 };
 pub use backend::{font_catalog, load_font_catalog, FontFamily, ImageView, UiRenderer};
 pub use components::markdown::table::{
-    is_cursor_in_markdown_table, markdown_list_or_quote_enter, markdown_table_step,
-    mutate_markdown_table, toggle_markdown_task_edit, toggle_markdown_task_line, MarkdownEditPlan,
-    MarkdownTableStep,
+    is_cursor_in_markdown_table, markdown_fenced_code_inner_range, markdown_list_or_quote_enter,
+    markdown_table_step, mutate_markdown_table, toggle_markdown_task_edit,
+    toggle_markdown_task_line, MarkdownEditPlan, MarkdownTableStep,
 };
 pub use geometry::{HitRegion, Rect};
 pub use layout::{Layout, ShellMetrics};

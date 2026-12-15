@@ -381,6 +381,12 @@ pub(crate) enum MdBlock {
     ThematicBreak {
         source_range: Range<usize>,
     },
+    /// Standalone Base64 data-URI image rendered inline when the caret is not on its line.
+    Image {
+        alt: String,
+        url: String,
+        source_range: Range<usize>,
+    },
     /// Explicit blank line (kept when the caret is on a blank line or document is empty).
     EmptyLine {
         source_byte: usize,
@@ -512,7 +518,8 @@ pub(crate) fn block_source_range(block: &MdBlock) -> Range<usize> {
         | MdBlock::List { source_range, .. }
         | MdBlock::CodeBlock { source_range, .. }
         | MdBlock::Table { source_range, .. }
-        | MdBlock::ThematicBreak { source_range } => source_range.clone(),
+        | MdBlock::ThematicBreak { source_range }
+        | MdBlock::Image { source_range, .. } => source_range.clone(),
         MdBlock::EmptyLine { source_byte, .. } => *source_byte..*source_byte,
     }
 }
@@ -752,6 +759,21 @@ impl<'a> DocBuilder<'a> {
             Event::End(TagEnd::Paragraph) => {
                 if let Some(ContainerFrame::Paragraph { inline, range }) = self.stack.pop() {
                     let trimmed_range = trim_trailing_newline(self.source, range);
+                    let caret_inside = self
+                        .active_caret
+                        .is_some_and(|c| c >= trimmed_range.start && c <= trimmed_range.end);
+                    if !caret_inside {
+                        if let Some((alt, url)) =
+                            extract_standalone_data_image(&self.source[trimmed_range.clone()])
+                        {
+                            self.push_block(MdBlock::Image {
+                                alt,
+                                url,
+                                source_range: trimmed_range,
+                            });
+                            return;
+                        }
+                    }
                     let inline = self.maybe_reveal_block_inline(inline, trimmed_range.clone());
                     self.push_block(MdBlock::Paragraph {
                         inline,
@@ -1101,6 +1123,24 @@ impl<'a> DocBuilder<'a> {
         }
         parse_inline_slice(self.source, content_range)
     }
+}
+
+fn extract_standalone_data_image(raw: &str) -> Option<(String, String)> {
+    let trimmed = raw.trim();
+    let rest = trimmed.strip_prefix("![")?;
+    let close_bracket = rest.find("](")?;
+    let alt = rest[..close_bracket].to_owned();
+    let after = &rest[close_bracket + 2..];
+    let inner = after.strip_suffix(')')?.trim();
+    let url = inner.split_whitespace().next().unwrap_or("");
+    let url = url
+        .strip_prefix('<')
+        .and_then(|u| u.strip_suffix('>'))
+        .unwrap_or(url);
+    if !super::image::is_data_image_uri(url) {
+        return None;
+    }
+    Some((alt, url.to_owned()))
 }
 
 fn trim_trailing_newline(source: &str, mut range: Range<usize>) -> Range<usize> {

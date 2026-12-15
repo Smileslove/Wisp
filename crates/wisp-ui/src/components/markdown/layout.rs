@@ -111,6 +111,12 @@ pub(crate) enum LaidBlock {
         height: f32,
         source_byte: usize,
     },
+    Image {
+        rect: Rect,
+        alt: String,
+        url: String,
+        source_byte: usize,
+    },
     EmptyLine {
         y: f32,
         x: f32,
@@ -334,6 +340,34 @@ fn layout_block(
                 source_byte: source_range.start,
             });
             *y += line_h;
+        }
+        MdBlock::Image {
+            alt,
+            url,
+            source_range,
+        } => {
+            let max_w = width.clamp(80.0, 560.0);
+            let max_h = 280.0_f32;
+            let (img_w, img_h) = match super::image::resolve_data_uri_image(url) {
+                super::image::DataUriImage::Ready(decoded) => {
+                    let nat_w = decoded.width as f32;
+                    let nat_h = decoded.height as f32;
+                    let scale = (max_w / nat_w).min(max_h / nat_h).min(1.0);
+                    let w = (nat_w * scale).round().max(16.0);
+                    let h = (nat_h * scale).round().max(metrics.base_line_height);
+                    (w, h)
+                }
+                _ => (width.clamp(120.0, 340.0), metrics.base_line_height + 10.0),
+            };
+            let pad_y = 6.0;
+            let total_h = (img_h + pad_y * 2.0).max(metrics.base_line_height);
+            out.push(LaidBlock::Image {
+                rect: Rect::new(x, *y + pad_y, img_w, img_h),
+                alt: alt.clone(),
+                url: url.clone(),
+                source_byte: source_range.start,
+            });
+            *y += total_h;
         }
         MdBlock::EmptyLine { source_byte, .. } => {
             let h = metrics.base_line_height;

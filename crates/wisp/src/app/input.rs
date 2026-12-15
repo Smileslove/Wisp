@@ -149,6 +149,9 @@ impl WispApp {
         }
         if matches!(logical_key, Key::Named(NamedKey::Escape)) {
             self.cancel_ime_composition();
+            if self.is_active_block_markdown_locked() {
+                return Ok(());
+            }
             if self.shell.all_blocks_selected {
                 self.shell.all_blocks_selected = false;
                 let (line, col) = self.session.model.active_cursor_position();
@@ -292,8 +295,13 @@ impl WispApp {
         };
         let all_selected = self.shell.all_blocks_selected;
         let md_preview_block = self.active_markdown_preview_block_index();
+        let md_locked = self.is_active_block_markdown_locked();
         let mut switched_block = false;
         match logical_key {
+            Key::Named(NamedKey::Backspace) if md_locked => {}
+            Key::Named(NamedKey::Delete) if md_locked => {}
+            Key::Named(NamedKey::Enter) if md_locked => {}
+            Key::Named(NamedKey::Tab) if md_locked => {}
             Key::Named(NamedKey::Backspace) => {
                 if all_selected {
                     self.shell.all_blocks_selected = false;
@@ -540,7 +548,8 @@ impl WispApp {
                     .move_vertical_ext(lines, shift, tab_width)?;
             }
             Key::Character(ch)
-                if cfg!(target_os = "macos")
+                if !md_locked
+                    && cfg!(target_os = "macos")
                     && ctrl
                     && !primary
                     && !alt
@@ -550,7 +559,7 @@ impl WispApp {
                 self.shell.all_blocks_selected = false;
                 self.session.model.delete_to_line_end()?;
             }
-            _ if !alt && !primary && !ctrl => {
+            _ if !md_locked && !alt && !primary && !ctrl => {
                 if let Some(text) = text.filter(|text| !text.is_empty()) {
                     if all_selected {
                         self.shell.all_blocks_selected = false;
@@ -1103,7 +1112,7 @@ impl WispApp {
         wisp_core::is_todo_language(&block.language).then(|| (block.id.clone(), index))
     }
 
-    fn active_markdown_preview_block_index(&self) -> Option<usize> {
+    pub(super) fn active_markdown_preview_block_index(&self) -> Option<usize> {
         let doc = self.session.model.workspace().current_document()?;
         let index = doc.current_block_index;
         let block = doc.blocks.get(index)?;
@@ -1146,6 +1155,9 @@ impl WispApp {
                 self.shell.todo_input_focus_add(block_id, block_index);
                 self.shell.todo_input_insert(&text);
                 self.reset_caret();
+                return Ok(());
+            }
+            if self.is_active_block_markdown_locked() {
                 return Ok(());
             }
             if self.shell.all_blocks_selected {

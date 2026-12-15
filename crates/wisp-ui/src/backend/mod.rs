@@ -400,6 +400,20 @@ impl Painter<'_, '_> {
             .round_corners(native_rect(rect), radius, color.native());
     }
 
+    pub fn pixels_scaled(&mut self, rect: Rect, width: u32, height: u32, rgba: &[u8], clip: Rect) {
+        self.frame
+            .pixels_scaled(native_rect(rect), width, height, rgba, native_rect(clip));
+    }
+
+    pub fn checker(&mut self, rect: Rect, cell: f32, first: Color, second: Color, clip: Rect) {
+        self.frame.checker(
+            native_rect(rect),
+            cell,
+            (first.native(), second.native()),
+            native_rect(clip),
+        );
+    }
+
     pub fn stroke(&mut self, shapes: &[Stroke], width: f32, color: Color, clip: Rect) {
         if shapes.len() <= 8 {
             let mut native = [cpui_render::Stroke::Line(0.0, 0.0, 0.0, 0.0); 8];
@@ -504,6 +518,14 @@ impl Painter<'_, '_> {
             paint(&mut painter)
         })
     }
+}
+
+/// Decode a PNG byte slice into `(width, height, rgba_bytes)` with a pixel cap.
+pub(crate) fn decode_png(
+    data: &[u8],
+    max_pixels: usize,
+) -> Result<(u32, u32, Vec<u8>), &'static str> {
+    cpui_render::png::decode(data, max_pixels)
 }
 
 #[cfg(test)]

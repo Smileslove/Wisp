@@ -238,6 +238,50 @@ impl WispApp {
         }
     }
 
+    pub(super) fn is_active_block_markdown_locked(&self) -> bool {
+        let Some(doc) = self.session.model.workspace().current_document() else {
+            return false;
+        };
+        let Some(block) = doc.blocks.get(doc.current_block_index) else {
+            return false;
+        };
+        let lang = self.session.model.effective_language(block);
+        self.shell.is_markdown_locked(&block.id, lang)
+    }
+
+    pub(super) fn select_all_smart(&mut self) -> Result<()> {
+        if self.shell.all_blocks_selected {
+            return Ok(());
+        }
+        // In Markdown live preview, Cmd+A / Ctrl+A inside a fenced code block
+        // selects the code block body first; pressing again expands to the full block.
+        if self.active_markdown_preview_block_index().is_some() {
+            if let Ok(editor) = self.session.model.editor() {
+                let source = editor.content.to_string();
+                let cursor =
+                    wisp_ui::TextPosition::new(editor.selection.end.0, editor.selection.end.1);
+                let current_range = editor.selection.range();
+                if let Some((start, end)) =
+                    wisp_ui::markdown_fenced_code_inner_range(&source, cursor)
+                {
+                    let target = ((start.line, start.column), (end.line, end.column));
+                    if current_range != target {
+                        self.session.model.select_range(target.0, target.1)?;
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        if self.session.model.active_document_block_count() > 1
+            && self.session.model.is_active_block_fully_selected()?
+        {
+            self.shell.all_blocks_selected = true;
+        } else {
+            self.session.model.select_all()?;
+        }
+        Ok(())
+    }
+
     pub(super) fn run_command(&mut self, command: Command) -> Result<()> {
         if !matches!(command, Command::SelectAll | Command::Copy) {
             self.shell.all_blocks_selected = false;
@@ -387,35 +431,45 @@ impl WispApp {
                         self.session.model.redo()?;
                     }
                     Command::SelectAll => {
-                        if self.shell.all_blocks_selected {
-                            // Keep whole-note selection active on repeated Cmd+A / Ctrl+A.
-                        } else if self.session.model.active_document_block_count() > 1
-                            && self.session.model.is_active_block_fully_selected()?
-                        {
-                            self.shell.all_blocks_selected = true;
-                        } else {
-                            self.session.model.select_all()?;
-                        }
+                        self.select_all_smart()?;
                     }
                     Command::Copy => self.copy_selection()?,
-                    Command::Cut => self.cut_selection()?,
-                    Command::Paste => self.paste()?,
+                    Command::Cut => {
+                        if !self.is_active_block_markdown_locked() {
+                            self.cut_selection()?;
+                        }
+                    }
+                    Command::Paste => {
+                        if !self.is_active_block_markdown_locked() {
+                            self.paste()?;
+                        }
+                    }
                     Command::DeleteLine => {
-                        self.session.model.delete_lines()?;
+                        if !self.is_active_block_markdown_locked() {
+                            self.session.model.delete_lines()?;
+                        }
                     }
                     Command::ToggleComment => {
-                        self.session.model.toggle_comment()?;
+                        if !self.is_active_block_markdown_locked() {
+                            self.session.model.toggle_comment()?;
+                        }
                     }
                     Command::ToggleBlockComment => {
-                        self.session.model.toggle_block_comment()?;
+                        if !self.is_active_block_markdown_locked() {
+                            self.session.model.toggle_block_comment()?;
+                        }
                     }
                     Command::IndentLines => {
-                        let indent_spaces = self.session.config.indent_spaces;
-                        self.session.model.indent_lines(indent_spaces)?;
+                        if !self.is_active_block_markdown_locked() {
+                            let indent_spaces = self.session.config.indent_spaces;
+                            self.session.model.indent_lines(indent_spaces)?;
+                        }
                     }
                     Command::OutdentLines => {
-                        let indent_spaces = self.session.config.indent_spaces;
-                        self.session.model.outdent_selection(indent_spaces)?;
+                        if !self.is_active_block_markdown_locked() {
+                            let indent_spaces = self.session.config.indent_spaces;
+                            self.session.model.outdent_selection(indent_spaces)?;
+                        }
                     }
                     Command::MoveParagraphUp => {
                         self.shell.all_blocks_selected = false;

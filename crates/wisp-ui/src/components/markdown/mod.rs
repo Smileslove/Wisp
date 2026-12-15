@@ -6,6 +6,7 @@
 //! reusing the exact same layout for height measurement, offscreen caret-reveal,
 //! and visible painting.
 
+pub(crate) mod image;
 pub(crate) mod layout;
 pub(crate) mod model;
 pub mod table;
@@ -109,13 +110,14 @@ pub(in crate::components) fn prepare_markdown_block(
             })
         })
         .flatten();
-    let active_caret_byte = active
+    let locked = state.is_markdown_locked(block.id, block.language);
+    let active_caret_byte = (!locked && active)
         .then(|| editor.map(|e| index.pos_to_byte(&source, e.selection.end)))
         .flatten();
-    let active_caret_line = active
+    let active_caret_line = (!locked && active)
         .then(|| editor.map(|e| e.selection.end.line))
         .flatten();
-    let preedit = (active && state.editor_focused)
+    let preedit = (!locked && active && state.editor_focused)
         .then(|| state.preedit.as_ref().map(|p| p.text.as_str()))
         .flatten();
 
@@ -287,6 +289,15 @@ fn find_caret_y_in_blocks(
                 let r = index.line_range(source, line_idx);
                 if caret_byte >= r.start && caret_byte <= r.end {
                     return Some((*y, *height));
+                }
+            }
+            LaidBlock::Image {
+                rect, source_byte, ..
+            } => {
+                let line_idx = index.byte_to_pos(source, *source_byte).line;
+                let r = index.line_range(source, line_idx);
+                if caret_byte >= r.start && caret_byte <= r.end {
+                    return Some((rect.y, rect.h));
                 }
             }
             LaidBlock::EmptyLine {
@@ -627,6 +638,14 @@ fn paint_block(frame: &mut Painter<'_, '_>, block: &LaidBlock, ctx: &mut PaintCt
         }
         LaidBlock::Table { rect, rows } => {
             paint_table(frame, ctx.shift_rect(*rect), rows, ctx);
+        }
+        LaidBlock::Image {
+            rect,
+            alt,
+            url,
+            source_byte,
+        } => {
+            paint_image_block(frame, ctx.shift_rect(*rect), alt, url, *source_byte, ctx);
         }
         LaidBlock::ThematicBreak {
             y,
@@ -1380,22 +1399,27 @@ fn paint_code_overlay_controls(
     let copy_w = (pill_h + 4.0).clamp(18.0, 24.0);
     let copy_rect = Rect::new(rect.right() - copy_w - 6.0, pill_y, copy_w, pill_h);
 
+    let copied = ctx
+        .state
+        .is_markdown_code_copied(ctx.block_index, content_start_line);
     let block_hovered = hovered(ctx.state, rect.intersect(ctx.viewport));
     let copy_hovered = hovered(ctx.state, copy_rect.intersect(ctx.viewport));
 
-    let copy_bg = if copy_hovered {
+    let copy_bg = if copied {
+        mix(ctx.palette.accent, ctx.palette.editor_bg, 0.22)
+    } else if copy_hovered {
         mix(ctx.palette.accent, ctx.palette.editor_bg, 0.16)
     } else if block_hovered {
         mix(ctx.palette.group_bg, ctx.palette.editor_bg, 0.72)
     } else {
         mix(ctx.palette.group_bg, ctx.palette.editor_bg, 0.35)
     };
-    let copy_border = if copy_hovered {
+    let copy_border = if copied || copy_hovered {
         mix(ctx.palette.accent, ctx.palette.border, 0.55)
     } else {
         ctx.palette.border
     };
-    let copy_icon_color = if copy_hovered {
+    let copy_icon_color = if copied || copy_hovered {
         ctx.palette.accent
     } else if block_hovered {
         ctx.palette.text
@@ -1403,20 +1427,32 @@ fn paint_code_overlay_controls(
         ctx.palette.text_dim.alpha(0.70)
     };
 
-    if block_hovered || copy_hovered {
+    if copied || block_hovered || copy_hovered {
         frame.rect_clipped(copy_rect, copy_bg, 4.0, ctx.viewport);
         draw_outline(frame, copy_rect, copy_border, 4.0, ctx.viewport);
     }
-    icons::copy(
-        frame,
-        (
-            copy_rect.x + copy_rect.w * 0.5,
-            copy_rect.y + copy_rect.h * 0.5,
-        ),
-        (pill_h * 0.62).clamp(9.0, 12.0),
-        copy_icon_color,
-        ctx.viewport,
-    );
+    if copied {
+        icons::check(
+            frame,
+            (
+                copy_rect.x + copy_rect.w * 0.5,
+                copy_rect.y + copy_rect.h * 0.5,
+            ),
+            copy_icon_color,
+            ctx.viewport,
+        );
+    } else {
+        icons::copy(
+            frame,
+            (
+                copy_rect.x + copy_rect.w * 0.5,
+                copy_rect.y + copy_rect.h * 0.5,
+            ),
+            (pill_h * 0.62).clamp(9.0, 12.0),
+            copy_icon_color,
+            ctx.viewport,
+        );
+    }
     push_clipped_hit(
         ctx.hits,
         copy_rect,
@@ -1454,6 +1490,90 @@ fn paint_code_overlay_controls(
             );
         }
     }
+}
+
+fn paint_image_block(
+    frame: &mut Painter<'_, '_>,
+    rect: Rect,
+    alt: &str,
+    url: &str,
+    source_byte: usize,
+    ctx: &mut PaintCtx<'_>,
+) {
+    let pos = ctx.index.byte_to_pos(ctx.source, source_byte);
+    ctx.draw_line_number(frame, pos.line, rect.y, ctx.line_height);
+    if rect.bottom() < ctx.viewport.y || rect.y > ctx.viewport.bottom() {
+        return;
+    }
+
+    match self::image::resolve_data_uri_image(url) {
+        self::image::DataUriImage::Ready(decoded) => {
+            let checker_a = mix(ctx.palette.group_bg, ctx.palette.editor_bg, 0.60);
+            let checker_b = mix(ctx.palette.border, ctx.palette.editor_bg, 0.28);
+            frame.checker(rect, 8.0, checker_a, checker_b, ctx.viewport);
+            frame.pixels_scaled(
+                rect,
+                decoded.width,
+                decoded.height,
+                &decoded.rgba,
+                ctx.viewport,
+            );
+            draw_outline(frame, rect, ctx.palette.border, 4.0, ctx.viewport);
+        }
+        self::image::DataUriImage::UnsupportedFormat(fmt) => {
+            let bg = mix(ctx.palette.group_bg, ctx.palette.editor_bg, 0.50);
+            frame.rect_clipped(rect, bg, 6.0, ctx.viewport);
+            draw_outline(frame, rect, ctx.palette.border, 6.0, ctx.viewport);
+            let label = if alt.trim().is_empty() {
+                format!("图片 ({fmt})")
+            } else {
+                format!("{} ({fmt})", alt.trim())
+            };
+            let font_size = ctx.layout.metrics.scale(12.0).max(10.5);
+            let base = centered_baseline(frame, FontKind::Ui, font_size, rect);
+            frame.text(
+                FontKind::Ui,
+                font_size,
+                rect.x + 10.0,
+                base,
+                &label,
+                ctx.palette.text_dim,
+                rect.intersect(ctx.viewport),
+            );
+        }
+        self::image::DataUriImage::Invalid => {
+            let bg = mix(ctx.palette.group_bg, ctx.palette.editor_bg, 0.45);
+            frame.rect_clipped(rect, bg, 6.0, ctx.viewport);
+            draw_outline(frame, rect, ctx.palette.border, 6.0, ctx.viewport);
+            let label = if alt.trim().is_empty() {
+                "无效内联图片".to_owned()
+            } else {
+                format!("{} (无效图片)", alt.trim())
+            };
+            let font_size = ctx.layout.metrics.scale(12.0).max(10.5);
+            let base = centered_baseline(frame, FontKind::Ui, font_size, rect);
+            frame.text(
+                FontKind::Ui,
+                font_size,
+                rect.x + 10.0,
+                base,
+                &label,
+                ctx.palette.text_dim,
+                rect.intersect(ctx.viewport),
+            );
+        }
+    }
+
+    push_clipped_hit(
+        ctx.hits,
+        rect,
+        ctx.viewport,
+        HitTarget::EditorPosition {
+            block_index: ctx.block_index,
+            line: pos.line,
+            column: pos.column,
+        },
+    );
 }
 
 fn paint_table(

@@ -849,7 +849,11 @@ pub(super) fn draw_blocks(
                 }
                 let menu_open_for_block =
                     state.open_menu == Some(crate::state::OpenMenu::BlockActions(block_index));
-                if hovered(state, block_rect.intersect(viewport)) || menu_open_for_block {
+                let md_locked = md_preview && state.is_markdown_locked(block.id, block.language);
+                if hovered(state, block_rect.intersect(viewport))
+                    || menu_open_for_block
+                    || md_locked
+                {
                     let md_toggle = (!collapsed
                         && block.language.trim().eq_ignore_ascii_case("markdown"))
                     .then_some(md_preview);
@@ -863,6 +867,7 @@ pub(super) fn draw_blocks(
                         document.block_count,
                         collapsed,
                         md_toggle,
+                        md_locked,
                         menu_open_for_block,
                         state,
                         palette,
@@ -1130,6 +1135,7 @@ fn draw_block_quick_actions(
     block_count: usize,
     collapsed: bool,
     markdown_preview: Option<bool>,
+    markdown_locked: bool,
     menu_open: bool,
     state: &ShellState,
     palette: &Palette,
@@ -1137,6 +1143,7 @@ fn draw_block_quick_actions(
 ) {
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum QuickIcon {
+        Lock(bool),
         More,
         Collapse,
         Expand,
@@ -1144,7 +1151,13 @@ fn draw_block_quick_actions(
         Delete,
     }
 
-    let mut buttons: Vec<(QuickIcon, HitTarget)> = Vec::with_capacity(4);
+    let mut buttons: Vec<(QuickIcon, HitTarget)> = Vec::with_capacity(5);
+    if markdown_preview == Some(true) {
+        buttons.push((
+            QuickIcon::Lock(markdown_locked),
+            HitTarget::ToggleMarkdownLock(block_index),
+        ));
+    }
     buttons.push((
         QuickIcon::More,
         HitTarget::ToggleBlockActionMenu(block_index),
@@ -1257,16 +1270,29 @@ fn draw_block_quick_actions(
         );
         let is_hovered =
             hovered(state, btn.intersect(viewport)) || (menu_open && icon == QuickIcon::More);
+        let is_active_lock = matches!(icon, QuickIcon::Lock(true));
         if is_hovered {
             frame.rect_clipped(btn, palette.hover, RADIUS_ROW, viewport);
+        } else if is_active_lock {
+            frame.rect_clipped(
+                btn,
+                mix(palette.accent, palette.group_bg, 0.16),
+                RADIUS_ROW,
+                viewport,
+            );
         }
-        let color = if is_hovered {
+        let color = if is_active_lock {
+            palette.accent
+        } else if is_hovered {
             palette.text
         } else {
             palette.text_muted
         };
         let center_pt = super::common::center(btn);
         match icon {
+            QuickIcon::Lock(locked) => {
+                icons::lock(frame, center_pt, icon_size, locked, color, viewport)
+            }
             QuickIcon::More => {
                 let dot = layout.metrics.scale(2.2).max(2.0);
                 let step = layout.metrics.scale(3.8).max(3.5);
