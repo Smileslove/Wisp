@@ -9,6 +9,7 @@
 pub(crate) mod emoji;
 pub(crate) mod image;
 pub(crate) mod layout;
+pub(crate) mod mermaid;
 pub(crate) mod model;
 pub mod table;
 
@@ -123,7 +124,8 @@ pub(in crate::components) fn prepare_markdown_block(
         .flatten();
 
     let doc = parse_markdown(&source, &index, active_caret_byte, preedit);
-    let md_metrics = MdLayoutMetrics::new(metrics.font_size, metrics.line_height);
+    let md_metrics =
+        MdLayoutMetrics::new(metrics.font_size, metrics.line_height, active_caret_byte);
     let laid = layout_markdown(
         frame,
         &doc,
@@ -290,6 +292,15 @@ fn find_caret_y_in_blocks(
                 let r = index.line_range(source, line_idx);
                 if caret_byte >= r.start && caret_byte <= r.end {
                     return Some((*y, *height));
+                }
+            }
+            LaidBlock::Mermaid {
+                rect, source_byte, ..
+            } => {
+                let line_idx = index.byte_to_pos(source, *source_byte).line;
+                let r = index.line_range(source, line_idx);
+                if caret_byte >= r.start && caret_byte <= r.end {
+                    return Some((rect.y, rect.h));
                 }
             }
             LaidBlock::Image {
@@ -639,6 +650,23 @@ fn paint_block(frame: &mut Painter<'_, '_>, block: &LaidBlock, ctx: &mut PaintCt
         }
         LaidBlock::Table { rect, rows } => {
             paint_table(frame, ctx.shift_rect(*rect), rows, ctx);
+        }
+        LaidBlock::Mermaid {
+            rect,
+            prepared,
+            content_start_line,
+            content_line_count,
+            source_byte,
+        } => {
+            paint_mermaid_block(
+                frame,
+                ctx.shift_rect(*rect),
+                prepared,
+                *content_start_line,
+                *content_line_count,
+                *source_byte,
+                ctx,
+            );
         }
         LaidBlock::Image {
             rect,
@@ -1491,6 +1519,54 @@ fn paint_code_overlay_controls(
             );
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_mermaid_block(
+    frame: &mut Painter<'_, '_>,
+    rect: Rect,
+    prepared: &self::mermaid::PreparedMermaid,
+    content_start_line: usize,
+    content_line_count: usize,
+    source_byte: usize,
+    ctx: &mut PaintCtx<'_>,
+) {
+    let pos = ctx.index.byte_to_pos(ctx.source, source_byte);
+    ctx.draw_line_number(frame, pos.line, rect.y, ctx.line_height);
+    if rect.bottom() < ctx.viewport.y || rect.y > ctx.viewport.bottom() {
+        return;
+    }
+
+    let bg = mix(ctx.palette.group_bg, ctx.palette.editor_bg, 0.55);
+    frame.rect_clipped(rect, bg, 8.0, ctx.viewport);
+    draw_outline(frame, rect, ctx.palette.border, 8.0, ctx.viewport);
+
+    // Paint the pure-Rust Mermaid vector diagram inside the card.
+    self::mermaid::paint_mermaid(frame, prepared, rect, ctx.palette, ctx.viewport);
+
+    // Click anywhere on the diagram card to place caret and reveal editable source.
+    push_clipped_hit(
+        ctx.hits,
+        rect,
+        ctx.viewport,
+        HitTarget::EditorPosition {
+            block_index: ctx.block_index,
+            line: content_start_line,
+            column: 0,
+        },
+    );
+
+    // Reuse the standard top-right language badge & copy-source button overlay.
+    paint_code_overlay_controls(
+        frame,
+        rect,
+        "mermaid",
+        content_start_line,
+        content_line_count,
+        prepared.font_size,
+        ctx.line_height,
+        ctx,
+    );
 }
 
 fn paint_image_block(

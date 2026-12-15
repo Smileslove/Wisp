@@ -100,6 +100,13 @@ pub(crate) enum LaidBlock {
         code_origin_x: f32,
         code_origin_y: f32,
     },
+    Mermaid {
+        rect: Rect,
+        prepared: super::mermaid::PreparedMermaid,
+        content_start_line: usize,
+        content_line_count: usize,
+        source_byte: usize,
+    },
     Table {
         rect: Rect,
         rows: Vec<LaidTableRow>,
@@ -137,24 +144,31 @@ pub(crate) struct LaidMarkdown {
 pub(crate) struct MdLayoutMetrics {
     pub(crate) base_font: f32,
     pub(crate) base_line_height: f32,
+    pub(crate) active_caret_byte: Option<usize>,
 }
 
 impl MdLayoutMetrics {
-    pub(crate) fn new(editor_font_size: f32, editor_line_height: f32) -> Self {
+    pub(crate) fn new(
+        editor_font_size: f32,
+        editor_line_height: f32,
+        active_caret_byte: Option<usize>,
+    ) -> Self {
         let base_font = editor_font_size.clamp(10.0, 32.0);
         Self {
             base_font,
             base_line_height: editor_line_height.max(base_font + 4.0),
+            active_caret_byte,
         }
     }
 }
 
 /// Lay out an entire `MdDoc` starting at local `(origin_x, origin_y)` within `max_width`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn layout_markdown(
     frame: &mut Painter<'_, '_>,
     doc: &MdDoc,
-    _source: &str,
-    _index: &LineIndex,
+    source: &str,
+    index: &LineIndex,
     origin_x: f32,
     origin_y: f32,
     max_width: f32,
@@ -168,6 +182,8 @@ pub(crate) fn layout_markdown(
         layout_block(
             frame,
             block,
+            source,
+            index,
             origin_x,
             &mut y,
             usable_width,
@@ -182,9 +198,12 @@ pub(crate) fn layout_markdown(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn layout_block(
     frame: &mut Painter<'_, '_>,
     block: &MdBlock,
+    source: &str,
+    index: &LineIndex,
     x: f32,
     y: &mut f32,
     width: f32,
@@ -261,6 +280,8 @@ fn layout_block(
                 layout_block(
                     frame,
                     child,
+                    source,
+                    index,
                     inner_x,
                     &mut inner_y,
                     inner_w,
@@ -286,6 +307,8 @@ fn layout_block(
                 layout_list_item(
                     frame,
                     item,
+                    source,
+                    index,
                     *start_number,
                     idx,
                     x,
@@ -301,8 +324,41 @@ fn layout_block(
             language,
             content_start_line,
             content_line_count,
+            source_range,
             ..
         } => {
+            let caret_inside = metrics
+                .active_caret_byte
+                .is_some_and(|b| b >= source_range.start && b <= source_range.end);
+            if !caret_inside && language.eq_ignore_ascii_case("mermaid") && *content_line_count > 0
+            {
+                let mut body = String::new();
+                for offset in 0..*content_line_count {
+                    if offset > 0 {
+                        body.push('\n');
+                    }
+                    let lr = index.line_range(source, content_start_line + offset);
+                    if let Some(s) = source.get(lr) {
+                        body.push_str(s);
+                    }
+                }
+                if let Some(prepared) =
+                    super::mermaid::prepare_mermaid(&body, width, metrics.base_font)
+                {
+                    let rows = (prepared.height / metrics.base_line_height).ceil().max(3.0);
+                    let total_h = rows * metrics.base_line_height;
+                    let rect = Rect::new(x, *y, width, total_h);
+                    out.push(LaidBlock::Mermaid {
+                        rect,
+                        prepared,
+                        content_start_line: *content_start_line,
+                        content_line_count: *content_line_count,
+                        source_byte: source_range.start,
+                    });
+                    *y += total_h;
+                    return;
+                }
+            }
             let code_font = (metrics.base_font * 0.94).round().max(10.0);
             let code_line_h = metrics.base_line_height;
             let pad_x = 12.0;
@@ -387,6 +443,8 @@ fn layout_block(
 fn layout_list_item(
     frame: &mut Painter<'_, '_>,
     item: &MdListItem,
+    source: &str,
+    index: &LineIndex,
     start_number: Option<u64>,
     idx: usize,
     x: f32,
@@ -406,6 +464,8 @@ fn layout_list_item(
         layout_block(
             frame,
             child,
+            source,
+            index,
             inner_x,
             &mut inner_y,
             inner_w,
