@@ -503,10 +503,17 @@ impl WispApp {
                     false
                 };
                 if !handled_md {
-                    if shift {
-                        self.session.model.outdent_selection(indent_spaces)?;
+                    let handled_math = if !shift {
+                        self.try_accept_math_trailing_equals()?
                     } else {
-                        self.session.model.indent_selection(indent_spaces)?;
+                        false
+                    };
+                    if !handled_math {
+                        if shift {
+                            self.session.model.outdent_selection(indent_spaces)?;
+                        } else {
+                            self.session.model.indent_selection(indent_spaces)?;
+                        }
                     }
                 }
             }

@@ -1738,7 +1738,14 @@ fn draw_block_lines(
                 if let Some(annotation) = model.block_line_annotation(block_index, line_index) {
                     let line_end_x = text_origin + (positions[segment.char_end] - segment.start_x);
                     let pad_x = 6.0_f32;
-                    let pill_x = (line_end_x + 16.0).max(text_origin + 24.0);
+                    let gap_x = if annotation.starts_with('=') {
+                        16.0
+                    } else if line.as_ref().ends_with(' ') {
+                        4.0
+                    } else {
+                        8.0
+                    };
+                    let pill_x = (line_end_x + gap_x).max(text_origin + 24.0);
                     let text_w = frame.measure(FontKind::Mono, metrics.font_size, annotation);
                     let pill_h = (row.h - 4.0).max(metrics.font_size + 4.0);
                     let pill_rect = Rect::new(

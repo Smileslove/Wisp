@@ -1274,6 +1274,51 @@ fn math_block_mode_evaluates_live_annotations() -> Result<()> {
 }
 
 #[test]
+fn math_block_trailing_equals_displays_without_duplicate_and_completes_on_tab() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let session = PersistentSession::load(Some(directory.path()))?;
+    let mut app = WispApp::new(session, SaveWorker::new(|| {})?, FormatWorker::new(|| {})?);
+
+    app.apply_ui_action(UiAction::NewBlock)?;
+    app.apply_ui_action(UiAction::SetLanguage("math"))?;
+    app.session.model.insert("1 + 1 =")?;
+    app.sync_math_annotations();
+
+    let active_block = app
+        .session
+        .model
+        .workspace()
+        .current_document()
+        .expect("doc")
+        .current_block_index;
+    let view = AppView::from_config(&app.session.model, &app.session.config)?
+        .with_math_annotations(&app.math_cache);
+    assert_eq!(
+        wisp_ui::UiModel::block_line_annotation(&view, active_block, 0),
+        Some("2")
+    );
+
+    assert!(app.try_accept_math_trailing_equals()?);
+    assert_eq!(app.session.model.editor()?.get_content(), "1 + 1 = 2");
+    app.sync_math_annotations();
+    let view = AppView::from_config(&app.session.model, &app.session.config)?
+        .with_math_annotations(&app.math_cache);
+    assert_eq!(
+        wisp_ui::UiModel::block_line_annotation(&view, active_block, 0),
+        None
+    );
+
+    // Trailing `= ` (with space) should not double-insert a space.
+    app.session.model.insert("\n2.5 GB in MB = ")?;
+    assert!(app.try_accept_math_trailing_equals()?);
+    assert_eq!(
+        app.session.model.editor()?.get_content(),
+        "1 + 1 = 2\n2.5 GB in MB = 2560 MB"
+    );
+    Ok(())
+}
+
+#[test]
 fn block_quick_actions_copy_collapse_and_reorder_blocks() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let session = PersistentSession::load(Some(directory.path()))?;

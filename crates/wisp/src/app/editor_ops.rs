@@ -588,6 +588,65 @@ impl WispApp {
         Ok(())
     }
 
+    /// When the active block is a Math Block and the caret sits at the end of a
+    /// line ending with a single trailing `=` (not an assignment), accept the
+    /// evaluated result directly into the text (e.g. `1 + 1 =` -> `1 + 1 = 2`).
+    pub(super) fn try_accept_math_trailing_equals(&mut self) -> Result<bool> {
+        let Some(block_id) = self
+            .session
+            .model
+            .workspace()
+            .current_document()
+            .and_then(|doc| doc.blocks.get(doc.current_block_index))
+            .filter(|block| block.language.trim().eq_ignore_ascii_case("math"))
+            .map(|block| block.id.clone())
+        else {
+            return Ok(false);
+        };
+        let (line_idx, ends_with_space, can_complete) = {
+            let Ok(editor) = self.session.model.editor() else {
+                return Ok(false);
+            };
+            if editor.selection.start != editor.selection.end {
+                return Ok(false);
+            }
+            let (line_idx, col) = editor.selection.end;
+            if line_idx >= editor.content.len_lines() {
+                return Ok(false);
+            }
+            let raw_line = editor.content.line(line_idx).to_string();
+            let line_without_nl = raw_line.trim_end_matches(['\r', '\n']);
+            if col != line_without_nl.chars().count() {
+                return Ok(false);
+            }
+            (
+                line_idx,
+                line_without_nl.ends_with(' '),
+                math::is_trailing_equals_completion_line(line_without_nl),
+            )
+        };
+        if !can_complete {
+            return Ok(false);
+        }
+        self.sync_math_annotations();
+        let Some(copy_value) = self
+            .math_cache
+            .get(&block_id)
+            .and_then(|(_, lines)| lines.get(line_idx))
+            .and_then(|entry| entry.as_ref())
+            .map(|entry| entry.copy_value.clone())
+        else {
+            return Ok(false);
+        };
+        let insert = if ends_with_space {
+            copy_value
+        } else {
+            format!(" {copy_value}")
+        };
+        self.session.model.insert(&insert)?;
+        Ok(true)
+    }
+
     pub(super) fn zoom_interface(&mut self, delta: i32) {
         let next_ui = self
             .session

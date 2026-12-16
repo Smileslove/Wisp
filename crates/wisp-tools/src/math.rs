@@ -194,7 +194,34 @@ pub fn evaluate_math_block(content: &str) -> Vec<Option<MathLineResult>> {
         }
 
         // Check for optional `var = expr` assignment (not `==`).
-        let (assign_name, expr_str) = split_assignment(stripped);
+        let (mut assign_name, mut expr_str) = split_assignment(stripped);
+
+        // Support trailing `=` on expressions (e.g. `1 + 1 =`, `2.5 GB in MB =`,
+        // `sum =`, `x = 1 + 1 =`). When a built-in aggregate/keyword like `sum =`
+        // was parsed as an empty assignment, reinterpret it as a trailing-`=` query.
+        let mut has_trailing_eq = false;
+        if let Some(lhs) = assign_name {
+            if expr_str.is_empty()
+                && matches!(
+                    lhs.to_ascii_lowercase().as_str(),
+                    "sum" | "total" | "avg" | "ans" | "_"
+                )
+            {
+                assign_name = None;
+                expr_str = lhs;
+                has_trailing_eq = true;
+            }
+        }
+        if !has_trailing_eq {
+            let (without_eq, stripped_eq) = strip_trailing_equals(expr_str);
+            if stripped_eq {
+                expr_str = without_eq;
+                has_trailing_eq = true;
+            }
+        }
+        // Only omit the leading `= ` in the ghost annotation when the raw line
+        // itself ends with `=` (so `1 + 1 = # note` still renders `= 2` after the comment).
+        let omit_eq_prefix = has_trailing_eq && strip_trailing_equals(line).1;
 
         // Bare section aggregates: `sum`, `total`, `avg`
         let lower_expr = expr_str.trim().to_ascii_lowercase();
@@ -204,7 +231,7 @@ pub fn evaluate_math_block(content: &str) -> Vec<Option<MathLineResult>> {
                     vars.insert(name.to_owned(), val);
                 }
                 last_value = Some(val);
-                let formatted = format_result(val, OutputFormat::Default);
+                let formatted = format_result(val, OutputFormat::Default, omit_eq_prefix);
                 section_values.clear();
                 results.push(formatted);
             } else {
@@ -227,10 +254,11 @@ pub fn evaluate_math_block(content: &str) -> Vec<Option<MathLineResult>> {
         match evaluate_expression(core_expr, &eval_vars) {
             Some(val) if val.base.is_finite() => {
                 // Avoid cluttering lines that are just a bare number literal without
-                // assignment or conversion (e.g. `42`), unless it's a radix literal
-                // (`0xff`) or has a unit/conversion or is assigned (`x = 42`).
+                // assignment, trailing `=`, or conversion (e.g. `42`), unless it's a
+                // radix literal (`0xff`) or has a unit/conversion or is assigned (`x = 42`).
                 if assign_name.is_none()
                     && target_format == OutputFormat::Default
+                    && !has_trailing_eq
                     && is_plain_decimal_literal(core_expr.trim())
                 {
                     section_values.push(val);
@@ -252,7 +280,7 @@ pub fn evaluate_math_block(content: &str) -> Vec<Option<MathLineResult>> {
                 }
                 last_value = Some(stored);
                 section_values.push(stored);
-                results.push(format_result(stored, target_format));
+                results.push(format_result(stored, target_format, omit_eq_prefix));
             }
             _ => {
                 results.push(None);
@@ -295,6 +323,45 @@ fn strip_comment(line: &str) -> &str {
         }
     }
     line
+}
+
+fn strip_trailing_equals(s: &str) -> (&str, bool) {
+    let trimmed = s.trim_end();
+    if let Some(before) = trimmed.strip_suffix('=') {
+        let prev = before.as_bytes().last().copied();
+        if !matches!(prev, Some(b'=' | b'!' | b'<' | b'>')) {
+            return (before.trim_end(), true);
+        }
+    }
+    (trimmed, false)
+}
+
+/// Returns `true` when `line` ends with a single trailing `=` suitable for
+/// `Tab` inline completion (e.g. `1 + 1 =`, `2.5 GB in MB =`, `sum =`), while
+/// excluding variable assignments (`x =`, `x = 1 + 1 =`) and comparison ops.
+pub fn is_trailing_equals_completion_line(line: &str) -> bool {
+    let trimmed = line.trim_end_matches(['\r', '\n']).trim();
+    if trimmed.is_empty() || strip_comment(trimmed).trim() != trimmed {
+        return false;
+    }
+    let (before_eq, has_eq) = strip_trailing_equals(trimmed);
+    if !has_eq || before_eq.is_empty() {
+        return false;
+    }
+    if split_assignment(before_eq).0.is_some() {
+        return false;
+    }
+    // Exclude bare variable assignment waiting for its RHS (e.g. `qps =`),
+    // while allowing built-in queries (`sum =`, `total =`, `avg =`, `ans =`, `_ =`).
+    if is_valid_ident(before_eq)
+        && !matches!(
+            before_eq.to_ascii_lowercase().as_str(),
+            "sum" | "total" | "avg" | "ans" | "_" | "pi" | "e"
+        )
+    {
+        return false;
+    }
+    true
 }
 
 fn split_assignment(line: &str) -> (Option<&str>, &str) {
@@ -864,10 +931,15 @@ impl<'a> Parser<'a> {
     }
 }
 
-fn format_result(value: Value, format: OutputFormat) -> Option<MathLineResult> {
+fn format_result(
+    value: Value,
+    format: OutputFormat,
+    omit_eq_prefix: bool,
+) -> Option<MathLineResult> {
     if !value.base.is_finite() {
         return None;
     }
+    let prefix = if omit_eq_prefix { "" } else { "= " };
     match format {
         OutputFormat::Hex | OutputFormat::Bin | OutputFormat::Oct => {
             if value.dimension() != Dimension::Scalar {
@@ -903,7 +975,7 @@ fn format_result(value: Value, format: OutputFormat) -> Option<MathLineResult> {
                 _ => unreachable!(),
             };
             Some(MathLineResult {
-                display: format!("= {raw}"),
+                display: format!("{prefix}{raw}"),
                 copy_value: raw,
             })
         }
@@ -912,7 +984,7 @@ fn format_result(value: Value, format: OutputFormat) -> Option<MathLineResult> {
             let (pretty, plain) = format_number(amount);
             let label = target.label();
             Some(MathLineResult {
-                display: format!("= {pretty} {label}"),
+                display: format!("{prefix}{pretty} {label}"),
                 copy_value: format!("{plain} {label}"),
             })
         }
@@ -922,12 +994,12 @@ fn format_result(value: Value, format: OutputFormat) -> Option<MathLineResult> {
             let label = value.unit.label();
             if label.is_empty() {
                 Some(MathLineResult {
-                    display: format!("= {pretty}"),
+                    display: format!("{prefix}{pretty}"),
                     copy_value: plain,
                 })
             } else {
                 Some(MathLineResult {
-                    display: format!("= {pretty} {label}"),
+                    display: format!("{prefix}{pretty} {label}"),
                     copy_value: format!("{plain} {label}"),
                 })
             }
@@ -1082,5 +1154,45 @@ sqrt(144) + max(2, 8, 5)
         assert_eq!(res[0], None);
         assert_eq!(res[1], None);
         assert_eq!(res[2].as_ref().map(|r| r.display.as_str()), Some("= 4"));
+    }
+
+    #[test]
+    fn evaluates_trailing_equals_without_duplicate_prefix() {
+        let doc = "\
+1 + 1 =
+2.5 GB in MB = 
+x = 10 * 2 =
+x =
+1 + 1 = 2
+1 + 1 = # with comment
+
+10
+20
+sum =
+";
+        let res = evaluate_math_block(doc);
+        assert_eq!(res[0].as_ref().map(|r| r.display.as_str()), Some("2"));
+        assert_eq!(res[0].as_ref().map(|r| r.copy_value.as_str()), Some("2"));
+        assert_eq!(
+            res[1].as_ref().map(|r| r.display.as_str()),
+            Some("2,560 MB")
+        );
+        assert_eq!(res[2].as_ref().map(|r| r.display.as_str()), Some("20"));
+        // Incomplete assignment `x =` stays silent.
+        assert_eq!(res[3], None);
+        // Already-written equation `1 + 1 = 2` stays silent.
+        assert_eq!(res[4], None);
+        // Trailing `=` before a comment still keeps `= ` after the comment text.
+        assert_eq!(res[5].as_ref().map(|r| r.display.as_str()), Some("= 2"));
+        // Section aggregate `sum =` evaluates cleanly without duplicate `=`.
+        assert_eq!(res[9].as_ref().map(|r| r.display.as_str()), Some("30"));
+
+        assert!(is_trailing_equals_completion_line("1 + 1 ="));
+        assert!(is_trailing_equals_completion_line("2.5 GB in MB = "));
+        assert!(is_trailing_equals_completion_line("sum ="));
+        assert!(!is_trailing_equals_completion_line("x ="));
+        assert!(!is_trailing_equals_completion_line("x = 1 + 1 ="));
+        assert!(!is_trailing_equals_completion_line("1 + 1 == "));
+        assert!(!is_trailing_equals_completion_line("1 + 1 = # comment"));
     }
 }
