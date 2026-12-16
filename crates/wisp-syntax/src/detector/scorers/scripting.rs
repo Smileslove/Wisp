@@ -50,30 +50,197 @@ pub(super) fn score_bash(ctx: &SampleContext<'_>) -> u8 {
         score = score.saturating_add(25);
     }
     if ctx.trimmed.contains("&&") || ctx.trimmed.contains("||") {
-        score = score.saturating_add(12);
+        score = score.saturating_add(14);
     }
     if ctx.trimmed.contains(" | ") {
-        score = score.saturating_add(10);
+        score = score.saturating_add(14);
+    }
+    if ctx.trimmed.contains("2>&1") || ctx.trimmed.contains(" >/dev/null") {
+        score = score.saturating_add(28);
     }
     if (ctx.kw_flags & (KW_THEN | KW_FI | KW_DO | KW_DONE | KW_ESAC)).count_ones() >= 2 {
         score = score.saturating_add(45);
     }
-    for &line in &ctx.trimmed_lines {
+
+    let mut cli_hits = 0usize;
+    let mut line_continuations = 0usize;
+    for &raw in &ctx.lines {
+        let line = raw.trim_start();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.trim_end().ends_with('\\') {
+            line_continuations += 1;
+        }
         if line.starts_with("export ")
             && !line.starts_with("export const ")
             && !line.starts_with("export default ")
             && !line.starts_with("export function ")
+            && !line.starts_with("export interface ")
+            && !line.starts_with("export type ")
+            && !line.starts_with("export async ")
         {
-            score = score.saturating_add(18);
+            score = score.saturating_add(24);
         }
         if line.starts_with("set -") {
-            score = score.saturating_add(24);
+            score = score.saturating_add(28);
         }
         if looks_like_shell_assignment(line) {
             score = score.saturating_add(15);
         }
+        // Tab-indented commands are typically Makefile recipes, not standalone shell snippets.
+        if !raw.starts_with('\t') {
+            let cli_pts = score_cli_command_line(line);
+            if cli_pts > 0 {
+                cli_hits += 1;
+                if cli_hits == 1 {
+                    score = score.saturating_add(cli_pts);
+                } else if cli_hits <= 3 {
+                    score = score.saturating_add(18);
+                }
+            }
+        }
+    }
+    if cli_hits > 0 && line_continuations > 0 {
+        score = score.saturating_add(16);
     }
     score.min(100)
+}
+
+/// Score a single line if it looks like a real terminal/CLI invocation
+/// (e.g. `curl -X POST https://...`, `git checkout -b ...`, `docker compose up -d`).
+fn score_cli_command_line(line: &str) -> u8 {
+    let mut rest = line.trim();
+    if let Some(after_prompt) = rest.strip_prefix("$ ") {
+        rest = after_prompt.trim_start();
+    }
+    if let Some(after_sudo) = rest.strip_prefix("sudo ") {
+        rest = after_sudo.trim_start();
+    }
+    let mut parts = rest.split_whitespace();
+    let Some(cmd) = parts.next() else {
+        return 0;
+    };
+    let args: Vec<&str> = parts.collect();
+    if args.is_empty() {
+        return 0;
+    }
+
+    let has_flag = args.iter().any(|a| {
+        (a.starts_with("--") && a.len() >= 3)
+            || (a.starts_with('-') && a.len() >= 2 && a.as_bytes()[1].is_ascii_alphabetic())
+    });
+    let has_shell_op = rest.contains(" | ")
+        || rest.contains(" && ")
+        || rest.contains(" > ")
+        || rest.contains(" >> ")
+        || rest.ends_with('\\');
+    let has_path_or_url = args.iter().any(|a| {
+        a.starts_with("http://")
+            || a.starts_with("https://")
+            || a.starts_with("./")
+            || a.starts_with("../")
+            || a.starts_with("~/")
+            || a.starts_with('/')
+    });
+
+    // Tier 1: Unambiguous developer CLI binaries (virtually never start prose sentences).
+    const TIER1_CLIS: &[&str] = &[
+        "curl",
+        "wget",
+        "git",
+        "docker",
+        "docker-compose",
+        "kubectl",
+        "helm",
+        "terraform",
+        "npm",
+        "npx",
+        "pnpm",
+        "yarn",
+        "bun",
+        "cargo",
+        "rustup",
+        "pip",
+        "pip3",
+        "uv",
+        "pytest",
+        "python3",
+        "brew",
+        "apt",
+        "apt-get",
+        "yum",
+        "dnf",
+        "pacman",
+        "systemctl",
+        "journalctl",
+        "ssh",
+        "scp",
+        "rsync",
+        "sftp",
+        "chmod",
+        "chown",
+        "mkdir",
+        "grep",
+        "rg",
+        "sed",
+        "awk",
+        "xargs",
+        "jq",
+        "yq",
+        "gh",
+        "cmake",
+        "lsof",
+        "pkill",
+        "netstat",
+        "nslookup",
+        "openssl",
+        "psql",
+        "mysql",
+        "redis-cli",
+        "sqlite3",
+        "mongosh",
+        "gcloud",
+        "ffmpeg",
+        "adb",
+        "xcrun",
+        "xcodebuild",
+        "nginx",
+        "caddy",
+        "pm2",
+        "tmux",
+        "nohup",
+    ];
+    if TIER1_CLIS.contains(&cmd) {
+        let mut pts = 76u8;
+        if has_flag {
+            pts = pts.saturating_add(12);
+        }
+        if has_shell_op || has_path_or_url {
+            pts = pts.saturating_add(8);
+        }
+        return pts;
+    }
+
+    // Tier 2: Common shell builtins / short words that could appear in prose;
+    // require explicit CLI flags, shell operators, or paths.
+    const TIER2_CLIS: &[&str] = &[
+        "ls", "ll", "cd", "rm", "cp", "mv", "ln", "cat", "head", "tail", "find", "tar", "zip",
+        "unzip", "gzip", "ps", "kill", "ping", "dig", "nc", "echo", "env", "source", "which",
+        "make", "go", "node", "deno", "python", "java", "mvn", "gradle", "aws", "az", "swift",
+        "flutter", "pod",
+    ];
+    if TIER2_CLIS.contains(&cmd) && (has_flag || has_shell_op || has_path_or_url) {
+        let mut pts = 72u8;
+        if has_flag && (has_shell_op || has_path_or_url) {
+            pts = pts.saturating_add(14);
+        } else if has_flag {
+            pts = pts.saturating_add(10);
+        }
+        return pts;
+    }
+
+    0
 }
 
 pub(super) fn score_makefile(ctx: &SampleContext<'_>) -> u8 {
@@ -287,6 +454,17 @@ pub(super) fn score_sql(ctx: &SampleContext<'_>) -> u8 {
     let mut score = 58u8;
     if ctx.trimmed.contains('*') || ctx.has_equals || ctx.has_semicolon {
         score = score.saturating_add(18);
+    }
+    // Uppercase SQL keyword pairs (e.g. `SELECT ... FROM ...`) strongly distinguish
+    // short queries from English prose like `select name from people`.
+    if (ctx.trimmed.contains("SELECT ") && ctx.trimmed.contains("FROM "))
+        || (ctx.trimmed.contains("INSERT ") && ctx.trimmed.contains("INTO "))
+        || (ctx.trimmed.contains("UPDATE ") && ctx.trimmed.contains("SET "))
+        || (ctx.trimmed.contains("DELETE ") && ctx.trimmed.contains("FROM "))
+        || ctx.trimmed.contains("CREATE TABLE ")
+        || ctx.trimmed.contains("ALTER TABLE ")
+    {
+        score = score.saturating_add(14);
     }
     let extra_keywords = [
         "where", "join", "values", "group", "order", "limit", "primary",

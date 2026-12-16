@@ -73,8 +73,9 @@ impl LanguageDetector {
         let (best, second) = scorers::score_top_two(&ctx);
 
         // L3: Apply prose/CJK guardrail and confidence/margin gates.
-        let short_and_weak = ctx.visible_chars < 24 && best.score < 90;
-        let ambiguous = best.score.saturating_sub(second.score) < MIN_DETECTION_MARGIN;
+        let short_and_weak = ctx.visible_chars < 24 && best.score < 80;
+        let ambiguous = best.score == second.score
+            || (best.score < 82 && best.score.saturating_sub(second.score) < MIN_DETECTION_MARGIN);
         let cjk_prose_guard = is_likely_cjk_prose(&ctx, best);
         if best.score < MIN_DETECTION_SCORE || short_and_weak || ambiguous || cjk_prose_guard {
             let confidence = 100u8.saturating_sub(best.score / 2).max(55);
@@ -112,7 +113,7 @@ fn is_likely_cjk_prose(ctx: &SampleContext<'_>, best: Candidate) -> bool {
     if ctx.visible_chars == 0 || ctx.cjk_chars == 0 {
         return false;
     }
-    // Markdown, HTML, XML, JSON, YAML, Log can legitimately carry heavy CJK prose.
+    // Markdown, HTML, XML, JSON, YAML, SQL, Log can legitimately carry heavy CJK prose/comments.
     if matches!(
         best.language,
         Language::Markdown
@@ -120,6 +121,7 @@ fn is_likely_cjk_prose(ctx: &SampleContext<'_>, best: Candidate) -> bool {
             | Language::Xml
             | Language::Json
             | Language::Yaml
+            | Language::Sql
             | Language::Log
     ) {
         return false;

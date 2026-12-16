@@ -22,6 +22,16 @@ fn positive_corpus() -> Vec<Case> {
             expected: Language::Json,
             sample: "[\n  {\"id\": 1, \"ok\": true},\n  {\"id\": 2, \"ok\": false}\n]",
         },
+        Case {
+            label: "json_relaxed_trailing_comma_and_comment",
+            expected: Language::Json,
+            sample: "{\n  // local config\n  \"name\": \"wisp\",\n  \"port\": 8080,\n}",
+        },
+        Case {
+            label: "json_truncated_object",
+            expected: Language::Json,
+            sample: "{\n  \"user_id\": 1001,\n  \"role\": \"admin\",",
+        },
         // --- TOML ---
         Case {
             label: "toml_cargo",
@@ -123,6 +133,16 @@ fn positive_corpus() -> Vec<Case> {
             expected: Language::Markdown,
             sample: "Snippet:\n```rust\nfn main() { println!(\"hi\"); }\n```\n",
         },
+        Case {
+            label: "markdown_ai_ordered_bold_code",
+            expected: Language::Markdown,
+            sample: "1. **解析与 SourceMap 审查**：检查 `pulldown-cmark` 嵌套块解析；\n2. **排版与渲染审查**：检查 `layout.rs` 统一行高与裁剪。",
+        },
+        Case {
+            label: "markdown_bullet_list",
+            expected: Language::Markdown,
+            sample: "- 第一项任务\n- 第二项任务\n- 第三项任务",
+        },
         // --- CSS / SCSS ---
         Case {
             label: "css_rules",
@@ -156,6 +176,11 @@ fn positive_corpus() -> Vec<Case> {
             expected: Language::Sql,
             sample: "CREATE TABLE notes (\n  id TEXT PRIMARY KEY,\n  title TEXT NOT NULL,\n  updated_at INTEGER NOT NULL\n);",
         },
+        Case {
+            label: "sql_short_select",
+            expected: Language::Sql,
+            sample: "SELECT * FROM users;",
+        },
         // --- Python ---
         Case {
             label: "python_fn",
@@ -172,6 +197,21 @@ fn positive_corpus() -> Vec<Case> {
             label: "bash_script",
             expected: Language::Bash,
             sample: "set -euo pipefail\nBUILD_DIR=\"target/release\"\nfor f in \"$BUILD_DIR\"/*.d; do\n  echo \"Found $(basename \"$f\")\"\ndone",
+        },
+        Case {
+            label: "bash_curl_cli",
+            expected: Language::Bash,
+            sample: "curl -X POST https://api.example.com/v1/notes \\\n  -H \"Authorization: Bearer token\" \\\n  -d '{\"title\":\"hi\"}'",
+        },
+        Case {
+            label: "bash_git_cli",
+            expected: Language::Bash,
+            sample: "git checkout -b feat/auto-detect",
+        },
+        Case {
+            label: "bash_docker_kubectl_cli",
+            expected: Language::Bash,
+            sample: "docker compose up -d\nkubectl get pods -n prod",
         },
         Case {
             label: "fish_shebang",
@@ -369,6 +409,10 @@ fn negative_prose_corpus() -> Vec<(&'static str, &'static str)> {
         (
             "chat_transcript",
             "Alice: 你那边测试通过了吗？\nBob: 刚刚跑完，全部绿灯。\nAlice: 太好了，那我合入主分支。",
+        ),
+        (
+            "en_prose_starting_with_cli_words",
+            "Find the nearest coffee shop and make sure to bring the notebook.",
         ),
     ]
 }

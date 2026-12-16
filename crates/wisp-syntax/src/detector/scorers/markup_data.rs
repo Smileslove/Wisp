@@ -8,24 +8,81 @@ pub(super) fn score_json(ctx: &SampleContext<'_>) -> u8 {
     if bytes.len() < 5 || !matches!(bytes.first().copied(), Some(b'{') | Some(b'[')) {
         return 0;
     }
-    if ctx.complete {
-        if !matches!(bytes.last().copied(), Some(b'}') | Some(b']')) {
-            return 0;
-        }
-        return if serde_json::from_str::<serde_json::Value>(ctx.trimmed).is_ok() {
-            98
-        } else {
-            0
-        };
+    if ctx.complete
+        && matches!(bytes.last().copied(), Some(b'}') | Some(b']'))
+        && serde_json::from_str::<serde_json::Value>(ctx.trimmed).is_ok()
+    {
+        return 98;
     }
 
-    let colons = ctx.trimmed.bytes().filter(|byte| *byte == b':').count();
-    let quotes = ctx.trimmed.bytes().filter(|byte| *byte == b'"').count();
-    if colons >= 2 && quotes >= 4 {
-        78
-    } else {
-        0
+    // Relaxed / JSON5 / JSONC / truncated JSON fallback:
+    // Reject obvious code blocks (`{ fn ... }`, `{ const ... }`, `{ return ...; }`).
+    if ctx.has_semicolon && (ctx.has_kw(KW_CONST | KW_FUNCTION | KW_RETURN)) {
+        return 0;
     }
+
+    let quoted_key_pairs = count_json_quoted_keys(ctx.trimmed);
+    let closed_outer = (bytes.first() == Some(&b'{') && bytes.last() == Some(&b'}'))
+        || (bytes.first() == Some(&b'[') && bytes.last() == Some(&b']'));
+
+    if quoted_key_pairs >= 2 {
+        return if closed_outer { 90 } else { 84 };
+    }
+    if quoted_key_pairs == 1 && closed_outer {
+        return 84;
+    }
+
+    // Relaxed JSON array of quoted strings / numbers (e.g. `["a", "b",]`).
+    if bytes.first() == Some(&b'[') && closed_outer {
+        let quotes = ctx.trimmed.bytes().filter(|b| *b == b'"').count();
+        let commas = ctx.trimmed.bytes().filter(|b| *b == b',').count();
+        if quotes >= 4 && commas >= 1 {
+            return 82;
+        }
+    }
+
+    0
+}
+
+fn count_json_quoted_keys(input: &str) -> usize {
+    let bytes = input.as_bytes();
+    let mut i = 0usize;
+    let mut pairs = 0usize;
+    while i < bytes.len() {
+        let quote = bytes[i];
+        if quote == b'"' || quote == b'\'' {
+            i += 1;
+            let start = i;
+            let mut closed = false;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == quote {
+                    closed = true;
+                    break;
+                }
+                if bytes[i] == b'\n' {
+                    break;
+                }
+                i += 1;
+            }
+            if closed && i > start {
+                let mut j = i + 1;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < bytes.len() && bytes[j] == b':' {
+                    pairs += 1;
+                    i = j + 1;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    pairs
 }
 
 pub(super) fn score_html(ctx: &SampleContext<'_>) -> u8 {
@@ -86,9 +143,12 @@ pub(super) fn score_markdown(ctx: &SampleContext<'_>) -> u8 {
     let mut headings = 0usize;
     let mut fences = 0usize;
     let mut lists = 0usize;
+    let mut ordered_lists = 0usize;
     let mut task_items = 0usize;
     let mut quotes = 0usize;
     let mut links = 0usize;
+    let mut bold_lines = 0usize;
+    let mut inline_code_lines = 0usize;
     let mut adjacent_tables = 0usize;
     let mut prev_had_pipe = false;
     let mut nonempty_lines = 0usize;
@@ -106,17 +166,25 @@ pub(super) fn score_markdown(ctx: &SampleContext<'_>) -> u8 {
         if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
             fences += 1;
         }
-        if is_markdown_list_item(trimmed) {
+        if is_markdown_bullet_item(trimmed) {
             lists += 1;
             if is_markdown_task_item(trimmed) {
                 task_items += 1;
             }
+        } else if is_markdown_ordered_item(trimmed) {
+            ordered_lists += 1;
         }
         if trimmed.starts_with("> ") {
             quotes += 1;
         }
         if trimmed.contains("](") && trimmed.contains('[') {
             links += 1;
+        }
+        if has_markdown_bold(trimmed) {
+            bold_lines += 1;
+        }
+        if !trimmed.starts_with("```") && has_markdown_inline_code(trimmed) {
+            inline_code_lines += 1;
         }
         if prev_had_pipe && is_markdown_table_delimiter(trimmed) {
             adjacent_tables += 1;
@@ -130,7 +198,7 @@ pub(super) fn score_markdown(ctx: &SampleContext<'_>) -> u8 {
     if headings > 0 {
         score = score.saturating_add(55);
         if nonempty_lines > 1 {
-            score = score.saturating_add(15);
+            score = score.saturating_add(18);
         }
     }
     if fences >= 2 {
@@ -146,20 +214,69 @@ pub(super) fn score_markdown(ctx: &SampleContext<'_>) -> u8 {
     } else if task_items == 1 {
         score = score.saturating_add(40);
     }
-    score = score.saturating_add((lists.min(3) * 12) as u8);
-    score = score.saturating_add((quotes.min(2) * 10) as u8);
-    score = score.saturating_add((links.min(2) * 20) as u8);
+    if lists >= 3 {
+        score = score.saturating_add(80);
+    } else {
+        score = score.saturating_add((lists.min(2) * 14) as u8);
+    }
+    if ordered_lists >= 2 {
+        score = score.saturating_add(28);
+    }
+    score = score.saturating_add((quotes.min(2) * 12) as u8);
+    score = score.saturating_add((links.min(2) * 22) as u8);
+    if bold_lines >= 2 {
+        score = score.saturating_add(36);
+    } else if bold_lines == 1 {
+        score = score.saturating_add(18);
+    }
+    if inline_code_lines >= 2 {
+        score = score.saturating_add(32);
+    } else if inline_code_lines == 1 {
+        score = score.saturating_add(16);
+    }
 
     let feature_kinds = usize::from(headings > 0)
         + usize::from(fences > 0)
-        + usize::from(lists > 0)
+        + usize::from(lists > 0 || ordered_lists >= 2)
         + usize::from(quotes > 0)
         + usize::from(links > 0)
+        + usize::from(bold_lines > 0)
+        + usize::from(inline_code_lines > 0)
         + usize::from(adjacent_tables > 0);
     if feature_kinds >= 2 {
-        score = score.saturating_add(15);
+        score = score.saturating_add(16);
     }
     score.min(100)
+}
+
+fn is_markdown_ordered_item(trimmed: &str) -> bool {
+    let digits = trimmed.bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 || digits > 3 {
+        return false;
+    }
+    trimmed[digits..].starts_with(". ") && trimmed.len() > digits + 2
+}
+
+fn has_markdown_bold(line: &str) -> bool {
+    let Some(start) = line.find("**") else {
+        return false;
+    };
+    let rest = &line[start + 2..];
+    if rest.starts_with(char::is_whitespace) || rest.starts_with('*') {
+        return false;
+    }
+    rest.find("**").is_some_and(|end| end > 0)
+}
+
+fn has_markdown_inline_code(line: &str) -> bool {
+    let Some(start) = line.find('`') else {
+        return false;
+    };
+    let rest = &line[start + 1..];
+    if rest.starts_with('`') {
+        return false;
+    }
+    rest.find('`').is_some_and(|end| end > 0)
 }
 
 fn is_markdown_task_item(trimmed: &str) -> bool {
@@ -518,16 +635,8 @@ fn markdown_heading_prefix(content: &str) -> Option<usize> {
         .map(|_| hashes)
 }
 
-fn is_markdown_list_item(content: &str) -> bool {
-    if ["- ", "* ", "+ "]
+fn is_markdown_bullet_item(content: &str) -> bool {
+    ["- ", "* ", "+ "]
         .iter()
         .any(|prefix| content.starts_with(prefix))
-    {
-        return true;
-    }
-    let digits = content
-        .bytes()
-        .take_while(|byte| byte.is_ascii_digit())
-        .count();
-    digits > 0 && content.as_bytes().get(digits..digits + 2) == Some(b". ")
 }
