@@ -763,26 +763,26 @@ fn wrap_inline(
         *line_y += line_height;
     };
 
-    for slot in raw_slots {
+    for idx in 0..raw_slots.len() {
+        let slot = raw_slots[idx].clone();
         if slot.ch == '\n' {
             let end_src = slot.source_byte;
             finish_line(&mut lines, &mut cur, &mut cur_w, &mut line_y, end_src);
             continue;
         }
         if !cur.is_empty() && cur_w + slot.width > max_width {
-            // Try breaking at the last whitespace in the current line for clean ASCII wrap.
-            if let Some(ws_idx) = cur.iter().rposition(|s| s.ch.is_whitespace()) {
-                if ws_idx > 0 && ws_idx + 1 < cur.len() {
-                    let mut carry = cur.split_off(ws_idx + 1);
-                    let carry_w: f32 = carry.iter().map(|s| s.width).sum();
-                    cur_w = (cur_w - carry_w).max(0.0);
-                    let end_src = carry.first().map_or(slot.source_byte, |s| s.source_byte);
-                    finish_line(&mut lines, &mut cur, &mut cur_w, &mut line_y, end_src);
-                    carry.push(slot);
-                    cur_w = carry.iter().map(|s| s.width).sum();
-                    cur = carry;
-                    continue;
-                }
+            if let Some(split_at) =
+                find_wrap_break_index(&cur, &slot, &raw_slots[idx + 1..], max_width)
+            {
+                let mut carry = cur.split_off(split_at);
+                let carry_w: f32 = carry.iter().map(|s| s.width).sum();
+                cur_w = (cur_w - carry_w).max(0.0);
+                let end_src = carry.first().map_or(slot.source_byte, |s| s.source_byte);
+                finish_line(&mut lines, &mut cur, &mut cur_w, &mut line_y, end_src);
+                carry.push(slot);
+                cur_w = carry.iter().map(|s| s.width).sum();
+                cur = carry;
+                continue;
             }
             let end_src = slot.source_byte;
             finish_line(&mut lines, &mut cur, &mut cur_w, &mut line_y, end_src);
@@ -795,4 +795,200 @@ fn wrap_inline(
     finish_line(&mut lines, &mut cur, &mut cur_w, &mut line_y, final_end);
 
     lines
+}
+
+fn is_cjk_or_wide(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x3000..=0x303F // CJK Symbols and Punctuation
+            | 0x3040..=0x30FF // Hiragana & Katakana
+            | 0x3400..=0x4DBF // CJK Unified Ideographs Extension A
+            | 0x4E00..=0x9FFF // CJK Unified Ideographs
+            | 0xAC00..=0xD7AF // Hangul Syllables
+            | 0xF900..=0xFAFF // CJK Compatibility Ideographs
+            | 0xFE30..=0xFE4F // CJK Compatibility Forms
+            | 0xFF00..=0xFFEF // Halfwidth and Fullwidth Forms
+            | 0x20000..=0x2A6DF // CJK Unified Ideographs Extension B
+    )
+}
+
+fn is_no_line_start(ch: char) -> bool {
+    matches!(
+        ch,
+        '，' | '。'
+            | '、'
+            | '；'
+            | '：'
+            | '！'
+            | '？'
+            | '）'
+            | '】'
+            | '》'
+            | '」'
+            | '』'
+            | '”'
+            | '’'
+            | '…'
+            | ','
+            | '.'
+            | ';'
+            | ':'
+            | '!'
+            | '?'
+            | ')'
+            | ']'
+            | '}'
+    )
+}
+
+fn is_no_line_end(ch: char) -> bool {
+    matches!(
+        ch,
+        '（' | '【' | '《' | '「' | '『' | '“' | '‘' | '(' | '[' | '{'
+    )
+}
+
+fn can_break_between(left: char, right: char) -> bool {
+    if right.is_whitespace() {
+        return true;
+    }
+    if is_no_line_end(left) || is_no_line_start(right) {
+        return false;
+    }
+    left.is_whitespace()
+        || matches!(left, '-' | '/' | '\\' | '—' | '–')
+        || is_cjk_or_wide(left)
+        || is_cjk_or_wide(right)
+}
+
+/// Find the rightmost clean line-break split index in `cur` when appending
+/// `next_slot` would exceed `max_width`.
+///
+/// Returns `None` when breaking immediately before `next_slot` is already clean
+/// (e.g. between CJK characters or after whitespace) or when the full
+/// unbreakable token exceeds `max_width` (so breaking in place avoids stranding
+/// a short prefix on the current line).
+fn find_wrap_break_index(
+    cur: &[CharSlot],
+    next_slot: &CharSlot,
+    upcoming: &[CharSlot],
+    max_width: f32,
+) -> Option<usize> {
+    let last = cur.last()?;
+    if can_break_between(last.ch, next_slot.ch) {
+        return None;
+    }
+    let mut token_tail_w = next_slot.width;
+    let mut prev_ch = next_slot.ch;
+    for s in upcoming {
+        if s.ch == '\n' || can_break_between(prev_ch, s.ch) {
+            break;
+        }
+        token_tail_w += s.width;
+        if token_tail_w > max_width {
+            return None;
+        }
+        prev_ch = s.ch;
+    }
+    let mut carry_w = token_tail_w;
+    for split_at in (1..cur.len()).rev() {
+        carry_w += cur[split_at].width;
+        if carry_w > max_width {
+            return None;
+        }
+        if can_break_between(cur[split_at - 1].ch, cur[split_at].ch) {
+            return Some(split_at);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_slots(text: &str) -> Vec<CharSlot> {
+        text.char_indices()
+            .map(|(byte_idx, ch)| CharSlot {
+                ch,
+                x: 0.0,
+                width: if is_cjk_or_wide(ch) { 14.0 } else { 8.0 },
+                style: MdStyle::default(),
+                source_byte: byte_idx,
+                is_preedit: false,
+            })
+            .collect()
+    }
+
+    fn simulate_wrap(text: &str, max_width: f32) -> Vec<String> {
+        let raw_slots = make_slots(text);
+        let mut lines: Vec<String> = Vec::new();
+        let mut cur: Vec<CharSlot> = Vec::new();
+        let mut cur_w = 0.0f32;
+        for idx in 0..raw_slots.len() {
+            let slot = raw_slots[idx].clone();
+            if !cur.is_empty() && cur_w + slot.width > max_width {
+                if let Some(split_at) =
+                    find_wrap_break_index(&cur, &slot, &raw_slots[idx + 1..], max_width)
+                {
+                    let mut carry = cur.split_off(split_at);
+                    lines.push(cur.iter().map(|s| s.ch).collect());
+                    carry.push(slot);
+                    cur_w = carry.iter().map(|s| s.width).sum();
+                    cur = carry;
+                    continue;
+                }
+                lines.push(cur.iter().map(|s| s.ch).collect());
+                cur.clear();
+                cur_w = 0.0;
+            }
+            cur_w += slot.width;
+            cur.push(slot);
+        }
+        if !cur.is_empty() {
+            lines.push(cur.iter().map(|s| s.ch).collect());
+        }
+        lines
+    }
+
+    #[test]
+    fn mixed_cjk_after_ascii_does_not_backtrack_to_earlier_space() {
+        let text = "切片 panic 风险、表格拖拽选区命中冲突、每帧重复解析等";
+        // Width fits "切片 panic 风险、表格拖拽选区命中" (approx 232px) without leaving huge trailing gap.
+        let lines = simulate_wrap(text, 240.0);
+        assert!(
+            lines[0].contains("风险、表格"),
+            "CJK text after space should fill the line instead of backtracking to 'panic': {lines:?}"
+        );
+    }
+
+    #[test]
+    fn ascii_words_still_wrap_whole_when_fitting() {
+        let lines = simulate_wrap("hello world again", 72.0);
+        assert_eq!(lines, vec!["hello ", "world ", "again"]);
+    }
+
+    #[test]
+    fn cjk_closing_punctuation_does_not_start_new_line() {
+        // "中文测试" = 4 * 14 = 56px; "。" overflows 60px, so "试" moves with "。".
+        let lines = simulate_wrap("中文测试。", 60.0);
+        assert_eq!(lines, vec!["中文测", "试。"]);
+    }
+
+    #[test]
+    fn cjk_opening_punctuation_does_not_strand_at_line_end() {
+        // "中文（" = 42px; "测" overflows 48px, so "（" moves with "测".
+        let lines = simulate_wrap("中文（测试）", 48.0);
+        assert_eq!(lines[0], "中文");
+        assert!(lines[1].starts_with('（'), "got {lines:?}");
+    }
+
+    #[test]
+    fn overly_long_ascii_token_breaks_in_place() {
+        let lines = simulate_wrap("a superlongidentifierwithoutspaces", 80.0);
+        assert!(
+            lines[0].len() > 2,
+            "should not strand 'a ' alone when the token exceeds max_width: {lines:?}"
+        );
+    }
 }
