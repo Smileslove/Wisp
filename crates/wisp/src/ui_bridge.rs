@@ -9,7 +9,9 @@ use anyhow::Result;
 use std::borrow::Cow;
 use wisp_core::{Config, LanguageMode};
 use wisp_editor::Editor;
-use wisp_tools::diff::{DiffOptions, DiffResult, DiffRowKind as ModelDiffRowKind};
+use wisp_tools::diff::{
+    DiffImageBuffer, DiffOptions, DiffResult, DiffRowKind as ModelDiffRowKind, ImageDiffResult,
+};
 use wisp_tools::math::MathBlockCache;
 use wisp_ui::{
     BlockView, CodecToolView, DiffPane, DiffPaneSelection, DiffRowKind, DiffRowView,
@@ -96,6 +98,9 @@ pub struct AppView<'a> {
     diff_manual_language: Option<&'static str>,
     diff_left_label: Option<&'a str>,
     diff_right_label: Option<&'a str>,
+    diff_left_image: Option<&'a DiffImageBuffer>,
+    diff_right_image: Option<&'a DiffImageBuffer>,
+    diff_image_result: Option<&'a ImageDiffResult>,
     diff_left_selection: DiffPaneSelection,
     diff_right_selection: DiffPaneSelection,
     text_tool_view: TextToolView<'a>,
@@ -156,6 +161,9 @@ impl<'a> AppView<'a> {
             diff_manual_language: None,
             diff_left_label: None,
             diff_right_label: None,
+            diff_left_image: None,
+            diff_right_image: None,
+            diff_image_result: None,
             diff_left_selection: DiffPaneSelection::default(),
             diff_right_selection: DiffPaneSelection::default(),
             text_tool_view: TextToolView::default(),
@@ -211,6 +219,19 @@ impl<'a> AppView<'a> {
         self.diff_right_label = right_label;
         self.diff_left_selection = left_selection;
         self.diff_right_selection = right_selection;
+        self
+    }
+
+    /// Attach decoded multimodal image diff buffers and heatmap result.
+    pub(crate) fn with_diff_images(
+        mut self,
+        left: Option<&'a DiffImageBuffer>,
+        right: Option<&'a DiffImageBuffer>,
+        diff: Option<&'a ImageDiffResult>,
+    ) -> Self {
+        self.diff_left_image = left;
+        self.diff_right_image = right;
+        self.diff_image_result = diff;
         self
     }
 
@@ -605,6 +626,55 @@ impl UiModel for AppView<'_> {
             DiffPane::Left => self.diff_left_label,
             DiffPane::Right => self.diff_right_label,
         }
+    }
+
+    fn diff_image_compare(&self) -> Option<wisp_ui::DiffImageCompareView<'_>> {
+        if self.diff_left_image.is_none() && self.diff_right_image.is_none() {
+            return None;
+        }
+        fn to_view(img: &DiffImageBuffer) -> wisp_ui::DiffImagePaneView<'_> {
+            wisp_ui::DiffImagePaneView {
+                orig_width: img.orig_width,
+                orig_height: img.orig_height,
+                width: img.width,
+                height: img.height,
+                file_size: img.file_size,
+                format_label: &img.format_label,
+                rgba: &img.rgba,
+            }
+        }
+        let (
+            diff_width,
+            diff_height,
+            diff_rgba,
+            changed_pixels,
+            total_pixels,
+            diff_percent,
+            dimensions_match,
+        ) = if let Some(res) = self.diff_image_result {
+            (
+                res.diff_width,
+                res.diff_height,
+                Some(res.diff_rgba.as_slice()),
+                res.changed_pixels,
+                res.total_pixels,
+                res.diff_percent,
+                res.dimensions_match,
+            )
+        } else {
+            (0, 0, None, 0, 0, 0.0, true)
+        };
+        Some(wisp_ui::DiffImageCompareView {
+            left: self.diff_left_image.map(to_view),
+            right: self.diff_right_image.map(to_view),
+            diff_width,
+            diff_height,
+            diff_rgba,
+            changed_pixels,
+            total_pixels,
+            diff_percent,
+            dimensions_match,
+        })
     }
 
     fn text_tool_view(&self) -> TextToolView<'_> {

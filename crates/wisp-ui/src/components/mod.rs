@@ -52,6 +52,7 @@ pub(crate) struct DrawOutput {
     pub(crate) diff_active_caret_x: Option<(f32, f32)>,
     pub(crate) diff_splitter_rect: Rect,
     pub(crate) diff_body_rect: Rect,
+    pub(crate) diff_image_canvas_rect: Rect,
     pub(crate) diff_find_match_count: usize,
     pub(crate) diff_find_active_scroll_y: Option<f32>,
     pub(crate) max_update_scroll_y: f32,

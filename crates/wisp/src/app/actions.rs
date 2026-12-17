@@ -982,6 +982,11 @@ impl WispApp {
                     &mut self.tools.diff.left_path,
                     &mut self.tools.diff.right_path,
                 );
+                std::mem::swap(
+                    &mut self.tools.diff.left_image,
+                    &mut self.tools.diff.right_image,
+                );
+                self.tools.diff.recompute_image_diff();
                 self.tools.diff.expanded_folds.clear();
                 self.tools.diff.recompute();
                 self.reset_caret();
@@ -1032,6 +1037,7 @@ impl WispApp {
             }
             UiAction::DiffToggleViewMode
             | UiAction::DiffToggleWordWrap
+            | UiAction::DiffSetImageMode(_)
             | UiAction::DiffToggleLanguageMenu
             | UiAction::DiffOpenFind
             | UiAction::DiffCloseFind

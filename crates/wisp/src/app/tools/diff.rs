@@ -12,7 +12,9 @@ use wisp_format::{
     FormatStyle, FormatterRegistry, IndentStyle, LanguageOrigin, LineEnding,
 };
 use wisp_syntax::Language;
-use wisp_tools::diff::{self, DiffFileKind, DiffOptions, DiffResult};
+use wisp_tools::diff::{
+    self, DiffFileKind, DiffImageBuffer, DiffOptions, DiffResult, ImageDiffResult,
+};
 use wisp_ui::{DiffPane, DiffPaneSelection, TextPosition};
 
 /// Self-contained state and operations for the side-by-side Diff tool.
@@ -23,6 +25,9 @@ pub(in crate::app) struct DiffController {
     pub(in crate::app) right_label: Option<String>,
     pub(in crate::app) left_path: Option<PathBuf>,
     pub(in crate::app) right_path: Option<PathBuf>,
+    pub(in crate::app) left_image: Option<DiffImageBuffer>,
+    pub(in crate::app) right_image: Option<DiffImageBuffer>,
+    pub(in crate::app) image_diff: Option<ImageDiffResult>,
     pub(in crate::app) options: DiffOptions,
     pub(in crate::app) expanded_folds: BTreeSet<usize>,
     pub(in crate::app) manual_language: Option<&'static str>,
@@ -39,6 +44,9 @@ impl DiffController {
             right_label: None,
             left_path: None,
             right_path: None,
+            left_image: None,
+            right_image: None,
+            image_diff: None,
             options: DiffOptions::default(),
             expanded_folds: BTreeSet::new(),
             manual_language: None,
@@ -151,12 +159,22 @@ impl DiffController {
             DiffPane::Left => {
                 self.left_label = None;
                 self.left_path = None;
+                self.left_image = None;
             }
             DiffPane::Right => {
                 self.right_label = None;
                 self.right_path = None;
+                self.right_image = None;
             }
         }
+        self.recompute_image_diff();
+    }
+
+    pub(in crate::app) fn recompute_image_diff(&mut self) {
+        self.image_diff = match (self.left_image.as_ref(), self.right_image.as_ref()) {
+            (Some(l), Some(r)) => Some(diff::compute_image_pixel_diff(l, r)),
+            _ => None,
+        };
     }
 
     pub(in crate::app) fn load_dropped_path(
@@ -170,12 +188,23 @@ impl DiffController {
             DiffPane::Left => {
                 self.left_label = Some(loaded.display_name);
                 self.left_path = Some(path.to_path_buf());
+                self.left_image = if kind == DiffFileKind::Image {
+                    decode_image_for_diff(path).ok()
+                } else {
+                    None
+                };
             }
             DiffPane::Right => {
                 self.right_label = Some(loaded.display_name);
                 self.right_path = Some(path.to_path_buf());
+                self.right_image = if kind == DiffFileKind::Image {
+                    decode_image_for_diff(path).ok()
+                } else {
+                    None
+                };
             }
         }
+        self.recompute_image_diff();
         if let Some(hint) = loaded.language_hint {
             if self.manual_language.is_none() {
                 self.manual_language = Some(hint);
@@ -572,4 +601,37 @@ impl DiffController {
         }
         outcome
     }
+}
+
+fn decode_image_for_diff(path: &Path) -> Result<DiffImageBuffer, String> {
+    let file_size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let format_label = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_uppercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "IMAGE".to_owned());
+    let dynamic = image::ImageReader::open(path)
+        .map_err(|e| format!("无法打开图片: {e}"))?
+        .with_guessed_format()
+        .map_err(|e| format!("无法识别图片格式: {e}"))?
+        .decode()
+        .map_err(|e| format!("图片解码失败: {e}"))?;
+    let orig_width = dynamic.width();
+    let orig_height = dynamic.height();
+    const MAX_DIM: u32 = 1400;
+    let preview = if orig_width > MAX_DIM || orig_height > MAX_DIM {
+        dynamic.resize(MAX_DIM, MAX_DIM, image::imageops::FilterType::Triangle)
+    } else {
+        dynamic
+    };
+    let rgba_img = preview.to_rgba8();
+    Ok(DiffImageBuffer {
+        orig_width,
+        orig_height,
+        width: rgba_img.width(),
+        height: rgba_img.height(),
+        file_size,
+        format_label,
+        rgba: rgba_img.into_raw(),
+    })
 }

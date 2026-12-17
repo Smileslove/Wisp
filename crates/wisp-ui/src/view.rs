@@ -451,6 +451,48 @@ pub struct DiffSummaryView {
     pub only_changes: bool,
 }
 
+/// Read-only projection of one decoded image pane in the Diff tool.
+#[derive(Debug, Clone, Copy)]
+pub struct DiffImagePaneView<'a> {
+    /// Original image width in pixels.
+    pub orig_width: u32,
+    /// Original image height in pixels.
+    pub orig_height: u32,
+    /// Buffer width in pixels stored in `rgba`.
+    pub width: u32,
+    /// Buffer height in pixels stored in `rgba`.
+    pub height: u32,
+    /// Original file size in bytes.
+    pub file_size: u64,
+    /// Human-readable image format label (e.g. `"PNG"`).
+    pub format_label: &'a str,
+    /// Packed RGBA8 pixel data.
+    pub rgba: &'a [u8],
+}
+
+/// Read-only projection of multimodal image comparison state in the Diff tool.
+#[derive(Debug, Clone, Copy)]
+pub struct DiffImageCompareView<'a> {
+    /// Left image pane, if loaded.
+    pub left: Option<DiffImagePaneView<'a>>,
+    /// Right image pane, if loaded.
+    pub right: Option<DiffImagePaneView<'a>>,
+    /// Diff heatmap width in pixels.
+    pub diff_width: u32,
+    /// Diff heatmap height in pixels.
+    pub diff_height: u32,
+    /// Pixel diff RGBA heatmap, if both images are loaded.
+    pub diff_rgba: Option<&'a [u8]>,
+    /// Number of pixels exceeding the diff threshold.
+    pub changed_pixels: u64,
+    /// Total pixels compared across the union canvas.
+    pub total_pixels: u64,
+    /// Percentage of changed pixels (`0.0..=100.0`).
+    pub diff_percent: f32,
+    /// Whether both images share identical original dimensions.
+    pub dimensions_match: bool,
+}
+
 /// Caret and selection state projected for one editable Diff pane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct DiffPaneSelection {
@@ -809,6 +851,10 @@ pub trait UiModel {
     }
     /// Optional custom file/folder title for the left or right Diff pane header.
     fn diff_pane_label(&self, _pane: crate::DiffPane) -> Option<&str> {
+        None
+    }
+    /// Multimodal image comparison projection when images are loaded in the Diff tool.
+    fn diff_image_compare(&self) -> Option<DiffImageCompareView<'_>> {
         None
     }
     /// Read-only state projection for the Text Workbench tool.

@@ -16,6 +16,112 @@ const MAX_DIFF_FILE_BYTES: u64 = 16 * 1024 * 1024;
 /// Maximum binary bytes rendered in the Hex + ASCII fallback view (4 KiB = 256 rows).
 const MAX_HEX_DUMP_BYTES: usize = 4096;
 
+/// Decoded RGBA image buffer held for multimodal image comparison.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiffImageBuffer {
+    /// Original image width in pixels (before any preview downscaling).
+    pub orig_width: u32,
+    /// Original image height in pixels (before any preview downscaling).
+    pub orig_height: u32,
+    /// Buffer width in pixels stored in `rgba`.
+    pub width: u32,
+    /// Buffer height in pixels stored in `rgba`.
+    pub height: u32,
+    /// Original file size in bytes.
+    pub file_size: u64,
+    /// Human-readable format label (e.g. `"PNG"`, `"JPEG"`).
+    pub format_label: String,
+    /// Tightly packed RGBA8 pixel buffer (`width * height * 4` bytes).
+    pub rgba: Vec<u8>,
+}
+
+/// Computed pixel-level diff result between two decoded images.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImageDiffResult {
+    pub diff_width: u32,
+    pub diff_height: u32,
+    pub diff_rgba: Vec<u8>,
+    pub changed_pixels: u64,
+    pub total_pixels: u64,
+    pub diff_percent: f32,
+    pub dimensions_match: bool,
+}
+
+/// Compute a pixel-level diff heatmap and change statistics between two RGBA images.
+pub fn compute_image_pixel_diff(
+    left: &DiffImageBuffer,
+    right: &DiffImageBuffer,
+) -> ImageDiffResult {
+    let diff_w = left.width.max(right.width).max(1);
+    let diff_h = left.height.max(right.height).max(1);
+    let total_pixels = u64::from(diff_w) * u64::from(diff_h);
+    let mut diff_rgba = vec![0u8; (total_pixels as usize) * 4];
+    let mut changed_pixels = 0u64;
+
+    for y in 0..diff_h {
+        for x in 0..diff_w {
+            let out_off = ((y * diff_w + x) as usize) * 4;
+            let in_left = x < left.width && y < left.height;
+            let in_right = x < right.width && y < right.height;
+            match (in_left, in_right) {
+                (true, true) => {
+                    let lo = ((y * left.width + x) as usize) * 4;
+                    let ro = ((y * right.width + x) as usize) * 4;
+                    let lr = left.rgba[lo];
+                    let lg = left.rgba[lo + 1];
+                    let lb = left.rgba[lo + 2];
+                    let la = left.rgba[lo + 3];
+                    let rr = right.rgba[ro];
+                    let rg = right.rgba[ro + 1];
+                    let rb = right.rgba[ro + 2];
+                    let ra = right.rgba[ro + 3];
+                    let delta = (lr as i32 - rr as i32).abs()
+                        + (lg as i32 - rg as i32).abs()
+                        + (lb as i32 - rb as i32).abs()
+                        + (la as i32 - ra as i32).abs();
+                    if delta <= 8 {
+                        // Dimmed grayscale context so changed pixels stand out clearly.
+                        let luma = ((u16::from(rr) * 77 + u16::from(rg) * 150 + u16::from(rb) * 29)
+                            >> 8) as u8;
+                        let dim = luma / 3;
+                        diff_rgba[out_off] = dim;
+                        diff_rgba[out_off + 1] = dim;
+                        diff_rgba[out_off + 2] = dim;
+                        diff_rgba[out_off + 3] = ra.max(40);
+                    } else {
+                        changed_pixels += 1;
+                        let intensity = (delta as f32 / 180.0).clamp(0.45, 1.0);
+                        diff_rgba[out_off] = (244.0 * intensity) as u8;
+                        diff_rgba[out_off + 1] = (63.0 * (1.0 - intensity * 0.4)) as u8;
+                        diff_rgba[out_off + 2] = (110.0 * intensity) as u8;
+                        diff_rgba[out_off + 3] = 255;
+                    }
+                }
+                _ => {
+                    // Out-of-bounds area when image dimensions differ.
+                    changed_pixels += 1;
+                    diff_rgba[out_off] = 245;
+                    diff_rgba[out_off + 1] = 158;
+                    diff_rgba[out_off + 2] = 11;
+                    diff_rgba[out_off + 3] = 220;
+                }
+            }
+        }
+    }
+
+    let diff_percent = (changed_pixels as f64 / total_pixels.max(1) as f64 * 100.0) as f32;
+    ImageDiffResult {
+        diff_width: diff_w,
+        diff_height: diff_h,
+        diff_rgba,
+        changed_pixels,
+        total_pixels,
+        diff_percent,
+        dimensions_match: left.orig_width == right.orig_width
+            && left.orig_height == right.orig_height,
+    }
+}
+
 /// High-level content category detected for a dropped/loaded Diff path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiffFileKind {
@@ -1199,5 +1305,39 @@ mod tests {
         let a = normalize_json_semantic(r#"{"b": 2, "a": {"z": 1, "y": 2}}"#).expect("norm a");
         let b = normalize_json_semantic(r#"{"a":{"y":2,"z":1},"b":2}"#).expect("norm b");
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn computes_image_pixel_diff_heatmap_and_percentage() {
+        let left = DiffImageBuffer {
+            orig_width: 2,
+            orig_height: 2,
+            width: 2,
+            height: 2,
+            file_size: 100,
+            format_label: "PNG".to_owned(),
+            rgba: vec![
+                10, 10, 10, 255, 20, 20, 20, 255, //
+                30, 30, 30, 255, 40, 40, 40, 255,
+            ],
+        };
+        let right = DiffImageBuffer {
+            orig_width: 2,
+            orig_height: 2,
+            width: 2,
+            height: 2,
+            file_size: 104,
+            format_label: "PNG".to_owned(),
+            rgba: vec![
+                10, 10, 10, 255, 200, 10, 10, 255, // 1 of 4 pixels changed
+                30, 30, 30, 255, 40, 40, 40, 255,
+            ],
+        };
+        let diff = compute_image_pixel_diff(&left, &right);
+        assert!(diff.dimensions_match);
+        assert_eq!(diff.changed_pixels, 1);
+        assert_eq!(diff.total_pixels, 4);
+        assert!((diff.diff_percent - 25.0).abs() < 0.01);
+        assert_eq!(diff.diff_rgba.len(), 16);
     }
 }

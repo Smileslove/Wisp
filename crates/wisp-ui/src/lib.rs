@@ -23,13 +23,13 @@ pub mod view;
 pub mod window;
 
 pub use actions::{
-    BlockTransformAction, CodecToolAction, CodecToolKind, DiffPane, DiffViewMode, HitTarget,
-    JsonCodegenLang, JsonEscapeOp, JsonFormatStyle, JsonToolAction, JsonToolFocus, JsonToolMode,
-    JwtToolAction, MarkdownTableMutation, RegexToolAction, RegexToolFocus, RegexToolMode,
-    SettingsChoice, SettingsPage, TextCaseKind, TextDedupeKind, TextFilterKind, TextSortKind,
-    TextToolAction, TextToolFocus, TimeToolAction, TimeToolMode, TodoAction, TodoBucket,
-    TodoFilter, ToolKind, UiAction, UpdateAction, UpdateModalMode, UpdateStatusKind, UrlToolAction,
-    UrlToolMode,
+    BlockTransformAction, CodecToolAction, CodecToolKind, DiffImageMode, DiffPane, DiffViewMode,
+    HitTarget, JsonCodegenLang, JsonEscapeOp, JsonFormatStyle, JsonToolAction, JsonToolFocus,
+    JsonToolMode, JwtToolAction, MarkdownTableMutation, RegexToolAction, RegexToolFocus,
+    RegexToolMode, SettingsChoice, SettingsPage, TextCaseKind, TextDedupeKind, TextFilterKind,
+    TextSortKind, TextToolAction, TextToolFocus, TimeToolAction, TimeToolMode, TodoAction,
+    TodoBucket, TodoFilter, ToolKind, UiAction, UpdateAction, UpdateModalMode, UpdateStatusKind,
+    UrlToolAction, UrlToolMode,
 };
 pub use app_icon::AppIconStyle;
 pub use backend::{font_catalog, load_font_catalog, FontFamily, ImageView, UiRenderer};
@@ -46,10 +46,11 @@ pub use state::{
 };
 pub use theme::{AppearanceMode, ThemeMode};
 pub use view::{
-    BlockView, CodecToolView, DiffPaneSelection, DiffRowKind, DiffRowView, DiffSummaryView,
-    DocumentView, EditorOptions, EditorView, IndentStyle, JsonToolView, JwtToolView, LineEnding,
-    RegexHighlightView, RegexToolView, SearchResultView, SelectionView, ShortcutView, SyntaxLine,
-    TextLines, TextPosition, TextToolView, TimeToolView, TodoBlockView, TodoItemView,
-    TypographyOptions, UiModel, UpdateView, UrlToolView, WindowOptions,
+    BlockView, CodecToolView, DiffImageCompareView, DiffImagePaneView, DiffPaneSelection,
+    DiffRowKind, DiffRowView, DiffSummaryView, DocumentView, EditorOptions, EditorView,
+    IndentStyle, JsonToolView, JwtToolView, LineEnding, RegexHighlightView, RegexToolView,
+    SearchResultView, SelectionView, ShortcutView, SyntaxLine, TextLines, TextPosition,
+    TextToolView, TimeToolView, TodoBlockView, TodoItemView, TypographyOptions, UiModel,
+    UpdateView, UrlToolView, WindowOptions,
 };
 pub use window::{configure_accessory_app, set_app_icon_style, set_dock_icon_visible, Window};

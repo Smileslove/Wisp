@@ -1546,6 +1546,12 @@ pub struct ShellState {
     pub diff_focused_pane: DiffPane,
     /// Active Diff presentation layout (Split vs Unified).
     pub diff_view_mode: crate::DiffViewMode,
+    /// Visual comparison mode when images are loaded in the Diff tool.
+    pub diff_image_mode: crate::DiffImageMode,
+    /// Horizontal curtain slider ratio (`0.02..=0.98`) in image slider mode.
+    pub diff_image_slider: f32,
+    diff_image_canvas_rect: Rect,
+    diff_image_slider_dragging: bool,
     /// Whether long lines in the Diff tool wrap softly within each pane.
     pub diff_word_wrap: bool,
     /// Split ratio (0.2..=0.8) for the side-by-side Diff divider.
@@ -1662,6 +1668,10 @@ impl ShellState {
             active_tool: ToolKind::Diff,
             diff_focused_pane: DiffPane::Left,
             diff_view_mode: crate::DiffViewMode::Split,
+            diff_image_mode: crate::DiffImageMode::SideBySide,
+            diff_image_slider: 0.5,
+            diff_image_canvas_rect: Rect::default(),
+            diff_image_slider_dragging: false,
             diff_word_wrap: true,
             diff_split_ratio: 0.5,
             diff_lang_menu_open: false,
@@ -1753,8 +1763,18 @@ impl ShellState {
         if self.settings.open {
             let drag_changed = self.tab_drag.take().is_some()
                 | self.sidebar_drag.take().is_some()
-                | std::mem::take(&mut self.diff_splitter_dragging);
+                | std::mem::take(&mut self.diff_splitter_dragging)
+                | std::mem::take(&mut self.diff_image_slider_dragging);
             return pointer_changed || drag_changed;
+        }
+        if self.diff_image_slider_dragging && self.diff_image_canvas_rect.w > 20.0 {
+            let next_ratio = ((x - self.diff_image_canvas_rect.x) / self.diff_image_canvas_rect.w)
+                .clamp(0.02, 0.98);
+            if (next_ratio - self.diff_image_slider).abs() > 0.001 {
+                self.diff_image_slider = next_ratio;
+                return true;
+            }
+            return pointer_changed;
         }
         if self.diff_splitter_dragging && self.diff_body_rect.w > 20.0 {
             let next_ratio = ((x - self.diff_body_rect.x) / self.diff_body_rect.w).clamp(0.2, 0.8);
@@ -2117,6 +2137,20 @@ impl ShellState {
             && self.open_menu.is_none()
             && self.sidebar_view == SidebarView::Tools
             && self.active_tool == ToolKind::Diff
+            && self.diff_image_mode == crate::DiffImageMode::Slider
+            && self.diff_image_canvas_rect.w > 20.0
+            && self.diff_image_canvas_rect.contains(x, y)
+        {
+            self.diff_image_slider = ((x - self.diff_image_canvas_rect.x)
+                / self.diff_image_canvas_rect.w)
+                .clamp(0.02, 0.98);
+            self.diff_image_slider_dragging = true;
+            return None;
+        }
+        if !self.settings.open
+            && self.open_menu.is_none()
+            && self.sidebar_view == SidebarView::Tools
+            && self.active_tool == ToolKind::Diff
             && self.diff_view_mode == crate::DiffViewMode::Split
             && !matches!(action, Some(HitTarget::DiffApplyHunk { .. }))
             && self.diff_splitter_rect.contains(x, y)
@@ -2150,6 +2184,7 @@ impl ShellState {
     pub fn pointer_up(&mut self, x: f32, y: f32) -> Option<HitTarget> {
         let _ = self.pointer_moved(x, y);
         self.diff_splitter_dragging = false;
+        self.diff_image_slider_dragging = false;
         if self.settings.open {
             self.tab_drag = None;
             self.sidebar_drag = None;
@@ -2316,6 +2351,10 @@ impl ShellState {
             HitTarget::DiffToggleWordWrap => {
                 self.diff_word_wrap = !self.diff_word_wrap;
                 self.tool_scroll_x = 0.0;
+                true
+            }
+            HitTarget::DiffSetImageMode(mode) => {
+                self.diff_image_mode = mode;
                 true
             }
             HitTarget::DiffToggleLanguageMenu => {
@@ -4728,6 +4767,7 @@ impl ShellState {
             }
             self.diff_splitter_rect = result.diff_splitter_rect;
             self.diff_body_rect = result.diff_body_rect;
+            self.diff_image_canvas_rect = result.diff_image_canvas_rect;
             self.diff_find_match_count = result.diff_find_match_count;
             if self.diff_find_match_count == 0 {
                 self.diff_find_match_index = 0;
@@ -4913,6 +4953,17 @@ impl ShellState {
             && self.open_menu.is_none()
             && self.sidebar_visible
             && self.last_sidebar_splitter.contains(x, y)
+        {
+            return CursorKind::ColResize;
+        }
+        if !self.settings.open
+            && self.open_menu.is_none()
+            && self.sidebar_view == SidebarView::Tools
+            && self.active_tool == ToolKind::Diff
+            && self.diff_image_mode == crate::DiffImageMode::Slider
+            && (self.diff_image_slider_dragging
+                || (self.diff_image_canvas_rect.w > 20.0
+                    && self.diff_image_canvas_rect.contains(x, y)))
         {
             return CursorKind::ColResize;
         }

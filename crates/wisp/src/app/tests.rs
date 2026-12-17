@@ -3430,3 +3430,47 @@ fn dropping_two_files_pairs_left_and_right_and_supports_semantic_json_diff() -> 
     assert_eq!(app.tools.diff.result.removed_count, 0);
     Ok(())
 }
+
+#[test]
+fn dropping_two_images_renders_all_three_multimodal_image_diff_modes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut app = offscreen_app(dir.path())?;
+
+    let left_png = dir.path().join("before.png");
+    let right_png = dir.path().join("after.png");
+    let img_a = image::RgbaImage::from_pixel(4, 4, image::Rgba([20, 40, 80, 255]));
+    let mut img_b = img_a.clone();
+    img_b.put_pixel(1, 1, image::Rgba([240, 60, 90, 255]));
+    img_a.save(&left_png)?;
+    img_b.save(&right_png)?;
+
+    app.handle_dropped_file(&left_png);
+    app.handle_dropped_file(&right_png);
+
+    let diff = app
+        .tools
+        .diff
+        .image_diff
+        .as_ref()
+        .context("image diff should be computed")?;
+    assert!(diff.dimensions_match);
+    assert_eq!(diff.changed_pixels, 1);
+    assert_eq!(diff.total_pixels, 16);
+
+    for mode in [
+        wisp_ui::DiffImageMode::SideBySide,
+        wisp_ui::DiffImageMode::Slider,
+        wisp_ui::DiffImageMode::PixelDiff,
+    ] {
+        app.apply_ui_action(UiAction::DiffSetImageMode(mode))?;
+        assert_eq!(app.shell.diff_image_mode, mode);
+        app.redraw()?;
+    }
+
+    // Clearing exits image diff cleanly back to text mode
+    app.apply_ui_action(UiAction::DiffClearAll)?;
+    assert!(app.tools.diff.left_image.is_none());
+    assert!(app.tools.diff.right_image.is_none());
+    assert!(app.tools.diff.image_diff.is_none());
+    Ok(())
+}

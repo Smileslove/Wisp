@@ -476,6 +476,11 @@ impl WispApp {
                 diff_left_sel,
                 diff_right_sel,
             )
+            .with_diff_images(
+                self.tools.diff.left_image.as_ref(),
+                self.tools.diff.right_image.as_ref(),
+                self.tools.diff.image_diff.as_ref(),
+            )
             .with_text_tool(
                 self.tools.text.view(),
                 &self.tools.text.input_editor,

@@ -524,6 +524,18 @@ pub enum DiffViewMode {
     Unified,
 }
 
+/// Visual comparison mode when images are loaded in the Diff tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum DiffImageMode {
+    /// Side-by-side left and right image previews.
+    #[default]
+    SideBySide,
+    /// Interactive before/after curtain slider over a shared canvas.
+    Slider,
+    /// Pixel-level diff heatmap highlighting changed regions.
+    PixelDiff,
+}
+
 /// Context-aware transformation or workflow action executed on a specific block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BlockTransformAction {
@@ -941,6 +953,8 @@ pub enum UiAction {
     DiffToggleViewMode,
     /// Toggle soft word wrapping inside the Diff tool.
     DiffToggleWordWrap,
+    /// Switch image comparison presentation mode (`SideBySide` / `Slider` / `PixelDiff`).
+    DiffSetImageMode(DiffImageMode),
     /// Open or focus the in-Diff find bar (`⌘F`).
     DiffOpenFind,
     /// Close the in-Diff find bar.
