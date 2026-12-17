@@ -220,18 +220,21 @@ impl DiffController {
             Key::Named(NamedKey::F7) if !primary => {
                 if let Some(target_y) = self.navigate_hunk(!shift, ctx.ui_font_size) {
                     ctx.shell.tool_scroll_y = target_y;
+                    ctx.shell.request_diff_reveal_hunk();
                 }
                 return outcome;
             }
             Key::Named(NamedKey::ArrowUp) if ctx.modifiers.alt_key() && !primary => {
                 if let Some(target_y) = self.navigate_hunk(false, ctx.ui_font_size) {
                     ctx.shell.tool_scroll_y = target_y;
+                    ctx.shell.request_diff_reveal_hunk();
                 }
                 return outcome;
             }
             Key::Named(NamedKey::ArrowDown) if ctx.modifiers.alt_key() && !primary => {
                 if let Some(target_y) = self.navigate_hunk(true, ctx.ui_font_size) {
                     ctx.shell.tool_scroll_y = target_y;
+                    ctx.shell.request_diff_reveal_hunk();
                 }
                 return outcome;
             }

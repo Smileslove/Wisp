@@ -927,6 +927,7 @@ impl WispApp {
                     .diff
                     .set_pane_text(DiffPane::Right, String::new());
                 self.shell.tool_scroll_y = 0.0;
+                self.shell.tool_scroll_x = 0.0;
                 self.tools.diff.recompute();
                 self.reset_caret();
                 self.request_redraw();
@@ -935,6 +936,7 @@ impl WispApp {
             UiAction::DiffToggleOnlyChanges => {
                 self.tools.diff.options.only_changes = !self.tools.diff.options.only_changes;
                 self.shell.tool_scroll_y = 0.0;
+                self.shell.tool_scroll_x = 0.0;
                 self.tools.diff.recompute();
                 self.request_redraw();
                 return Ok(());
@@ -956,7 +958,9 @@ impl WispApp {
                 self.request_redraw();
                 return Ok(());
             }
-            UiAction::DiffToggleViewMode | UiAction::DiffScrollToRatio(_) => {
+            UiAction::DiffToggleViewMode
+            | UiAction::DiffToggleWordWrap
+            | UiAction::DiffScrollToRatio(_) => {
                 self.shell.apply_local(action);
                 self.request_redraw();
                 return Ok(());

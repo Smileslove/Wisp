@@ -1402,6 +1402,7 @@ impl WispApp {
             .navigate_hunk(forward, self.session.config.ui_font_size)
         {
             self.shell.tool_scroll_y = target_y;
+            self.shell.request_diff_reveal_hunk();
         }
     }
 
@@ -1468,6 +1469,7 @@ impl WispApp {
         }
         if outcome.reset_caret {
             self.reset_caret();
+            self.shell.request_reveal_caret();
         }
         Ok(())
     }

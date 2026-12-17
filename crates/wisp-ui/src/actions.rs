@@ -918,6 +918,8 @@ pub enum UiAction {
     DiffNextHunk,
     /// Toggle between side-by-side (Split) and Git-style Unified diff layout.
     DiffToggleViewMode,
+    /// Toggle soft word wrapping inside the Diff tool.
+    DiffToggleWordWrap,
     /// Scroll the Diff viewport to a fractional vertical position (0..=1000 per-mille) from the overview ruler.
     DiffScrollToRatio(u16),
     /// Focus the editable left input pane of the active workbench tool (Text / Codec) at `(line, column)`.

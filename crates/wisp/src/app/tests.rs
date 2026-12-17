@@ -1417,6 +1417,35 @@ fn tools_workspace_diff_compares_blocks_and_saves_to_note() -> Result<()> {
     assert_eq!(app.shell.diff_view_mode, wisp_ui::DiffViewMode::Unified);
     app.apply_ui_action(UiAction::DiffToggleViewMode)?;
     assert_eq!(app.shell.diff_view_mode, wisp_ui::DiffViewMode::Split);
+
+    // Toggle soft word wrap and verify horizontal scrolling in unwrapped mode
+    assert!(app.shell.diff_word_wrap);
+    let long_left = format!("const payload = \"{}\";\nshort", "alpha_beta_".repeat(30));
+    let long_right = format!("const payload = \"{}\";\nshort", "alpha_gamma_".repeat(30));
+    app.tools.diff.set_pane_text(DiffPane::Left, long_left);
+    app.tools.diff.set_pane_text(DiffPane::Right, long_right);
+    app.tools.diff.recompute();
+
+    app.renderer = Some(
+        UiRenderer::offscreen(1000.0, 640.0, 1.0, app.shell.theme).map_err(anyhow::Error::msg)?,
+    );
+    app.redraw()?;
+    assert_eq!(app.shell.max_tool_scroll_x(), 0.0);
+
+    app.apply_ui_action(UiAction::DiffToggleWordWrap)?;
+    assert!(!app.shell.diff_word_wrap);
+    app.redraw()?;
+    assert!(
+        app.shell.max_tool_scroll_x() > 0.0,
+        "unwrapped long diff lines should expose horizontal scroll"
+    );
+    assert!(app.shell.scroll_horizontal(-80.0));
+    assert!(app.shell.tool_scroll_x > 0.0);
+
+    // Re-enabling word wrap resets horizontal scroll back to 0
+    app.apply_ui_action(UiAction::DiffToggleWordWrap)?;
+    assert!(app.shell.diff_word_wrap);
+    assert_eq!(app.shell.tool_scroll_x, 0.0);
     Ok(())
 }
 

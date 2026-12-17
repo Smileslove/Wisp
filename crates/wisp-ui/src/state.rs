@@ -1546,9 +1546,15 @@ pub struct ShellState {
     pub diff_focused_pane: DiffPane,
     /// Active Diff presentation layout (Split vs Unified).
     pub diff_view_mode: crate::DiffViewMode,
+    /// Whether long lines in the Diff tool wrap softly within each pane.
+    pub diff_word_wrap: bool,
     /// Vertical scroll offset inside the active Tools workspace.
     pub tool_scroll_y: f32,
     max_tool_scroll_y: f32,
+    /// Horizontal scroll offset inside the active Tools workspace (used when Diff word wrap is off).
+    pub tool_scroll_x: f32,
+    max_tool_scroll_x: f32,
+    diff_reveal_hunk: bool,
     /// Vertical scroll offset inside the update / What's New modal.
     pub update_scroll_y: f32,
     max_update_scroll_y: f32,
@@ -1635,8 +1641,12 @@ impl ShellState {
             active_tool: ToolKind::Diff,
             diff_focused_pane: DiffPane::Left,
             diff_view_mode: crate::DiffViewMode::Split,
+            diff_word_wrap: true,
             tool_scroll_y: 0.0,
             max_tool_scroll_y: 0.0,
+            tool_scroll_x: 0.0,
+            max_tool_scroll_x: 0.0,
+            diff_reveal_hunk: false,
             update_scroll_y: 0.0,
             max_update_scroll_y: 0.0,
             update_modal_open: false,
@@ -1849,9 +1859,9 @@ impl ShellState {
         true
     }
 
-    /// Scroll the main block viewport horizontally when word wrap is off.
+    /// Scroll the main block viewport or active tool horizontally when word wrap is off.
     pub fn scroll_horizontal(&mut self, delta_x: f32) -> bool {
-        if self.settings.open || self.language_menu_is_open() || self.max_scroll_x <= 0.0 {
+        if self.settings.open || self.language_menu_is_open() {
             return false;
         }
         let sidebar = self
@@ -1860,12 +1870,25 @@ impl ShellState {
         if sidebar {
             return false;
         }
-        let next = (self.scroll_x - delta_x).clamp(0.0, self.max_scroll_x);
-        if (next - self.scroll_x).abs() <= f32::EPSILON {
+        let (scroll, maximum) = if self.sidebar_view == SidebarView::Tools {
+            (&mut self.tool_scroll_x, self.max_tool_scroll_x)
+        } else {
+            (&mut self.scroll_x, self.max_scroll_x)
+        };
+        if maximum <= 0.0 {
             return false;
         }
-        self.scroll_x = next;
+        let next = (*scroll - delta_x).clamp(0.0, maximum);
+        if (next - *scroll).abs() <= f32::EPSILON {
+            return false;
+        }
+        *scroll = next;
         true
+    }
+
+    /// Ask the next frame to scroll the active Diff hunk into view using exact visual row offsets.
+    pub fn request_diff_reveal_hunk(&mut self) {
+        self.diff_reveal_hunk = true;
     }
 
     /// Resolve a pointer press into a semantic application action.
@@ -2146,6 +2169,7 @@ impl ShellState {
                 self.active_tool = tool;
                 self.sidebar_view = SidebarView::Tools;
                 self.tool_scroll_y = 0.0;
+                self.tool_scroll_x = 0.0;
                 self.search_focused = false;
                 self.editor_focused = false;
                 self.clear_preedit();
@@ -2163,6 +2187,12 @@ impl ShellState {
                     crate::DiffViewMode::Unified => crate::DiffViewMode::Split,
                 };
                 self.tool_scroll_y = 0.0;
+                self.tool_scroll_x = 0.0;
+                true
+            }
+            HitTarget::DiffToggleWordWrap => {
+                self.diff_word_wrap = !self.diff_word_wrap;
+                self.tool_scroll_x = 0.0;
                 true
             }
             HitTarget::DiffScrollToRatio(ratio) => {
@@ -4436,7 +4466,8 @@ impl ShellState {
         }
         self.initialize_language_menu_selection(model);
         let reveal_requested = std::mem::take(&mut self.reveal_caret);
-        if reveal_requested && !options.word_wrap {
+        let diff_reveal_hunk = std::mem::take(&mut self.diff_reveal_hunk);
+        if reveal_requested && !options.word_wrap && self.sidebar_view != SidebarView::Tools {
             self.ensure_caret_visible(renderer, model);
         }
         renderer.set_theme(self.theme);
@@ -4446,44 +4477,79 @@ impl ShellState {
         let mut drawn = renderer.draw(|frame| {
             result = Some(draw_shell(frame, &layout, model, self, save_status));
         });
-        if reveal_requested {
+        if reveal_requested || diff_reveal_hunk {
             if let Some(ref painted) = result {
                 let mut scroll_changed = false;
-                if let Some((caret_y, caret_h)) = painted.active_caret_content_y {
-                    let view_h = layout.editor_viewport.h;
-                    if view_h > 0.0 {
-                        let margin = 4.0;
-                        let mut next_y = self.scroll_y;
-                        if caret_y - margin < next_y {
-                            next_y = caret_y - margin;
-                        } else if caret_y + caret_h + margin > next_y + view_h {
-                            next_y = caret_y + caret_h + margin - view_h;
-                        }
-                        next_y = next_y.clamp(0.0, painted.max_scroll_y);
-                        if (next_y - self.scroll_y).abs() > f32::EPSILON {
-                            self.scroll_y = next_y;
+                if diff_reveal_hunk {
+                    if let Some(target_y) = painted.diff_active_hunk_scroll_y {
+                        let next_y = target_y.clamp(0.0, painted.max_tool_scroll_y);
+                        if (next_y - self.tool_scroll_y).abs() > f32::EPSILON {
+                            self.tool_scroll_y = next_y;
                             scroll_changed = true;
                         }
                     }
                 }
-                if !options.word_wrap {
-                    if let Some(caret_x) = painted.active_caret_x {
-                        let view_w = painted.text_clip.w;
+                if reveal_requested
+                    && self.sidebar_view == SidebarView::Tools
+                    && !self.diff_word_wrap
+                {
+                    if let Some((caret_x, view_w)) = painted.diff_active_caret_x {
                         if view_w > 0.0 {
                             let margin = 12.0;
                             let max_x = painted
-                                .max_scroll_x
+                                .max_tool_scroll_x
                                 .max((caret_x + margin - view_w).max(0.0));
-                            let mut next_x = self.scroll_x;
+                            let mut next_x = self.tool_scroll_x;
                             if caret_x - margin < next_x {
                                 next_x = (caret_x - margin).max(0.0);
                             } else if caret_x + margin > next_x + view_w {
                                 next_x = caret_x + margin - view_w;
                             }
                             next_x = next_x.clamp(0.0, max_x);
-                            if (next_x - self.scroll_x).abs() > f32::EPSILON {
-                                self.scroll_x = next_x;
+                            if (next_x - self.tool_scroll_x).abs() > f32::EPSILON {
+                                self.tool_scroll_x = next_x;
                                 scroll_changed = true;
+                            }
+                        }
+                    }
+                }
+                if reveal_requested {
+                    if let Some((caret_y, caret_h)) = painted.active_caret_content_y {
+                        let view_h = layout.editor_viewport.h;
+                        if view_h > 0.0 {
+                            let margin = 4.0;
+                            let mut next_y = self.scroll_y;
+                            if caret_y - margin < next_y {
+                                next_y = caret_y - margin;
+                            } else if caret_y + caret_h + margin > next_y + view_h {
+                                next_y = caret_y + caret_h + margin - view_h;
+                            }
+                            next_y = next_y.clamp(0.0, painted.max_scroll_y);
+                            if (next_y - self.scroll_y).abs() > f32::EPSILON {
+                                self.scroll_y = next_y;
+                                scroll_changed = true;
+                            }
+                        }
+                    }
+                    if !options.word_wrap {
+                        if let Some(caret_x) = painted.active_caret_x {
+                            let view_w = painted.text_clip.w;
+                            if view_w > 0.0 {
+                                let margin = 12.0;
+                                let max_x = painted
+                                    .max_scroll_x
+                                    .max((caret_x + margin - view_w).max(0.0));
+                                let mut next_x = self.scroll_x;
+                                if caret_x - margin < next_x {
+                                    next_x = (caret_x - margin).max(0.0);
+                                } else if caret_x + margin > next_x + view_w {
+                                    next_x = caret_x + margin - view_w;
+                                }
+                                next_x = next_x.clamp(0.0, max_x);
+                                if (next_x - self.scroll_x).abs() > f32::EPSILON {
+                                    self.scroll_x = next_x;
+                                    scroll_changed = true;
+                                }
                             }
                         }
                     }
@@ -4507,6 +4573,7 @@ impl ShellState {
             self.max_scroll_x = result.max_scroll_x;
             self.max_sidebar_scroll_y = result.max_sidebar_scroll_y;
             self.max_tool_scroll_y = result.max_tool_scroll_y;
+            self.max_tool_scroll_x = result.max_tool_scroll_x;
             self.max_update_scroll_y = result.max_update_scroll_y;
             self.update_modal_open = result.update_modal_open;
             if !self.update_modal_open {
@@ -4528,6 +4595,7 @@ impl ShellState {
             self.scroll_x = self.scroll_x.clamp(0.0, self.max_scroll_x);
             self.sidebar_scroll_y = self.sidebar_scroll_y.clamp(0.0, self.max_sidebar_scroll_y);
             self.tool_scroll_y = self.tool_scroll_y.clamp(0.0, self.max_tool_scroll_y);
+            self.tool_scroll_x = self.tool_scroll_x.clamp(0.0, self.max_tool_scroll_x);
             self.update_scroll_y = self.update_scroll_y.clamp(0.0, self.max_update_scroll_y);
             self.settings.scroll_y = self
                 .settings
@@ -4726,6 +4794,16 @@ impl ShellState {
     /// Maximum scroll of the sidebar content from the last drawn frame.
     pub fn max_sidebar_scroll_y(&self) -> f32 {
         self.max_sidebar_scroll_y
+    }
+
+    /// Maximum vertical scroll of the active tool workspace from the last drawn frame.
+    pub fn max_tool_scroll_y(&self) -> f32 {
+        self.max_tool_scroll_y
+    }
+
+    /// Maximum horizontal scroll of the active tool workspace from the last drawn frame.
+    pub fn max_tool_scroll_x(&self) -> f32 {
+        self.max_tool_scroll_x
     }
 }
 
