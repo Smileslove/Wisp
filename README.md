@@ -99,7 +99,7 @@ Unlike traditional note-taking apps, Wisp is designed around fragmented develope
   * Switch any block to `Math` to evaluate line-by-line expressions with variable bindings, unit conversions (bytes / time), radix literals, and common math functions — with live inline results on the right.
 
 * **Developer Toolbox (8 Built-In Pure-Rust Utilities)**
-  * **Pro Text Diff**: Myers line-level + word-level diff engine with Split / Unified views, live dual-pane editing, IME support, undo/redo, collapsible context, hunk jumping (`F7` / `⌥↓`), syntax highlighting, and a clickable overview minimap.
+  * **Pro Multimodal Diff**: Myers line-level + similarity-paired word-level diff with Split / Unified views, soft word wrap & horizontal scrolling, bidirectional hunk merge (`←` / `→`), format-both & semantic JSON key sort, stateful cross-line syntax highlighting with language picker, in-Diff `⌘F` find, local fold expansion, draggable splitter, Git patch export, and drag-and-drop comparison for **files, images (Side-by-Side / Curtain Slider / Pixel Diff), folders (with file drill-down), and binary Hex dumps**.
   * **JSON Workbench**: Live validation, relaxed repair, pretty/compact formatting with key sorting, deep nested JSON expansion, JSONPath queries, and typed codegen (TypeScript, Rust, Go, Java, Python).
   * **Text Processing**: Clean (trim, collapse spaces, strip ANSI, dedent, line numbers), dedupe & natural sort, line filter, literal find/replace, identifier case conversion, and live statistics.
   * **Codec & Hash**: Base64, URL, Unicode, Hex encoding/decoding and cryptographic hashes.
@@ -126,7 +126,7 @@ Unlike traditional note-taking apps, Wisp is designed around fragmented develope
 
 ### Prebuilt Releases & Automated Packaging
 
-Pushing a semantic version tag matching `Cargo.toml` (e.g. `git tag v0.3.0 && git push origin v0.3.0`) triggers GitHub Actions [release.yml](.github/workflows/release.yml) to build and publish three-platform archives with `SHA256SUMS.txt` and `latest.json`:
+Pushing a semantic version tag matching `Cargo.toml` (e.g. `git tag v0.3.1 && git push origin v0.3.1`) triggers GitHub Actions [release.yml](.github/workflows/release.yml) to build and publish three-platform archives with `SHA256SUMS.txt` and `latest.json`:
 
 * **macOS (Apple Silicon / Intel)**: `Wisp-v<ver>-macos-arm64.dmg` / `.zip`, `Wisp-v<ver>-macos-x86_64.dmg` / `.zip`
 * **Windows (x64)**: `Wisp-v<ver>-windows-x86_64.zip` (includes `Wisp.exe`)

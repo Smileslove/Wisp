@@ -9,6 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-18
+
+### Added
+- **Multimodal Diff — Files, Images, Folders & Binary Hex**: Drag and drop any file or folder into Wisp to compare automatically (dropping two items pairs left & right automatically):
+  - **Text & Code Files**: Infers syntax highlighting from file extension and displays filenames in pane headers, plus one-click **JSON Key Sort** for semantic JSON/JSONC comparison.
+  - **Image Comparison (`PNG / JPEG / WebP / GIF / BMP`)**: Automatically switches to a dedicated image diff view with **Side-by-Side**, interactive **Curtain Slider**, and **Pixel Diff Heatmap** modes (showing changed pixel count, percentage, and checkerboard transparency).
+  - **Folder Comparison**: Recursively scans two directories (skipping `.git`, `target`, `node_modules`, `.DS_Store`, `__pycache__`) with streaming 64 KiB byte comparison, filterable change list, one-click drill-down into any file diff, and a **`← 返回目录`** return button.
+  - **Binary Fallback**: Arbitrary binary files display file size, magic-byte type detection, SHA-256 checksum, and a 16-byte-per-row Hex + ASCII dump.
+- **Pro Diff Editing & Navigation Upgrade**: Added similarity-based line pairing inside hunks (preventing comment insertions from misaligning modified lines), one-click bidirectional hunk merge (`←` / `→`, undoable), one-click **Format Both** sides, **Copy Pane** & **Copy Git Unified Patch**, stateful cross-line syntax highlighting with a clickable language picker, in-Diff `⌘F` find highlighting, per-segment collapsed context expansion, draggable center splitter (double-click to reset), and soft word wrap with horizontal scrolling + scrollbar when unwrapped.
+- **Silent Launch at Login (`--hidden`)**: Added `--hidden` background startup flag; Launch at Login on macOS, Linux, and Windows now starts Wisp silently in the background without popping up the window until summoned via hotkey or tray/Dock.
+- **Math Block Trailing `=` Evaluation & `Tab` Completion**: Expressions ending with `=` (e.g. `1 + 1 =`, `2.5 GB in MB =`, `sum =`) now evaluate live without duplicating `= `, and pressing `Tab` inserts the result directly into the note as an undoable edit.
+
+### Changed
+- **6 Original Wisp Aurora App Icons**: Redesigned all 6 selectable app icons around Wisp's signature sweeping satin-ribbon gradient `W` (`极光夜`, `液态玻璃`, `落日熔金`, `晨雾白`, `星云紫`, `北境极光`).
+- **Enhanced Auto Language Detection**: Improved automatic detection for relaxed/truncated JSON/JSONC, CLI/shell commands (`curl`, `git`, `docker`, `kubectl`, etc.), AI-style Markdown lists with inline formatting, and short/CJK-commented SQL with zero prose false positives.
+
+### Fixed
+- **Markdown Live-Preview Line Wrapping**: Fixed premature CJK + ASCII mixed-text wrapping that left excessive trailing whitespace on the right.
+- **Notes ↔ Tools Scroll Position Memory**: Switching to the Developer Toolbox (such as Diff) and back to Notes now preserves both Notes and Tools scroll positions instead of resetting them to the top.
+- **Cross-Platform CI & Windows Hardening**: Fixed Linux/Windows `-D dead_code` clippy failures on macOS-only icon PNG helpers and Windows `autostart.rs`, suppressed console window flashes (`CREATE_NO_WINDOW`) for Windows autostart `reg` calls, and cleared Diff drag states when the pointer leaves the window.
+
 ## [0.3.0] - 2026-12-16
 
 ### Added

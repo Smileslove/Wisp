@@ -99,7 +99,7 @@
   * 切换块语言为 `Math`，即可逐行编写变量赋值、单位换算（字节 / 时间）、进制字面量与常用函数，右侧实时显示内联计算结果。
 
 * **开发者工具箱（8 大纯 Rust 离线实用工具）**
-  * **Pro 级文本对比**：内置 **Myers 行级 + 词级** 对比引擎，支持双栏 / 统一视图切换、左右实时编辑、IME 输入法、撤销/重做、相同上下文折叠、差异跳转（`F7` / `⌥↓`）、语法高亮与可点击差异概览条。
+  * **Pro 级多模态对比**：内置 **Myers 行级 + 相似度智能配对词级** 对比引擎，支持双栏 / 统一视图、自动换行与横向滚动、差异块 `[←][→]` 双向采纳合并、一键格式化与 JSON 键排序、跨行语法高亮与语言切换、`⌘F` 查找、局部折叠展开、可拖拽分割线、Git Patch 复制，以及直接拖入 **代码文件、图片（并排 / 卷帘滑块 / 像素差异图）、文件夹（含单文件下钻）与二进制 Hex** 进行对比。
   * **JSON 工具箱**：实时校验、宽容修复、格式化排序、深度展开嵌套 JSON、JSONPath 查询与多语言类型代码生成（TypeScript / Rust / Go / Java / Python）。
   * **文本处理**：清洗整理（去空白/ANSI/公共缩进/加行号）、行去重与自然排序、行过滤、字面量查找替换、命名风格转换与实时统计。
   * **编解码 & 哈希**：Base64、URL、Unicode、Hex 编解码与常用哈希计算。
@@ -126,7 +126,7 @@
 
 ### 预编译发包与自动化发布
 
-推送符合 `Cargo.toml` 版本号的语义化标签（如 `git tag v0.3.0 && git push origin v0.3.0`）会自动触发 GitHub Actions [release.yml](.github/workflows/release.yml)，构建并发布以下三端产物、`SHA256SUMS.txt` 与 `latest.json`：
+推送符合 `Cargo.toml` 版本号的语义化标签（如 `git tag v0.3.1 && git push origin v0.3.1`）会自动触发 GitHub Actions [release.yml](.github/workflows/release.yml)，构建并发布以下三端产物、`SHA256SUMS.txt` 与 `latest.json`：
 
 * **macOS (Apple Silicon / Intel)**：`Wisp-v<ver>-macos-arm64.dmg` / `.zip`、`Wisp-v<ver>-macos-x86_64.dmg` / `.zip`
 * **Windows (x64)**：`Wisp-v<ver>-windows-x86_64.zip`（含 `Wisp.exe`）
