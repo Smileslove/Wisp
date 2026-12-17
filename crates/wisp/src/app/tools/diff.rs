@@ -152,6 +152,7 @@ impl DiffController {
             let updated = diff::apply_hunk_right_to_left(&left, &right, &hunk);
             self.set_pane_text(DiffPane::Left, updated);
         }
+        self.expanded_folds.clear();
         self.recompute();
         true
     }
@@ -222,13 +223,20 @@ impl DiffController {
         let right_file = right_dir.join(rel);
 
         if entry.left_size.is_some() && left_file.is_file() {
-            let _ = self.load_single_file_for_drilldown(DiffPane::Left, &left_file, rel);
+            if let Err(err) = self.load_single_file_for_drilldown(DiffPane::Left, &left_file, rel) {
+                self.left_label = Some(format!("{rel}（读取失败）"));
+                self.set_pane_text(DiffPane::Left, err);
+            }
         } else {
             self.left_label = Some(format!("{rel}（左侧无此文件）"));
             self.set_pane_text(DiffPane::Left, String::new());
         }
         if entry.right_size.is_some() && right_file.is_file() {
-            let _ = self.load_single_file_for_drilldown(DiffPane::Right, &right_file, rel);
+            if let Err(err) = self.load_single_file_for_drilldown(DiffPane::Right, &right_file, rel)
+            {
+                self.right_label = Some(format!("{rel}（读取失败）"));
+                self.set_pane_text(DiffPane::Right, err);
+            }
         } else {
             self.right_label = Some(format!("{rel}（右侧无此文件）"));
             self.set_pane_text(DiffPane::Right, String::new());

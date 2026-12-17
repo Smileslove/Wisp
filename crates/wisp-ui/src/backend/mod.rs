@@ -529,6 +529,7 @@ pub(crate) fn decode_png(
 }
 
 /// Encode an RGBA pixel buffer into a PNG byte vector.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
     cpui_render::png::encode(width, height, rgba)
 }

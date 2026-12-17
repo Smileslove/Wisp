@@ -184,10 +184,26 @@ fn collect_dir_files(
 }
 
 fn files_have_identical_content(a: &Path, b: &Path) -> bool {
-    let (Ok(ba), Ok(bb)) = (fs::read(a), fs::read(b)) else {
+    use std::io::Read;
+    let (Ok(mut fa), Ok(mut fb)) = (fs::File::open(a), fs::File::open(b)) else {
         return false;
     };
-    ba == bb
+    let mut buf_a = [0u8; 64 * 1024];
+    let mut buf_b = [0u8; 64 * 1024];
+    loop {
+        let Ok(na) = fa.read(&mut buf_a) else {
+            return false;
+        };
+        let Ok(nb) = fb.read(&mut buf_b) else {
+            return false;
+        };
+        if na != nb || buf_a[..na] != buf_b[..nb] {
+            return false;
+        }
+        if na == 0 {
+            return true;
+        }
+    }
 }
 
 /// Decoded RGBA image buffer held for multimodal image comparison.
@@ -234,13 +250,15 @@ pub fn compute_image_pixel_diff(
 
     for y in 0..diff_h {
         for x in 0..diff_w {
-            let out_off = ((y * diff_w + x) as usize) * 4;
+            let out_off = ((y as usize) * (diff_w as usize) + (x as usize)) * 4;
             let in_left = x < left.width && y < left.height;
             let in_right = x < right.width && y < right.height;
-            match (in_left, in_right) {
+            let lo = ((y as usize) * (left.width as usize) + (x as usize)) * 4;
+            let ro = ((y as usize) * (right.width as usize) + (x as usize)) * 4;
+            let valid_left = in_left && lo + 4 <= left.rgba.len();
+            let valid_right = in_right && ro + 4 <= right.rgba.len();
+            match (valid_left, valid_right) {
                 (true, true) => {
-                    let lo = ((y * left.width + x) as usize) * 4;
-                    let ro = ((y * right.width + x) as usize) * 4;
                     let lr = left.rgba[lo];
                     let lg = left.rgba[lo + 1];
                     let lb = left.rgba[lo + 2];
@@ -1077,7 +1095,7 @@ pub fn load_path_for_diff(path: &Path) -> Result<LoadedDiffFile, String> {
         .unwrap_or_default();
     let is_image_ext = matches!(
         ext_lower.as_str(),
-        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "ico" | "tif" | "tiff"
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp"
     );
 
     if meta.len() > MAX_DIFF_FILE_BYTES {

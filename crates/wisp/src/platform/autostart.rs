@@ -5,8 +5,11 @@
 //! - Other platforms: returns a descriptive unsupported error.
 
 use anyhow::{Context, Result};
+#[cfg(any(test, not(target_os = "windows")))]
 use std::fs;
-use std::path::{Path, PathBuf};
+#[cfg(any(test, not(target_os = "windows")))]
+use std::path::Path;
+use std::path::PathBuf;
 
 #[cfg(target_os = "macos")]
 const MACOS_AGENT_LABEL: &str = "io.github.smileslove.wisp";
@@ -51,6 +54,7 @@ pub(crate) fn sync_if_enabled() {
     }
 }
 
+#[cfg(any(test, not(target_os = "windows")))]
 fn entry_path() -> Result<PathBuf> {
     #[cfg(target_os = "macos")]
     {
@@ -89,6 +93,7 @@ fn resolve_launch_executable() -> Result<PathBuf> {
     Ok(current)
 }
 
+#[cfg(any(test, not(target_os = "windows")))]
 fn write_entry_at(path: &Path, executable: &Path) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
@@ -100,6 +105,7 @@ fn write_entry_at(path: &Path, executable: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(any(test, not(target_os = "windows")))]
 fn remove_entry_at(path: &Path) -> Result<()> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
@@ -149,7 +155,7 @@ fn render_entry_contents(executable: &Path) -> String {
     )
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(all(test, not(any(target_os = "macos", target_os = "linux"))))]
 fn render_entry_contents(_executable: &Path) -> String {
     String::new()
 }
@@ -167,17 +173,22 @@ fn xml_escape(raw: &str) -> String {
 const WINDOWS_RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 #[cfg(target_os = "windows")]
 const WINDOWS_VALUE_NAME: &str = "Wisp";
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[cfg(target_os = "windows")]
 fn is_windows_autostart_enabled() -> bool {
+    use std::os::windows::process::CommandExt;
     std::process::Command::new("reg")
         .args(["query", WINDOWS_RUN_KEY, "/v", WINDOWS_VALUE_NAME])
+        .creation_flags(CREATE_NO_WINDOW)
         .output()
         .is_ok_and(|out| out.status.success())
 }
 
 #[cfg(target_os = "windows")]
 fn set_windows_autostart(enabled: bool) -> Result<()> {
+    use std::os::windows::process::CommandExt;
     if enabled {
         let exe = resolve_launch_executable()?;
         let cmd = format!("\"{}\" --hidden", exe.to_string_lossy());
@@ -193,6 +204,7 @@ fn set_windows_autostart(enabled: bool) -> Result<()> {
                 &cmd,
                 "/f",
             ])
+            .creation_flags(CREATE_NO_WINDOW)
             .status()
             .context("无法调用 reg.exe 设置开机自启")?;
         if !status.success() {
@@ -201,6 +213,7 @@ fn set_windows_autostart(enabled: bool) -> Result<()> {
     } else {
         let _ = std::process::Command::new("reg")
             .args(["delete", WINDOWS_RUN_KEY, "/v", WINDOWS_VALUE_NAME, "/f"])
+            .creation_flags(CREATE_NO_WINDOW)
             .status();
     }
     Ok(())

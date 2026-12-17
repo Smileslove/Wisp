@@ -1859,6 +1859,11 @@ impl ShellState {
             }
             changed = true;
         }
+        if std::mem::take(&mut self.diff_splitter_dragging)
+            | std::mem::take(&mut self.diff_image_slider_dragging)
+        {
+            changed = true;
+        }
         changed
     }
 

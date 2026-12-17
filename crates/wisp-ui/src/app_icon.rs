@@ -113,6 +113,7 @@ pub fn render_app_icon_rgba(style: AppIconStyle, size: u32) -> Vec<u8> {
 }
 
 /// Encode a `size × size` PNG icon for `style` (used by macOS `NSImage`).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn render_app_icon_png(style: AppIconStyle, size: u32) -> Vec<u8> {
     let rgba = render_app_icon_rgba(style, size);
     crate::backend::encode_png(size, size, &rgba)
