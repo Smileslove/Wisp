@@ -93,6 +93,7 @@ pub struct AppView<'a> {
     diff_result: Option<&'a DiffResult>,
     diff_options: DiffOptions,
     diff_active_hunk: Option<usize>,
+    diff_manual_language: Option<&'static str>,
     diff_left_selection: DiffPaneSelection,
     diff_right_selection: DiffPaneSelection,
     text_tool_view: TextToolView<'a>,
@@ -150,6 +151,7 @@ impl<'a> AppView<'a> {
             diff_result: None,
             diff_options: DiffOptions::default(),
             diff_active_hunk: None,
+            diff_manual_language: None,
             diff_left_selection: DiffPaneSelection::default(),
             diff_right_selection: DiffPaneSelection::default(),
             text_tool_view: TextToolView::default(),
@@ -184,18 +186,20 @@ impl<'a> AppView<'a> {
         self
     }
 
-    /// Attach computed Diff tool rows, options, active hunk, and editable pane selections.
+    /// Attach computed Diff tool rows, options, active hunk, manual language, and editable pane selections.
     pub(crate) fn with_diff(
         mut self,
         result: &'a DiffResult,
         options: DiffOptions,
         active_hunk: Option<usize>,
+        manual_language: Option<&'static str>,
         left_selection: DiffPaneSelection,
         right_selection: DiffPaneSelection,
     ) -> Self {
         self.diff_result = Some(result);
         self.diff_options = options;
         self.diff_active_hunk = active_hunk;
+        self.diff_manual_language = manual_language;
         self.diff_left_selection = left_selection;
         self.diff_right_selection = right_selection;
         self
@@ -555,6 +559,7 @@ impl UiModel for AppView<'_> {
             kind,
             left_highlights: &row.left_highlights,
             right_highlights: &row.right_highlights,
+            collapsed_id: row.collapsed_id,
         })
     }
 
@@ -566,12 +571,24 @@ impl UiModel for AppView<'_> {
     }
 
     fn diff_language(&self) -> &str {
-        self.diff_result.map_or("text", |r| r.language_hint)
+        self.diff_manual_language
+            .unwrap_or_else(|| self.diff_result.map_or("text", |r| r.language_hint))
+    }
+
+    fn diff_language_is_manual(&self) -> bool {
+        self.diff_manual_language.is_some()
     }
 
     fn diff_active_hunk_rows(&self) -> Option<(usize, usize)> {
         let idx = self.diff_active_hunk?;
         self.diff_result?.hunk_rows.get(idx).copied()
+    }
+
+    fn diff_hunk_start_at_row(&self, row_index: usize) -> Option<usize> {
+        self.diff_result?
+            .hunks
+            .iter()
+            .position(|h| h.row_start == row_index)
     }
 
     fn text_tool_view(&self) -> TextToolView<'_> {

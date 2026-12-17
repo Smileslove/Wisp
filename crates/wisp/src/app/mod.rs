@@ -464,6 +464,7 @@ impl WispApp {
                 &self.tools.diff.result,
                 self.tools.diff.options,
                 self.tools.diff.active_hunk,
+                self.tools.diff.manual_language,
                 diff_left_sel,
                 diff_right_sel,
             )

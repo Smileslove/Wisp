@@ -1446,6 +1446,49 @@ fn tools_workspace_diff_compares_blocks_and_saves_to_note() -> Result<()> {
     app.apply_ui_action(UiAction::DiffToggleWordWrap)?;
     assert!(app.shell.diff_word_wrap);
     assert_eq!(app.shell.tool_scroll_x, 0.0);
+
+    // Format both panes (minified JSON -> pretty JSON) and verify undo
+    app.tools
+        .diff
+        .set_pane_text(DiffPane::Left, r#"{"a":1,"b":2}"#.to_owned());
+    app.tools
+        .diff
+        .set_pane_text(DiffPane::Right, r#"{"a":1,"b":3}"#.to_owned());
+    app.tools.diff.recompute();
+    app.apply_ui_action(UiAction::DiffFormatBoth)?;
+    assert!(app.tools.diff.left_editor.get_content().contains('\n'));
+    assert!(app.tools.diff.right_editor.get_content().contains('\n'));
+
+    // Apply hunk left -> right, verify both sides match, then undo right pane
+    assert_eq!(app.tools.diff.result.hunks.len(), 1);
+    app.apply_ui_action(UiAction::DiffApplyHunk {
+        hunk_index: 0,
+        to_right: true,
+    })?;
+    assert_eq!(
+        app.tools.diff.left_editor.get_content(),
+        app.tools.diff.right_editor.get_content()
+    );
+    assert!(app.tools.diff.right_editor.undo());
+    app.tools.diff.recompute();
+    assert_eq!(app.tools.diff.result.hunks.len(), 1);
+
+    // Manual language override & reset to auto
+    app.apply_ui_action(UiAction::DiffSelectLanguage("rust"))?;
+    assert_eq!(app.tools.diff.effective_language(), "rust");
+    app.apply_ui_action(UiAction::DiffSelectLanguage("auto"))?;
+    assert_eq!(app.tools.diff.manual_language, None);
+
+    // In-Diff find counts matches and steps across them
+    app.apply_ui_action(UiAction::DiffOpenFind)?;
+    assert!(app.shell.diff_find_open);
+    app.shell.diff_find_insert("\"b\"");
+    app.redraw()?;
+    assert_eq!(app.shell.diff_find_match_count, 2);
+    app.apply_ui_action(UiAction::DiffFindStep(1))?;
+    assert_eq!(app.shell.diff_find_match_index, 1);
+    app.apply_ui_action(UiAction::DiffCloseFind)?;
+    assert!(!app.shell.diff_find_open);
     Ok(())
 }
 

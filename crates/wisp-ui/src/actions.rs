@@ -902,15 +902,34 @@ pub enum UiAction {
     },
     /// Paste clipboard text directly into the left or right Diff pane.
     DiffPastePane(DiffPane),
+    /// Copy the full text of the left or right Diff pane to the clipboard.
+    DiffCopyPane(DiffPane),
     /// Clear the left or right Diff pane.
     DiffClearPane(DiffPane),
     /// Swap left and right texts in the Diff tool.
     DiffSwap,
     /// Clear both panes in the Diff tool.
     DiffClearAll,
+    /// Format both Diff panes using the active syntax language before comparing.
+    DiffFormatBoth,
+    /// Copy a Git-compatible Unified Diff patch to the clipboard.
+    DiffCopyPatch,
+    /// Apply one diff hunk from left to right (`to_right = true`) or right to left (`false`).
+    DiffApplyHunk {
+        /// Zero-based index into the computed diff hunks.
+        hunk_index: usize,
+        /// Direction: `true` copies left -> right, `false` copies right -> left.
+        to_right: bool,
+    },
+    /// Expand one individual collapsed context stretch by its fold ID.
+    DiffExpandFold(usize),
+    /// Toggle the inline Diff syntax language picker popup.
+    DiffToggleLanguageMenu,
+    /// Select a manual syntax language for the Diff tool (`"auto"` restores auto-detection).
+    DiffSelectLanguage(&'static str),
     /// Toggle showing only changed rows in the Diff tool.
     DiffToggleOnlyChanges,
-    /// Toggle ignoring leading/trailing whitespace in the Diff tool.
+    /// Toggle ignoring leading/trailing/internal whitespace in the Diff tool.
     DiffToggleIgnoreWhitespace,
     /// Jump to the previous changed hunk in the Diff tool.
     DiffPrevHunk,
@@ -920,6 +939,12 @@ pub enum UiAction {
     DiffToggleViewMode,
     /// Toggle soft word wrapping inside the Diff tool.
     DiffToggleWordWrap,
+    /// Open or focus the in-Diff find bar (`⌘F`).
+    DiffOpenFind,
+    /// Close the in-Diff find bar.
+    DiffCloseFind,
+    /// Jump to the previous or next find match in the Diff tool.
+    DiffFindStep(i8),
     /// Scroll the Diff viewport to a fractional vertical position (0..=1000 per-mille) from the overview ruler.
     DiffScrollToRatio(u16),
     /// Focus the editable left input pane of the active workbench tool (Text / Codec) at `(line, column)`.

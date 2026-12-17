@@ -3,8 +3,14 @@
 
 use super::{ToolKeyContext, ToolKeyOutcome};
 use crate::shortcuts::{self, Command};
+use std::collections::BTreeSet;
 use winit::keyboard::{Key, NamedKey};
 use wisp_editor::{CharSelection as EditorCharSelection, EditBatch, Editor, TextEdit};
+use wisp_format::{
+    CancellationToken, CharSelection as FormatSelection, FormatOutcome, FormatRequest, FormatScope,
+    FormatStyle, FormatterRegistry, IndentStyle, LanguageOrigin, LineEnding,
+};
+use wisp_syntax::Language;
 use wisp_tools::diff::{self, DiffOptions, DiffResult};
 use wisp_ui::{DiffPane, DiffPaneSelection, TextPosition};
 
@@ -13,6 +19,8 @@ pub(in crate::app) struct DiffController {
     pub(in crate::app) left_editor: Editor,
     pub(in crate::app) right_editor: Editor,
     pub(in crate::app) options: DiffOptions,
+    pub(in crate::app) expanded_folds: BTreeSet<usize>,
+    pub(in crate::app) manual_language: Option<&'static str>,
     pub(in crate::app) result: DiffResult,
     pub(in crate::app) active_hunk: Option<usize>,
 }
@@ -23,6 +31,8 @@ impl DiffController {
             left_editor: Editor::new(),
             right_editor: Editor::new(),
             options: DiffOptions::default(),
+            expanded_folds: BTreeSet::new(),
+            manual_language: None,
             result: DiffResult::default(),
             active_hunk: None,
         }
@@ -86,10 +96,111 @@ impl DiffController {
         }
     }
 
+    pub(in crate::app) fn effective_language(&self) -> &'static str {
+        self.manual_language.unwrap_or(self.result.language_hint)
+    }
+
+    pub(in crate::app) fn set_manual_language(&mut self, lang_id: &'static str) {
+        if lang_id == "auto" {
+            self.manual_language = None;
+        } else {
+            self.manual_language = Some(lang_id);
+        }
+    }
+
+    pub(in crate::app) fn expand_fold(&mut self, fold_id: usize) {
+        if self.expanded_folds.insert(fold_id) {
+            self.recompute();
+        }
+    }
+
+    pub(in crate::app) fn apply_hunk(&mut self, hunk_index: usize, to_right: bool) -> bool {
+        let Some(hunk) = self.result.hunks.get(hunk_index).copied() else {
+            return false;
+        };
+        let left = self.left_editor.get_content();
+        let right = self.right_editor.get_content();
+        if to_right {
+            let updated = diff::apply_hunk_left_to_right(&left, &right, &hunk);
+            self.set_pane_text(DiffPane::Right, updated);
+        } else {
+            let updated = diff::apply_hunk_right_to_left(&left, &right, &hunk);
+            self.set_pane_text(DiffPane::Left, updated);
+        }
+        self.recompute();
+        true
+    }
+
+    pub(in crate::app) fn unified_patch(&self) -> String {
+        let left = self.left_editor.get_content();
+        let right = self.right_editor.get_content();
+        diff::format_unified_patch(&left, &right, self.options)
+    }
+
+    pub(in crate::app) fn format_both(&mut self, indent_spaces: u8) -> bool {
+        let lang_hint = self.effective_language();
+        let language = Language::from_hint(lang_hint);
+        if matches!(language, Language::Text | Language::Unknown) {
+            return false;
+        }
+        let registry = FormatterRegistry::default();
+        let cancel = CancellationToken::default();
+        let origin = if self.manual_language.is_some() {
+            LanguageOrigin::Manual
+        } else {
+            LanguageOrigin::Automatic
+        };
+        let style = FormatStyle {
+            indent: IndentStyle::Spaces(indent_spaces.clamp(1, 8)),
+            line_ending: LineEnding::Lf,
+        };
+
+        let mut any_changed = false;
+        for pane in [DiffPane::Left, DiffPane::Right] {
+            let source = self.editor(pane).get_content();
+            if source.trim().is_empty() {
+                continue;
+            }
+            let request = FormatRequest {
+                language,
+                language_origin: origin,
+                raw_language_hint: Some(std::sync::Arc::from(lang_hint)),
+                text: std::sync::Arc::from(source.as_str()),
+                selection: FormatSelection::caret(0),
+                scope: FormatScope::WholeBlock,
+                style,
+            };
+            if let Ok(FormatOutcome::Changed { edits, .. }) = registry.format(&request, &cancel) {
+                let mut formatted = source;
+                for edit in edits.into_iter().rev() {
+                    let chars: Vec<char> = formatted.chars().collect();
+                    let start = edit.range.start.min(chars.len());
+                    let end = edit.range.end.min(chars.len()).max(start);
+                    let mut next = String::with_capacity(formatted.len() + edit.replacement.len());
+                    for &c in &chars[..start] {
+                        next.push(c);
+                    }
+                    next.push_str(&edit.replacement);
+                    for &c in &chars[end..] {
+                        next.push(c);
+                    }
+                    formatted = next;
+                }
+                self.set_pane_text(pane, formatted);
+                any_changed = true;
+            }
+        }
+        if any_changed {
+            self.recompute();
+        }
+        any_changed
+    }
+
     pub(in crate::app) fn recompute(&mut self) {
         let left = self.left_editor.get_content();
         let right = self.right_editor.get_content();
-        self.result = diff::compute_diff(&left, &right, self.options);
+        self.result =
+            diff::compute_diff_with_expanded(&left, &right, self.options, &self.expanded_folds);
         let hunk_count = self.result.hunk_rows.len();
         if hunk_count == 0 {
             self.active_hunk = None;
@@ -132,6 +243,66 @@ impl DiffController {
     ) -> ToolKeyOutcome {
         let mut outcome = ToolKeyOutcome::default();
         let pane = ctx.shell.diff_focused_pane;
+
+        if matches!(command, Some(Command::Find)) {
+            ctx.shell.open_diff_find();
+            outcome.reset_caret = true;
+            return outcome;
+        }
+
+        if ctx.shell.diff_find_focused {
+            if let Some(cmd) = command {
+                match cmd {
+                    Command::Paste | Command::PastePlain => {
+                        if let Some(pasted) = ctx.clipboard_text.take() {
+                            let single = pasted.replace(['\r', '\n'], " ");
+                            ctx.shell.diff_find_insert(&single);
+                            outcome.reset_caret = true;
+                        }
+                    }
+                    Command::Copy => {
+                        if !ctx.shell.diff_find_query.is_empty() {
+                            outcome.copy_to_clipboard = Some(ctx.shell.diff_find_query.clone());
+                        }
+                    }
+                    Command::SelectAll => {}
+                    _ => {}
+                }
+                return outcome;
+            }
+            let shift = ctx.modifiers.shift_key();
+            let primary = shortcuts::primary_pressed(ctx.modifiers);
+            match logical_key {
+                Key::Named(NamedKey::Escape) => {
+                    ctx.shell.close_diff_find();
+                    return outcome;
+                }
+                Key::Named(NamedKey::Enter) => {
+                    ctx.shell.step_diff_find(if shift { -1 } else { 1 });
+                    return outcome;
+                }
+                Key::Named(NamedKey::Backspace) => {
+                    if primary {
+                        ctx.shell.diff_find_query.clear();
+                        ctx.shell.diff_find_match_index = 0;
+                    } else {
+                        ctx.shell.diff_find_backspace();
+                    }
+                    outcome.reset_caret = true;
+                    return outcome;
+                }
+                _ => {}
+            }
+            if !primary && !ctx.modifiers.alt_key() {
+                if let Some(text) =
+                    text.filter(|t| !t.is_empty() && !t.chars().any(char::is_control))
+                {
+                    ctx.shell.diff_find_insert(text);
+                    outcome.reset_caret = true;
+                }
+            }
+            return outcome;
+        }
 
         if let Some(command) = command {
             match command {

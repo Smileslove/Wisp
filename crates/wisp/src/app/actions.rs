@@ -911,11 +911,62 @@ impl WispApp {
                 self.request_redraw();
                 return Ok(());
             }
+            UiAction::DiffCopyPane(pane) => {
+                let text = self.tools.diff.editor(pane).get_content();
+                if let Ok(clipboard) = self.clipboard_mut() {
+                    let _ = clipboard.set_text(text);
+                }
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::DiffCopyPatch => {
+                let patch = self.tools.diff.unified_patch();
+                if !patch.is_empty() {
+                    if let Ok(clipboard) = self.clipboard_mut() {
+                        let _ = clipboard.set_text(patch);
+                    }
+                }
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::DiffFormatBoth => {
+                if self
+                    .tools
+                    .diff
+                    .format_both(self.session.config.indent_spaces)
+                {
+                    self.reset_caret();
+                }
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::DiffApplyHunk {
+                hunk_index,
+                to_right,
+            } => {
+                if self.tools.diff.apply_hunk(hunk_index, to_right) {
+                    self.reset_caret();
+                }
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::DiffExpandFold(fold_id) => {
+                self.tools.diff.expand_fold(fold_id);
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::DiffSelectLanguage(lang_id) => {
+                self.tools.diff.set_manual_language(lang_id);
+                self.shell.diff_lang_menu_open = false;
+                self.request_redraw();
+                return Ok(());
+            }
             UiAction::DiffSwap => {
                 std::mem::swap(
                     &mut self.tools.diff.left_editor,
                     &mut self.tools.diff.right_editor,
                 );
+                self.tools.diff.expanded_folds.clear();
                 self.tools.diff.recompute();
                 self.reset_caret();
                 self.request_redraw();
@@ -926,6 +977,7 @@ impl WispApp {
                 self.tools
                     .diff
                     .set_pane_text(DiffPane::Right, String::new());
+                self.tools.diff.expanded_folds.clear();
                 self.shell.tool_scroll_y = 0.0;
                 self.shell.tool_scroll_x = 0.0;
                 self.tools.diff.recompute();
@@ -935,6 +987,7 @@ impl WispApp {
             }
             UiAction::DiffToggleOnlyChanges => {
                 self.tools.diff.options.only_changes = !self.tools.diff.options.only_changes;
+                self.tools.diff.expanded_folds.clear();
                 self.shell.tool_scroll_y = 0.0;
                 self.shell.tool_scroll_x = 0.0;
                 self.tools.diff.recompute();
@@ -944,6 +997,7 @@ impl WispApp {
             UiAction::DiffToggleIgnoreWhitespace => {
                 self.tools.diff.options.ignore_whitespace =
                     !self.tools.diff.options.ignore_whitespace;
+                self.tools.diff.expanded_folds.clear();
                 self.tools.diff.recompute();
                 self.request_redraw();
                 return Ok(());
@@ -960,6 +1014,10 @@ impl WispApp {
             }
             UiAction::DiffToggleViewMode
             | UiAction::DiffToggleWordWrap
+            | UiAction::DiffToggleLanguageMenu
+            | UiAction::DiffOpenFind
+            | UiAction::DiffCloseFind
+            | UiAction::DiffFindStep(_)
             | UiAction::DiffScrollToRatio(_) => {
                 self.shell.apply_local(action);
                 self.request_redraw();

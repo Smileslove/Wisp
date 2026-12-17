@@ -1548,6 +1548,25 @@ pub struct ShellState {
     pub diff_view_mode: crate::DiffViewMode,
     /// Whether long lines in the Diff tool wrap softly within each pane.
     pub diff_word_wrap: bool,
+    /// Split ratio (0.2..=0.8) for the side-by-side Diff divider.
+    pub diff_split_ratio: f32,
+    /// Whether the inline Diff syntax language picker popup is open.
+    pub diff_lang_menu_open: bool,
+    /// Whether the in-Diff find bar (`⌘F`) is open.
+    pub diff_find_open: bool,
+    /// Whether keyboard/IME focus is currently in the in-Diff find input.
+    pub diff_find_focused: bool,
+    /// Active find query string for the Diff tool.
+    pub diff_find_query: String,
+    /// Zero-based index of the active highlighted find match in the Diff tool.
+    pub diff_find_match_index: usize,
+    /// Total find matches counted in the last drawn Diff frame.
+    pub diff_find_match_count: usize,
+    diff_find_reveal: bool,
+    diff_splitter_rect: Rect,
+    diff_body_rect: Rect,
+    diff_splitter_dragging: bool,
+    diff_splitter_last_click: Option<std::time::Instant>,
     /// Vertical scroll offset inside the active Tools workspace.
     pub tool_scroll_y: f32,
     max_tool_scroll_y: f32,
@@ -1642,6 +1661,18 @@ impl ShellState {
             diff_focused_pane: DiffPane::Left,
             diff_view_mode: crate::DiffViewMode::Split,
             diff_word_wrap: true,
+            diff_split_ratio: 0.5,
+            diff_lang_menu_open: false,
+            diff_find_open: false,
+            diff_find_focused: false,
+            diff_find_query: String::new(),
+            diff_find_match_index: 0,
+            diff_find_match_count: 0,
+            diff_find_reveal: false,
+            diff_splitter_rect: Rect::default(),
+            diff_body_rect: Rect::default(),
+            diff_splitter_dragging: false,
+            diff_splitter_last_click: None,
             tool_scroll_y: 0.0,
             max_tool_scroll_y: 0.0,
             tool_scroll_x: 0.0,
@@ -1717,8 +1748,18 @@ impl ShellState {
         self.pointer = next;
 
         if self.settings.open {
-            let drag_changed = self.tab_drag.take().is_some() | self.sidebar_drag.take().is_some();
+            let drag_changed = self.tab_drag.take().is_some()
+                | self.sidebar_drag.take().is_some()
+                | std::mem::take(&mut self.diff_splitter_dragging);
             return pointer_changed || drag_changed;
+        }
+        if self.diff_splitter_dragging && self.diff_body_rect.w > 20.0 {
+            let next_ratio = ((x - self.diff_body_rect.x) / self.diff_body_rect.w).clamp(0.2, 0.8);
+            if (next_ratio - self.diff_split_ratio).abs() > 0.001 {
+                self.diff_split_ratio = next_ratio;
+                return true;
+            }
+            return pointer_changed;
         }
 
         let target = self
@@ -1891,6 +1932,51 @@ impl ShellState {
         self.diff_reveal_hunk = true;
     }
 
+    /// Open and focus the in-Diff find bar.
+    pub fn open_diff_find(&mut self) {
+        self.diff_find_open = true;
+        self.diff_find_focused = true;
+        self.diff_lang_menu_open = false;
+        self.search_focused = false;
+        self.editor_focused = false;
+        self.diff_find_reveal = true;
+    }
+
+    /// Close the in-Diff find bar and return focus to the Diff panes.
+    pub fn close_diff_find(&mut self) {
+        self.diff_find_open = false;
+        self.diff_find_focused = false;
+    }
+
+    /// Step the active in-Diff find match forward (`> 0`) or backward (`< 0`).
+    pub fn step_diff_find(&mut self, delta: isize) {
+        if self.diff_find_match_count == 0 {
+            self.diff_find_match_index = 0;
+            return;
+        }
+        let total = self.diff_find_match_count as isize;
+        let current = (self.diff_find_match_index % self.diff_find_match_count) as isize;
+        self.diff_find_match_index = (current + delta).rem_euclid(total) as usize;
+        self.diff_find_reveal = true;
+    }
+
+    /// Insert text into the in-Diff find query.
+    pub fn diff_find_insert(&mut self, text: &str) {
+        self.diff_find_query.push_str(text);
+        self.diff_find_match_index = 0;
+        self.diff_find_reveal = true;
+    }
+
+    /// Delete the last character from the in-Diff find query.
+    pub fn diff_find_backspace(&mut self) -> bool {
+        let changed = self.diff_find_query.pop().is_some();
+        if changed {
+            self.diff_find_match_index = 0;
+            self.diff_find_reveal = true;
+        }
+        changed
+    }
+
     /// Resolve a pointer press into a semantic application action.
     pub fn pointer_down(&mut self, x: f32, y: f32) -> Option<HitTarget> {
         self.pointer = Some((x, y));
@@ -2016,6 +2102,36 @@ impl ShellState {
             self.sidebar_drag = None;
         }
 
+        if self.diff_lang_menu_open
+            && !matches!(
+                action,
+                Some(HitTarget::DiffToggleLanguageMenu | HitTarget::DiffSelectLanguage(_))
+            )
+        {
+            self.diff_lang_menu_open = false;
+        }
+        if !self.settings.open
+            && self.open_menu.is_none()
+            && self.sidebar_view == SidebarView::Tools
+            && self.active_tool == ToolKind::Diff
+            && self.diff_view_mode == crate::DiffViewMode::Split
+            && !matches!(action, Some(HitTarget::DiffApplyHunk { .. }))
+            && self.diff_splitter_rect.contains(x, y)
+        {
+            let now = std::time::Instant::now();
+            if self
+                .diff_splitter_last_click
+                .is_some_and(|prev| now.duration_since(prev).as_millis() <= 350)
+            {
+                self.diff_split_ratio = 0.5;
+                self.diff_splitter_last_click = None;
+                self.diff_splitter_dragging = false;
+            } else {
+                self.diff_splitter_last_click = Some(now);
+                self.diff_splitter_dragging = true;
+            }
+            return None;
+        }
         if action.is_some_and(is_editor_action) {
             self.editor_focused = true;
             self.search_focused = false;
@@ -2030,6 +2146,7 @@ impl ShellState {
     /// Finish a possible tab or sidebar drag and return a stable workspace-index action.
     pub fn pointer_up(&mut self, x: f32, y: f32) -> Option<HitTarget> {
         let _ = self.pointer_moved(x, y);
+        self.diff_splitter_dragging = false;
         if self.settings.open {
             self.tab_drag = None;
             self.sidebar_drag = None;
@@ -2177,6 +2294,8 @@ impl ShellState {
             }
             HitTarget::DiffFocusPane(pane) | HitTarget::DiffPosition { pane, .. } => {
                 self.diff_focused_pane = pane;
+                self.diff_find_focused = false;
+                self.diff_lang_menu_open = false;
                 self.search_focused = false;
                 self.editor_focused = false;
                 true
@@ -2188,11 +2307,28 @@ impl ShellState {
                 };
                 self.tool_scroll_y = 0.0;
                 self.tool_scroll_x = 0.0;
+                self.diff_lang_menu_open = false;
                 true
             }
             HitTarget::DiffToggleWordWrap => {
                 self.diff_word_wrap = !self.diff_word_wrap;
                 self.tool_scroll_x = 0.0;
+                true
+            }
+            HitTarget::DiffToggleLanguageMenu => {
+                self.diff_lang_menu_open = !self.diff_lang_menu_open;
+                true
+            }
+            HitTarget::DiffOpenFind => {
+                self.open_diff_find();
+                true
+            }
+            HitTarget::DiffCloseFind => {
+                self.close_diff_find();
+                true
+            }
+            HitTarget::DiffFindStep(delta) => {
+                self.step_diff_find(isize::from(delta));
                 true
             }
             HitTarget::DiffScrollToRatio(ratio) => {
@@ -4467,6 +4603,7 @@ impl ShellState {
         self.initialize_language_menu_selection(model);
         let reveal_requested = std::mem::take(&mut self.reveal_caret);
         let diff_reveal_hunk = std::mem::take(&mut self.diff_reveal_hunk);
+        let diff_find_reveal = std::mem::take(&mut self.diff_find_reveal);
         if reveal_requested && !options.word_wrap && self.sidebar_view != SidebarView::Tools {
             self.ensure_caret_visible(renderer, model);
         }
@@ -4477,11 +4614,20 @@ impl ShellState {
         let mut drawn = renderer.draw(|frame| {
             result = Some(draw_shell(frame, &layout, model, self, save_status));
         });
-        if reveal_requested || diff_reveal_hunk {
+        if reveal_requested || diff_reveal_hunk || diff_find_reveal {
             if let Some(ref painted) = result {
                 let mut scroll_changed = false;
                 if diff_reveal_hunk {
                     if let Some(target_y) = painted.diff_active_hunk_scroll_y {
+                        let next_y = target_y.clamp(0.0, painted.max_tool_scroll_y);
+                        if (next_y - self.tool_scroll_y).abs() > f32::EPSILON {
+                            self.tool_scroll_y = next_y;
+                            scroll_changed = true;
+                        }
+                    }
+                }
+                if diff_find_reveal {
+                    if let Some(target_y) = painted.diff_find_active_scroll_y {
                         let next_y = target_y.clamp(0.0, painted.max_tool_scroll_y);
                         if (next_y - self.tool_scroll_y).abs() > f32::EPSILON {
                             self.tool_scroll_y = next_y;
@@ -4574,6 +4720,14 @@ impl ShellState {
             self.max_sidebar_scroll_y = result.max_sidebar_scroll_y;
             self.max_tool_scroll_y = result.max_tool_scroll_y;
             self.max_tool_scroll_x = result.max_tool_scroll_x;
+            self.diff_splitter_rect = result.diff_splitter_rect;
+            self.diff_body_rect = result.diff_body_rect;
+            self.diff_find_match_count = result.diff_find_match_count;
+            if self.diff_find_match_count == 0 {
+                self.diff_find_match_index = 0;
+            } else {
+                self.diff_find_match_index %= self.diff_find_match_count;
+            }
             self.max_update_scroll_y = result.max_update_scroll_y;
             self.update_modal_open = result.update_modal_open;
             if !self.update_modal_open {
@@ -4752,6 +4906,20 @@ impl ShellState {
             && self.last_sidebar_splitter.contains(x, y)
         {
             return CursorKind::ColResize;
+        }
+        if !self.settings.open
+            && self.open_menu.is_none()
+            && self.sidebar_view == SidebarView::Tools
+            && self.active_tool == ToolKind::Diff
+            && self.diff_view_mode == crate::DiffViewMode::Split
+            && (self.diff_splitter_dragging || self.diff_splitter_rect.contains(x, y))
+        {
+            let on_hunk_btn = self.hits.iter().rev().any(|(rect, target)| {
+                rect.contains(x, y) && matches!(target, HitTarget::DiffApplyHunk { .. })
+            });
+            if !on_hunk_btn {
+                return CursorKind::ColResize;
+            }
         }
         let target = self
             .hits

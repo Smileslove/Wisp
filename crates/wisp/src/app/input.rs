@@ -1229,7 +1229,11 @@ impl WispApp {
                 self.run_find_step(true, true)?;
             }
         } else if self.shell.sidebar_view == SidebarView::Tools {
-            self.tools.handle_ime_commit(&self.shell, text);
+            if self.shell.active_tool == wisp_ui::ToolKind::Diff && self.shell.diff_find_focused {
+                self.shell.diff_find_insert(&text);
+            } else {
+                self.tools.handle_ime_commit(&self.shell, text);
+            }
         } else if self.shell.todo_input_is_active() {
             self.shell.todo_input_insert(&text);
         } else if self.shell.search_focused {
@@ -1441,6 +1445,14 @@ impl WispApp {
                 _ => {}
             }
         } else if matches!(logical_key, Key::Named(NamedKey::Escape)) {
+            if self.shell.active_tool == wisp_ui::ToolKind::Diff && self.shell.diff_lang_menu_open {
+                self.shell.diff_lang_menu_open = false;
+                return Ok(());
+            }
+            if self.shell.active_tool == wisp_ui::ToolKind::Diff && self.shell.diff_find_open {
+                self.shell.close_diff_find();
+                return Ok(());
+            }
             self.apply_ui_action(UiAction::ShowNotes)?;
             return Ok(());
         }

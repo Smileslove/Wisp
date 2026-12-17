@@ -424,6 +424,8 @@ pub struct DiffRowView<'a> {
     pub left_highlights: &'a [(usize, usize)],
     /// Character ranges highlighted as changed on the right side.
     pub right_highlights: &'a [(usize, usize)],
+    /// Stable fold identifier when `kind == DiffRowKind::Collapsed`.
+    pub collapsed_id: Option<usize>,
 }
 
 /// Summary statistics and active option flags for the Diff tool header.
@@ -789,12 +791,20 @@ pub trait UiModel {
     fn diff_pane_selection(&self, _pane: crate::DiffPane) -> DiffPaneSelection {
         DiffPaneSelection::default()
     }
-    /// Canonical syntax language hint auto-detected for the Diff tool.
+    /// Canonical syntax language hint effective for the Diff tool.
     fn diff_language(&self) -> &str {
         "text"
     }
+    /// Whether the Diff syntax language was manually selected by the user.
+    fn diff_language_is_manual(&self) -> bool {
+        false
+    }
     /// Row range `(start_row, end_row_exclusive)` of the active navigated diff hunk.
     fn diff_active_hunk_rows(&self) -> Option<(usize, usize)> {
+        None
+    }
+    /// Zero-based hunk index if `row_index` is the first displayed row of a hunk.
+    fn diff_hunk_start_at_row(&self, _row_index: usize) -> Option<usize> {
         None
     }
     /// Read-only state projection for the Text Workbench tool.

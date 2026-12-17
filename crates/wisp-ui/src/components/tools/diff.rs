@@ -8,7 +8,7 @@ use crate::theme::{mix, Palette, BLACK, WHITE};
 use crate::{
     DiffPane, DiffPaneSelection, DiffRowKind, DiffViewMode, HitTarget, Rect, ShellState, UiModel,
 };
-use wisp_syntax::{highlight_line, start_state, Language, MAX_LINE_CHARS};
+use wisp_syntax::{highlight_line, start_state, Language, LineState, MAX_LINE_CHARS};
 
 use super::super::common::{
     centered_baseline, draw_elided, draw_outline, hovered, push_clipped_hit,
@@ -16,11 +16,31 @@ use super::super::common::{
 use super::super::DrawOutput;
 
 const TOOLBAR_HEIGHT: f32 = 40.0;
+const FIND_BAR_HEIGHT: f32 = 34.0;
 const PANE_HEADER_HEIGHT: f32 = 30.0;
 const DIFF_ROW_HEIGHT: f32 = 24.0;
 const GUTTER_WIDTH: f32 = 38.0;
 const SIGN_COL_WIDTH: f32 = 18.0;
 const OVERVIEW_RULER_WIDTH: f32 = 12.0;
+
+const DIFF_LANGUAGE_CHOICES: [(&str, &str); 16] = [
+    ("auto", "自动识别"),
+    ("json", "JSON"),
+    ("rust", "Rust"),
+    ("typescript", "TypeScript"),
+    ("javascript", "JavaScript"),
+    ("python", "Python"),
+    ("go", "Go"),
+    ("sql", "SQL"),
+    ("yaml", "YAML"),
+    ("toml", "TOML"),
+    ("html", "HTML"),
+    ("css", "CSS"),
+    ("bash", "Shell"),
+    ("java", "Java"),
+    ("markdown", "Markdown"),
+    ("text", "Plain Text"),
+];
 
 #[derive(Debug, Clone, Copy)]
 struct DiffPalette {
@@ -132,57 +152,85 @@ pub(super) fn draw_diff_tool(
 
     let diff_lang = Language::from_hint(model.diff_language());
     let has_syntax_lang = !matches!(diff_lang, Language::Text | Language::Unknown);
-    if has_syntax_lang && (summary.left_lines > 0 || summary.right_lines > 0) {
-        let lang_label = diff_lang.display_name();
-        let lw = frame.measure(FontKind::Ui, small_font, lang_label);
+    let lang_is_manual = model.diff_language_is_manual();
+    let lang_badge_rect = {
+        let lang_name = diff_lang.display_name();
+        let lang_label = if lang_is_manual {
+            format!("{lang_name} ▾")
+        } else {
+            format!("自动·{lang_name} ▾")
+        };
+        let lw = frame.measure(FontKind::Ui, small_font, &lang_label);
         let badge_w = lw + metrics.scale(12.0);
-        let badge_h = metrics.scale(20.0);
+        let badge_h = metrics.scale(22.0);
         let badge = Rect::new(
             left_x,
             toolbar.y + (toolbar.h - badge_h) * 0.5,
             badge_w,
             badge_h,
         );
-        frame.rect_clipped(badge, palette.group_bg, RADIUS_ROW, toolbar);
-        draw_outline(frame, badge, palette.separator, RADIUS_ROW, toolbar);
+        let active = state.diff_lang_menu_open || lang_is_manual;
+        let fill = if state.diff_lang_menu_open {
+            palette.selected
+        } else if hovered(state, badge) {
+            palette.hover
+        } else {
+            palette.group_bg
+        };
+        frame.rect_clipped(badge, fill, RADIUS_ROW, toolbar);
+        draw_outline(
+            frame,
+            badge,
+            if active {
+                palette.accent
+            } else {
+                palette.separator
+            },
+            RADIUS_ROW,
+            toolbar,
+        );
         let b_base = centered_baseline(frame, FontKind::Ui, small_font, badge);
         frame.text(
             FontKind::Ui,
             small_font,
             badge.x + metrics.scale(6.0),
             b_base,
-            lang_label,
-            palette.text_muted,
+            &lang_label,
+            if active {
+                palette.accent
+            } else {
+                palette.text_muted
+            },
             badge,
         );
-        left_x = badge.right() + metrics.scale(10.0);
-    }
+        output.hits.push((badge, HitTarget::DiffToggleLanguageMenu));
+        left_x = badge.right() + metrics.scale(8.0);
+        badge
+    };
 
     // Right-aligned toolbar buttons
     let mut right_x = toolbar.right() - pad_x;
     let btn_h = metrics.scale(24.0);
     let btn_y = toolbar.y + (toolbar.h - btn_h) * 0.5;
-    let btn_gap = metrics.scale(6.0);
+    let btn_gap = metrics.scale(5.0);
 
     let view_mode_label = match state.diff_view_mode {
-        DiffViewMode::Split => "统一视图",
-        DiffViewMode::Unified => "并排视图",
+        DiffViewMode::Split => "统一",
+        DiffViewMode::Unified => "并排",
     };
     let buttons = [
         ("清空", false, HitTarget::DiffClearAll),
         ("交换", false, HitTarget::DiffSwap),
-        (
-            "自动换行",
-            state.diff_word_wrap,
-            HitTarget::DiffToggleWordWrap,
-        ),
+        ("Patch", false, HitTarget::DiffCopyPatch),
+        ("格式化", false, HitTarget::DiffFormatBoth),
+        ("换行", state.diff_word_wrap, HitTarget::DiffToggleWordWrap),
         (
             "忽略空白",
             summary.ignore_whitespace,
             HitTarget::DiffToggleIgnoreWhitespace,
         ),
         (
-            "折叠相同",
+            "折叠",
             summary.only_changes,
             HitTarget::DiffToggleOnlyChanges,
         ),
@@ -286,10 +334,15 @@ pub(super) fn draw_diff_tool(
         }
     }
 
-    // 2. Column headers + Overview Ruler reserve
+    // 2. Optional in-Diff Find bar (⌘F) + Column headers + Overview Ruler reserve
+    let find_bar_h = if state.diff_find_open {
+        metrics.scale(FIND_BAR_HEIGHT)
+    } else {
+        0.0
+    };
+    let header_y = toolbar.bottom() + find_bar_h;
     let ruler_w = metrics.scale(OVERVIEW_RULER_WIDTH);
     let content_w = (viewport.w - ruler_w).max(0.0);
-    let header_y = toolbar.bottom();
     let body_y = header_y + pane_header_h;
     let body = Rect::new(
         viewport.x,
@@ -310,8 +363,11 @@ pub(super) fn draw_diff_tool(
     let sign_w = metrics.scale(SIGN_COL_WIDTH);
     let left_sel = model.diff_pane_selection(DiffPane::Left);
     let right_sel = model.diff_pane_selection(DiffPane::Right);
-    let can_show_caret =
-        !state.settings_is_open() && !state.language_menu_is_open() && !state.search_focused;
+    let can_show_caret = !state.settings_is_open()
+        && !state.language_menu_is_open()
+        && !state.search_focused
+        && !state.diff_find_focused
+        && !state.diff_lang_menu_open;
     let left_focused = can_show_caret && state.diff_focused_pane == DiffPane::Left;
     let right_focused = can_show_caret && state.diff_focused_pane == DiffPane::Right;
     let syntax_lang = has_syntax_lang.then_some(diff_lang);
@@ -378,6 +434,35 @@ pub(super) fn draw_diff_tool(
             );
         }
     }
+
+    if state.diff_find_open {
+        let find_bar = Rect::new(viewport.x, toolbar.bottom(), viewport.w, find_bar_h);
+        draw_diff_find_bar(
+            frame,
+            find_bar,
+            small_font,
+            output.diff_find_match_count,
+            state,
+            palette,
+            metrics,
+            output,
+        );
+    }
+
+    if state.diff_lang_menu_open {
+        draw_diff_language_menu(
+            frame,
+            lang_badge_rect,
+            viewport,
+            model.diff_language(),
+            lang_is_manual,
+            small_font,
+            state,
+            palette,
+            metrics,
+            output,
+        );
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -409,7 +494,11 @@ fn draw_split_diff(
     metrics: crate::ShellMetrics,
     output: &mut DrawOutput,
 ) {
-    let split_x = (body.x + body.w * 0.5).floor();
+    let split_ratio = state.diff_split_ratio.clamp(0.2, 0.8);
+    let split_x = (body.x + body.w * split_ratio).floor();
+    output.diff_body_rect = body;
+    output.diff_splitter_rect = Rect::new(split_x - 4.0, header_y, 9.0, body.bottom() - header_y);
+
     let left_header = Rect::new(body.x, header_y, (split_x - body.x).max(0.0), pane_header_h);
     let right_header = Rect::new(
         split_x + 1.0,
@@ -470,7 +559,8 @@ fn draw_split_diff(
         .hits
         .push((right_pane, HitTarget::DiffFocusPane(DiffPane::Right)));
 
-    // Center vertical divider
+    // Center vertical divider (draggable splitter)
+    let splitter_hovered = hovered(state, output.diff_splitter_rect);
     frame.stroke(
         &[Stroke::Line(
             split_x + 0.5,
@@ -478,8 +568,12 @@ fn draw_split_diff(
             split_x + 0.5,
             body.bottom(),
         )],
-        1.0,
-        palette.separator,
+        if splitter_hovered { 2.0 } else { 1.0 },
+        if splitter_hovered {
+            palette.accent
+        } else {
+            palette.separator
+        },
         viewport,
     );
 
@@ -573,13 +667,93 @@ fn draw_split_diff(
             .map(|&top| (top - line_h * 2.0).max(0.0));
     }
 
+    // Count in-Diff find matches and locate the active match scroll position.
+    let find_query = if state.diff_find_open && !state.diff_find_query.is_empty() {
+        Some(state.diff_find_query.to_lowercase())
+    } else {
+        None
+    };
+    let mut row_find_offsets: Vec<(usize, usize)> = Vec::new();
+    if let Some(ref q) = find_query {
+        row_find_offsets.reserve(row_count);
+        let mut total_matches = 0usize;
+        let mut match_scroll_ys: Vec<f32> = Vec::new();
+        for (idx, &row_top) in row_tops.iter().enumerate().take(row_count) {
+            let l_start = total_matches;
+            let Some(row) = model.diff_row(idx) else {
+                row_find_offsets.push((l_start, l_start));
+                continue;
+            };
+            if row.kind != DiffRowKind::Collapsed {
+                if row.left_line.is_some() {
+                    let c = count_case_insensitive_matches(row.left_text, q);
+                    for _ in 0..c {
+                        match_scroll_ys.push((row_top - line_h * 2.0).max(0.0));
+                    }
+                    total_matches += c;
+                }
+                let r_start = total_matches;
+                if row.right_line.is_some() {
+                    let c = count_case_insensitive_matches(row.right_text, q);
+                    for _ in 0..c {
+                        match_scroll_ys.push((row_top - line_h * 2.0).max(0.0));
+                    }
+                    total_matches += c;
+                }
+                row_find_offsets.push((l_start, r_start));
+            } else {
+                row_find_offsets.push((l_start, l_start));
+            }
+        }
+        output.diff_find_match_count = total_matches;
+        if total_matches > 0 {
+            let active_idx = state.diff_find_match_index % total_matches;
+            output.diff_find_active_scroll_y = match_scroll_ys.get(active_idx).copied();
+        }
+    }
+
     let first_row = row_tops
         .partition_point(|&top| top < scroll)
         .saturating_sub(1);
+    let last_visible_row = row_tops
+        .partition_point(|&top| top - scroll <= body.h)
+        .min(row_count);
+
+    // Advance cross-line lexical syntax state independently for left and right sides
+    // up to the last visible row so multi-line comments and strings stay highlighted.
+    let mut left_states: Vec<LineState> = Vec::new();
+    let mut right_states: Vec<LineState> = Vec::new();
+    if let Some(lang) = syntax_lang {
+        left_states.reserve(last_visible_row);
+        right_states.reserve(last_visible_row);
+        let mut l_state = start_state(lang);
+        let mut r_state = start_state(lang);
+        for idx in 0..last_visible_row {
+            left_states.push(l_state);
+            right_states.push(r_state);
+            if let Some(row) = model.diff_row(idx) {
+                if row.kind != DiffRowKind::Collapsed {
+                    if row.left_line.is_some() && row.left_text.len() <= MAX_LINE_CHARS * 4 {
+                        l_state = highlight_line(lang, row.left_text, l_state).next_state;
+                    }
+                    if row.right_line.is_some() && row.right_text.len() <= MAX_LINE_CHARS * 4 {
+                        r_state = highlight_line(lang, row.right_text, r_state).next_state;
+                    }
+                }
+            }
+        }
+    }
+
+    let active_find_idx = if output.diff_find_match_count > 0 {
+        Some(state.diff_find_match_index % output.diff_find_match_count)
+    } else {
+        None
+    };
     let mut painted_caret = false;
+    let mut pending_hunk_buttons: Vec<(usize, f32)> = Vec::new();
 
     frame.within(body, |frame| {
-        for idx in first_row..row_count {
+        for idx in first_row..last_visible_row {
             let y = body.y + row_tops[idx] - scroll;
             if y > body.bottom() {
                 break;
@@ -597,6 +771,7 @@ fn draw_split_diff(
                     frame,
                     Rect::new(body.x, y, body.w, row_h),
                     row.left_text,
+                    row.collapsed_id,
                     small_font,
                     state,
                     palette,
@@ -617,6 +792,10 @@ fn draw_split_diff(
             let hunk_top = is_changed && !prev_changed;
             let hunk_bottom = is_changed && !next_changed;
 
+            if let Some(hunk_idx) = model.diff_hunk_start_at_row(idx) {
+                pending_hunk_buttons.push((hunk_idx, y));
+            }
+
             let l_rect = Rect::new(left_pane.x, y, left_pane.w, row_h);
             let r_rect = Rect::new(right_pane.x, y, right_pane.w, row_h);
             let in_active_hunk =
@@ -629,6 +808,9 @@ fn draw_split_diff(
                 DiffRowKind::Modified => (CellTone::Removed, CellTone::Added),
                 DiffRowKind::Collapsed => (CellTone::Equal, CellTone::Equal),
             };
+            let l_syn_state = left_states.get(idx).copied().unwrap_or_default();
+            let r_syn_state = right_states.get(idx).copied().unwrap_or_default();
+            let (l_find_base, r_find_base) = row_find_offsets.get(idx).copied().unwrap_or((0, 0));
 
             painted_caret |= draw_diff_cell(
                 frame,
@@ -647,6 +829,10 @@ fn draw_split_diff(
                 hunk_top,
                 hunk_bottom,
                 syntax_lang,
+                l_syn_state,
+                find_query.as_deref(),
+                l_find_base,
+                active_find_idx,
                 gutter_w,
                 sign_w,
                 mono_font,
@@ -674,6 +860,10 @@ fn draw_split_diff(
                 hunk_top,
                 hunk_bottom,
                 syntax_lang,
+                r_syn_state,
+                find_query.as_deref(),
+                r_find_base,
+                active_find_idx,
                 gutter_w,
                 sign_w,
                 mono_font,
@@ -683,6 +873,13 @@ fn draw_split_diff(
                 dp,
                 right_pane,
                 output,
+            );
+        }
+
+        // Paint interactive ← / → hunk merge buttons along the center divider
+        for (hunk_idx, y) in pending_hunk_buttons {
+            draw_hunk_merge_buttons(
+                frame, split_x, y, line_h, hunk_idx, small_font, state, palette, body, output,
             );
         }
     });
@@ -747,6 +944,7 @@ struct UnifiedEntry<'a> {
     highlights: &'a [(usize, usize)],
     tone: CellTone,
     collapsed: bool,
+    collapsed_id: Option<usize>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -859,6 +1057,7 @@ fn draw_unified_diff(
                 highlights: &[],
                 tone: CellTone::Equal,
                 collapsed: true,
+                collapsed_id: row.collapsed_id,
             }),
             DiffRowKind::Equal => entries.push(UnifiedEntry {
                 source_idx: idx,
@@ -869,6 +1068,7 @@ fn draw_unified_diff(
                 highlights: &[],
                 tone: CellTone::Equal,
                 collapsed: false,
+                collapsed_id: None,
             }),
             DiffRowKind::Removed => entries.push(UnifiedEntry {
                 source_idx: idx,
@@ -879,6 +1079,7 @@ fn draw_unified_diff(
                 highlights: row.left_highlights,
                 tone: CellTone::Removed,
                 collapsed: false,
+                collapsed_id: None,
             }),
             DiffRowKind::Added => entries.push(UnifiedEntry {
                 source_idx: idx,
@@ -889,6 +1090,7 @@ fn draw_unified_diff(
                 highlights: row.right_highlights,
                 tone: CellTone::Added,
                 collapsed: false,
+                collapsed_id: None,
             }),
             DiffRowKind::Modified => {
                 entries.push(UnifiedEntry {
@@ -900,6 +1102,7 @@ fn draw_unified_diff(
                     highlights: row.left_highlights,
                     tone: CellTone::Removed,
                     collapsed: false,
+                    collapsed_id: None,
                 });
                 entries.push(UnifiedEntry {
                     source_idx: idx,
@@ -910,6 +1113,7 @@ fn draw_unified_diff(
                     highlights: row.right_highlights,
                     tone: CellTone::Added,
                     collapsed: false,
+                    collapsed_id: None,
                 });
             }
         }
@@ -990,12 +1194,87 @@ fn draw_unified_diff(
         }
     }
 
+    let find_query = if state.diff_find_open && !state.diff_find_query.is_empty() {
+        Some(state.diff_find_query.to_lowercase())
+    } else {
+        None
+    };
+    let mut entry_find_offsets: Vec<usize> = Vec::new();
+    if let Some(ref q) = find_query {
+        entry_find_offsets.reserve(entry_count);
+        let mut total_matches = 0usize;
+        let mut match_scroll_ys: Vec<f32> = Vec::new();
+        for (idx, entry) in entries.iter().enumerate() {
+            entry_find_offsets.push(total_matches);
+            if !entry.collapsed {
+                let c = count_case_insensitive_matches(entry.text, q);
+                for _ in 0..c {
+                    match_scroll_ys.push((entry_tops[idx] - line_h * 2.0).max(0.0));
+                }
+                total_matches += c;
+            }
+        }
+        output.diff_find_match_count = total_matches;
+        if total_matches > 0 {
+            let active_idx = state.diff_find_match_index % total_matches;
+            output.diff_find_active_scroll_y = match_scroll_ys.get(active_idx).copied();
+        }
+    }
+
     let first_row = entry_tops
         .partition_point(|&top| top < scroll)
         .saturating_sub(1);
+    let last_visible_row = entry_tops
+        .partition_point(|&top| top - scroll <= body.h)
+        .min(entry_count);
+
+    let mut entry_states: Vec<LineState> = Vec::new();
+    if let Some(lang) = syntax_lang {
+        entry_states.reserve(last_visible_row);
+        let mut l_state = start_state(lang);
+        let mut r_state = start_state(lang);
+        for entry in entries.iter().take(last_visible_row) {
+            if entry.collapsed {
+                entry_states.push(LineState::default());
+                continue;
+            }
+            let st = match entry.tone {
+                CellTone::Removed => {
+                    let s = l_state;
+                    if entry.text.len() <= MAX_LINE_CHARS * 4 {
+                        l_state = highlight_line(lang, entry.text, l_state).next_state;
+                    }
+                    s
+                }
+                CellTone::Added => {
+                    let s = r_state;
+                    if entry.text.len() <= MAX_LINE_CHARS * 4 {
+                        r_state = highlight_line(lang, entry.text, r_state).next_state;
+                    }
+                    s
+                }
+                CellTone::Equal | CellTone::Filler => {
+                    let s = l_state;
+                    if entry.text.len() <= MAX_LINE_CHARS * 4 {
+                        let next_l = highlight_line(lang, entry.text, l_state).next_state;
+                        let next_r = highlight_line(lang, entry.text, r_state).next_state;
+                        l_state = next_l;
+                        r_state = next_r;
+                    }
+                    s
+                }
+            };
+            entry_states.push(st);
+        }
+    }
+    let active_find_idx = if output.diff_find_match_count > 0 {
+        Some(state.diff_find_match_index % output.diff_find_match_count)
+    } else {
+        None
+    };
 
     frame.within(body, |frame| {
-        for idx in first_row..entry_count {
+        for idx in first_row..last_visible_row {
             let y = body.y + entry_tops[idx] - scroll;
             if y > body.bottom() {
                 break;
@@ -1009,7 +1288,15 @@ fn draw_unified_diff(
 
             if entry.collapsed {
                 draw_collapsed_banner(
-                    frame, row_rect, entry.text, small_font, state, palette, body, output,
+                    frame,
+                    row_rect,
+                    entry.text,
+                    entry.collapsed_id,
+                    small_font,
+                    state,
+                    palette,
+                    body,
+                    output,
                 );
                 continue;
             }
@@ -1032,6 +1319,8 @@ fn draw_unified_diff(
                 DiffPane::Left => (left_sel, left_focused, entry.left_line),
                 DiffPane::Right => (right_sel, right_focused, entry.right_line),
             };
+            let syn_state = entry_states.get(idx).copied().unwrap_or_default();
+            let find_base = entry_find_offsets.get(idx).copied().unwrap_or(0);
 
             draw_unified_row(
                 frame,
@@ -1052,6 +1341,10 @@ fn draw_unified_diff(
                 hunk_top,
                 hunk_bottom,
                 syntax_lang,
+                syn_state,
+                find_query.as_deref(),
+                find_base,
+                active_find_idx,
                 gutter_w,
                 sign_w,
                 mono_font,
@@ -1122,6 +1415,7 @@ fn draw_collapsed_banner(
     frame: &mut Painter<'_, '_>,
     banner: Rect,
     label: &str,
+    collapsed_id: Option<usize>,
     small_font: f32,
     state: &ShellState,
     palette: &Palette,
@@ -1168,7 +1462,10 @@ fn draw_collapsed_banner(
         &mut output.hits,
         banner,
         clip,
-        HitTarget::DiffToggleOnlyChanges,
+        match collapsed_id {
+            Some(id) => HitTarget::DiffExpandFold(id),
+            None => HitTarget::DiffToggleOnlyChanges,
+        },
     );
 }
 
@@ -1317,6 +1614,7 @@ fn draw_pane_header(
     for (btn_label, target) in [
         ("清空", HitTarget::DiffClearPane(pane)),
         ("粘贴", HitTarget::DiffPastePane(pane)),
+        ("复制", HitTarget::DiffCopyPane(pane)),
     ] {
         let tw = frame.measure(FontKind::Ui, font, btn_label);
         let bw = tw + metrics.scale(10.0);
@@ -1436,6 +1734,10 @@ fn draw_diff_cell(
     hunk_top: bool,
     hunk_bottom: bool,
     syntax_lang: Option<Language>,
+    syntax_state: LineState,
+    find_query: Option<&str>,
+    find_base_index: usize,
+    active_find_index: Option<usize>,
     gutter_w: f32,
     sign_w: f32,
     mono_font: f32,
@@ -1586,6 +1888,10 @@ fn draw_diff_cell(
         focused,
         is_caret_line,
         syntax_lang,
+        syntax_state,
+        find_query,
+        find_base_index,
+        active_find_index,
         text_x,
         text_clip,
         mono_font,
@@ -1615,6 +1921,10 @@ fn draw_unified_row(
     hunk_top: bool,
     hunk_bottom: bool,
     syntax_lang: Option<Language>,
+    syntax_state: LineState,
+    find_query: Option<&str>,
+    find_base_index: usize,
+    active_find_index: Option<usize>,
     gutter_w: f32,
     sign_w: f32,
     mono_font: f32,
@@ -1763,6 +2073,10 @@ fn draw_unified_row(
         focused,
         is_caret_line,
         syntax_lang,
+        syntax_state,
+        find_query,
+        find_base_index,
+        active_find_index,
         text_x,
         text_clip,
         mono_font,
@@ -1926,6 +2240,10 @@ fn draw_diff_text_body(
     focused: bool,
     is_caret_line: bool,
     syntax_lang: Option<Language>,
+    syntax_state: LineState,
+    find_query: Option<&str>,
+    find_base_index: usize,
+    active_find_index: Option<usize>,
     text_x: f32,
     text_clip: Rect,
     mono_font: f32,
@@ -1954,13 +2272,16 @@ fn draw_diff_text_body(
         if text.is_empty() || text.len() > MAX_LINE_CHARS * 4 || char_count > MAX_LINE_CHARS {
             return None;
         }
-        let highlighted = highlight_line(lang, text, start_state(lang));
+        let highlighted = highlight_line(lang, text, syntax_state);
         if highlighted.truncated || highlighted.tokens.is_empty() {
             None
         } else {
             Some(highlighted.tokens)
         }
     });
+    let find_matches = find_query
+        .map(|q| find_char_match_ranges(text, q))
+        .unwrap_or_default();
 
     let effective_scroll_x = if word_wrap { 0.0 } else { scroll_x };
     let caret_col = selection.caret.column.min(char_count);
@@ -2161,6 +2482,30 @@ fn draw_diff_text_body(
                             seg_clip,
                         );
                     }
+                }
+            }
+        }
+
+        // In-Diff find match highlights (⌘F)
+        if !find_matches.is_empty() {
+            for (local_idx, &(ms, me)) in find_matches.iter().enumerate() {
+                let s = ms.min(char_count).max(seg.char_start);
+                let e = me.min(char_count).min(seg.char_end);
+                if s >= e {
+                    continue;
+                }
+                let is_active = active_find_index == Some(find_base_index + local_idx);
+                let sx = col_x(s);
+                let sw = (col_x(e) - sx).max(4.0);
+                let mr = Rect::new(sx, seg_row.y + 1.5, sw, (seg_row.h - 3.0).max(4.0));
+                let bg = if is_active {
+                    mix(Color::hex(0xF59E0B), palette.editor_bg, 0.55)
+                } else {
+                    mix(Color::hex(0xF59E0B), palette.editor_bg, 0.28)
+                };
+                frame.rect_clipped(mr, bg, 3.0, seg_clip);
+                if is_active {
+                    draw_outline(frame, mr, Color::hex(0xF59E0B), 3.0, seg_clip);
                 }
             }
         }
@@ -2387,6 +2732,301 @@ fn draw_diff_segment_text(
             palette.text,
             text_clip,
         );
+    }
+}
+
+fn count_case_insensitive_matches(text: &str, lower_query: &str) -> usize {
+    find_char_match_ranges(text, lower_query).len()
+}
+
+fn find_char_match_ranges(text: &str, lower_query: &str) -> Vec<(usize, usize)> {
+    let query_chars: Vec<char> = lower_query.chars().collect();
+    if query_chars.is_empty() || text.is_empty() {
+        return Vec::new();
+    }
+    let text_chars: Vec<char> = text
+        .chars()
+        .map(|c| c.to_lowercase().next().unwrap_or(c))
+        .collect();
+    let q_len = query_chars.len();
+    if text_chars.len() < q_len {
+        return Vec::new();
+    }
+    let mut matches = Vec::new();
+    let mut idx = 0usize;
+    while idx + q_len <= text_chars.len() {
+        if text_chars[idx..idx + q_len] == query_chars[..] {
+            matches.push((idx, idx + q_len));
+            idx += q_len;
+        } else {
+            idx += 1;
+        }
+    }
+    matches
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_hunk_merge_buttons(
+    frame: &mut Painter<'_, '_>,
+    split_x: f32,
+    row_y: f32,
+    line_h: f32,
+    hunk_index: usize,
+    small_font: f32,
+    state: &ShellState,
+    palette: &Palette,
+    clip: Rect,
+    output: &mut DrawOutput,
+) {
+    let btn_w = 18.0_f32;
+    let btn_h = (line_h - 4.0).clamp(16.0, 20.0);
+    let btn_y = row_y + (line_h - btn_h) * 0.5;
+
+    // Place both merge buttons side-by-side just left of the center divider so
+    // they never overlap multi-digit line numbers in the right gutter.
+    let right_to_left = Rect::new(split_x - btn_w * 2.0 - 5.0, btn_y, btn_w, btn_h);
+    let left_to_right = Rect::new(split_x - btn_w - 3.0, btn_y, btn_w, btn_h);
+
+    for (rect, glyph, to_right) in [(right_to_left, "←", false), (left_to_right, "→", true)] {
+        let is_hovered = hovered(state, rect);
+        let bg = if is_hovered {
+            palette.accent
+        } else {
+            palette.group_bg
+        };
+        let fg = if is_hovered {
+            WHITE
+        } else {
+            palette.text_muted
+        };
+        frame.rect_clipped(rect, bg, 4.0, clip);
+        draw_outline(
+            frame,
+            rect,
+            if is_hovered {
+                palette.accent
+            } else {
+                palette.separator
+            },
+            4.0,
+            clip,
+        );
+        let gw = frame.measure(FontKind::Ui, small_font, glyph);
+        let base = centered_baseline(frame, FontKind::Ui, small_font, rect);
+        frame.text(
+            FontKind::Ui,
+            small_font,
+            rect.x + (rect.w - gw) * 0.5,
+            base,
+            glyph,
+            fg,
+            clip,
+        );
+        push_clipped_hit(
+            &mut output.hits,
+            rect,
+            clip,
+            HitTarget::DiffApplyHunk {
+                hunk_index,
+                to_right,
+            },
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_diff_find_bar(
+    frame: &mut Painter<'_, '_>,
+    bar: Rect,
+    small_font: f32,
+    match_count: usize,
+    state: &ShellState,
+    palette: &Palette,
+    metrics: crate::ShellMetrics,
+    output: &mut DrawOutput,
+) {
+    frame.rect_clipped(bar, palette.group_bg, 0.0, bar);
+    frame.stroke(
+        &[Stroke::Line(
+            bar.x,
+            bar.bottom() - 0.5,
+            bar.right(),
+            bar.bottom() - 0.5,
+        )],
+        1.0,
+        palette.separator,
+        bar,
+    );
+
+    let pad_x = metrics.scale(14.0);
+    let input_h = metrics.scale(24.0);
+    let input_y = bar.y + (bar.h - input_h) * 0.5;
+    let input_w = (bar.w * 0.42).clamp(metrics.scale(180.0), metrics.scale(340.0));
+    let input_rect = Rect::new(bar.x + pad_x, input_y, input_w, input_h);
+
+    frame.rect_clipped(input_rect, palette.editor_bg, RADIUS_ROW, bar);
+    draw_outline(
+        frame,
+        input_rect,
+        if state.diff_find_focused {
+            palette.accent
+        } else {
+            palette.separator
+        },
+        RADIUS_ROW,
+        bar,
+    );
+    let base_y = centered_baseline(frame, FontKind::Ui, small_font, input_rect);
+    let text_x = input_rect.x + metrics.scale(8.0);
+    let text_clip = Rect::new(
+        text_x,
+        input_rect.y,
+        (input_rect.w - metrics.scale(16.0)).max(0.0),
+        input_rect.h,
+    );
+    if state.diff_find_query.is_empty() {
+        frame.text(
+            FontKind::Ui,
+            small_font,
+            text_x,
+            base_y,
+            "在对比内容中查找…",
+            palette.text_dim,
+            text_clip,
+        );
+    } else {
+        frame.text(
+            FontKind::Ui,
+            small_font,
+            text_x,
+            base_y,
+            &state.diff_find_query,
+            palette.text,
+            text_clip,
+        );
+    }
+    if state.diff_find_focused {
+        let q_w = frame.measure(FontKind::Ui, small_font, &state.diff_find_query);
+        let cx = (text_x + q_w).clamp(text_clip.x, (text_clip.right() - 2.0).max(text_clip.x));
+        let caret = Rect::new(cx, input_rect.y + 4.0, 1.6, (input_rect.h - 8.0).max(6.0));
+        output.caret_rect = Some(caret);
+        if state.caret_visible {
+            frame.rect_clipped(caret, palette.caret, 0.8, text_clip);
+        }
+    }
+    output.hits.push((input_rect, HitTarget::DiffOpenFind));
+
+    // Match counter + prev/next/close buttons
+    let mut x = input_rect.right() + metrics.scale(10.0);
+    let count_label = if state.diff_find_query.is_empty() {
+        String::new()
+    } else if match_count == 0 {
+        "无匹配".to_owned()
+    } else {
+        format!(
+            "{} / {}",
+            (state.diff_find_match_index % match_count) + 1,
+            match_count
+        )
+    };
+    if !count_label.is_empty() {
+        let cw = frame.measure(FontKind::Ui, small_font, &count_label);
+        frame.text(
+            FontKind::Ui,
+            small_font,
+            x,
+            centered_baseline(frame, FontKind::Ui, small_font, bar),
+            &count_label,
+            if match_count == 0 {
+                palette.text_dim
+            } else {
+                palette.text_muted
+            },
+            bar,
+        );
+        x += cw + metrics.scale(10.0);
+    }
+
+    let btn_w = metrics.scale(24.0);
+    for (label, target) in [
+        ("↑", HitTarget::DiffFindStep(-1)),
+        ("↓", HitTarget::DiffFindStep(1)),
+        ("×", HitTarget::DiffCloseFind),
+    ] {
+        let btn = Rect::new(x, input_y, btn_w, input_h);
+        draw_nav_button(
+            frame, btn, label, target, small_font, state, palette, bar, output,
+        );
+        x = btn.right() + metrics.scale(4.0);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_diff_language_menu(
+    frame: &mut Painter<'_, '_>,
+    anchor: Rect,
+    viewport: Rect,
+    active_lang: &str,
+    is_manual: bool,
+    small_font: f32,
+    state: &ShellState,
+    palette: &Palette,
+    metrics: crate::ShellMetrics,
+    output: &mut DrawOutput,
+) {
+    let cols = 2usize;
+    let rows = DIFF_LANGUAGE_CHOICES.len().div_ceil(cols);
+    let cell_w = metrics.scale(116.0);
+    let cell_h = metrics.scale(26.0);
+    let pad = metrics.scale(6.0);
+    let menu_w = cell_w * cols as f32 + pad * 2.0;
+    let menu_h = cell_h * rows as f32 + pad * 2.0;
+    let menu_x = anchor
+        .x
+        .min((viewport.right() - menu_w - 8.0).max(viewport.x + 8.0));
+    let menu_y = anchor.bottom() + 4.0;
+    let menu = Rect::new(menu_x, menu_y, menu_w, menu_h);
+
+    output.overlay_hit_start = output.hits.len();
+    frame.rect_clipped(menu, palette.editor_bg, 8.0, viewport);
+    draw_outline(frame, menu, palette.separator, 8.0, viewport);
+
+    for (idx, &(lang_id, label)) in DIFF_LANGUAGE_CHOICES.iter().enumerate() {
+        let col = idx % cols;
+        let row = idx / cols;
+        let cell = Rect::new(
+            menu.x + pad + col as f32 * cell_w,
+            menu.y + pad + row as f32 * cell_h,
+            cell_w - 2.0,
+            cell_h - 2.0,
+        );
+        let selected = if lang_id == "auto" {
+            !is_manual
+        } else {
+            is_manual && active_lang == lang_id
+        };
+        if selected {
+            frame.rect_clipped(cell, palette.selected, RADIUS_ROW, menu);
+        } else if hovered(state, cell) {
+            frame.rect_clipped(cell, palette.hover, RADIUS_ROW, menu);
+        }
+        let base = centered_baseline(frame, FontKind::Ui, small_font, cell);
+        frame.text(
+            FontKind::Ui,
+            small_font,
+            cell.x + metrics.scale(8.0),
+            base,
+            label,
+            if selected {
+                palette.accent
+            } else {
+                palette.text
+            },
+            cell,
+        );
+        output
+            .hits
+            .push((cell, HitTarget::DiffSelectLanguage(lang_id)));
     }
 }
 
