@@ -1567,6 +1567,8 @@ pub struct ShellState {
     diff_body_rect: Rect,
     diff_splitter_dragging: bool,
     diff_splitter_last_click: Option<std::time::Instant>,
+    /// Whether a dragged OS file is currently hovering over the window for Diff drop.
+    pub diff_drop_hover: bool,
     /// Vertical scroll offset inside the active Tools workspace.
     pub tool_scroll_y: f32,
     max_tool_scroll_y: f32,
@@ -1673,6 +1675,7 @@ impl ShellState {
             diff_body_rect: Rect::default(),
             diff_splitter_dragging: false,
             diff_splitter_last_click: None,
+            diff_drop_hover: false,
             tool_scroll_y: 0.0,
             max_tool_scroll_y: 0.0,
             tool_scroll_x: 0.0,

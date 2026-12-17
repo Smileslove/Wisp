@@ -201,6 +201,7 @@ struct WispApp {
     hotkey_status: Option<String>,
     math_cache: MathBlockCache,
     tools: ToolsController,
+    last_file_drop: Option<(Instant, DiffPane)>,
     updater: Option<UpdateWorker>,
     update_state: UpdateState,
     update_modal_open: bool,
@@ -296,6 +297,7 @@ impl WispApp {
             hotkey_status: None,
             math_cache: HashMap::new(),
             tools: ToolsController::new(),
+            last_file_drop: None,
             updater: None,
             update_state: UpdateState::Idle,
             update_modal_open: show_whats_new,
@@ -469,6 +471,8 @@ impl WispApp {
                 self.tools.diff.options,
                 self.tools.diff.active_hunk,
                 self.tools.diff.manual_language,
+                self.tools.diff.left_label.as_deref(),
+                self.tools.diff.right_label.as_deref(),
                 diff_left_sel,
                 diff_right_sel,
             )
@@ -534,6 +538,66 @@ impl WispApp {
         }
         Ok(())
     }
+    pub(in crate::app) fn handle_dropped_file(&mut self, path: &std::path::Path) {
+        self.shell.diff_drop_hover = false;
+        self.shell.sidebar_view = SidebarView::Tools;
+        self.shell.active_tool = wisp_ui::ToolKind::Diff;
+        self.shell.editor_focused = false;
+        self.shell.search_focused = false;
+
+        let now = Instant::now();
+        let pane = if let Some((prev_at, prev_pane)) = self.last_file_drop {
+            if now.duration_since(prev_at) <= Duration::from_millis(450) {
+                match prev_pane {
+                    DiffPane::Left => DiffPane::Right,
+                    DiffPane::Right => DiffPane::Left,
+                }
+            } else {
+                self.pick_drop_diff_pane()
+            }
+        } else {
+            self.pick_drop_diff_pane()
+        };
+        self.last_file_drop = Some((now, pane));
+
+        match self.tools.diff.load_dropped_path(pane, path) {
+            Ok(_) => {
+                self.shell.diff_focused_pane = pane;
+                self.shell.tool_scroll_y = 0.0;
+                self.shell.tool_scroll_x = 0.0;
+                self.action_error = None;
+                self.reset_caret();
+            }
+            Err(err) => {
+                self.action_error = Some(err);
+            }
+        }
+        self.request_redraw();
+    }
+
+    fn pick_drop_diff_pane(&self) -> DiffPane {
+        if let Some((px, _)) = self.pointer {
+            if let Some(renderer) = self.renderer.as_ref() {
+                let (w, h) = renderer.logical_size();
+                let layout = self.shell.layout(w, h);
+                let vp = layout.editor_viewport;
+                if vp.w > 0.0 && px >= vp.x {
+                    let split_x = vp.x + vp.w * self.shell.diff_split_ratio.clamp(0.2, 0.8);
+                    return if px < split_x {
+                        DiffPane::Left
+                    } else {
+                        DiffPane::Right
+                    };
+                }
+            }
+        }
+        if self.tools.diff.left_editor.get_content().is_empty() {
+            DiffPane::Left
+        } else {
+            DiffPane::Right
+        }
+    }
+
     pub(super) fn maybe_auto_check_updates(&mut self) {
         if !self.session.config.auto_check_updates {
             return;
@@ -1353,6 +1417,24 @@ impl ApplicationHandler<AppEvent> for WispApp {
                 if !occluded {
                     self.request_redraw();
                 }
+                Ok(())
+            }
+            WindowEvent::HoveredFile(_) => {
+                if !self.shell.diff_drop_hover {
+                    self.shell.diff_drop_hover = true;
+                    self.request_redraw();
+                }
+                Ok(())
+            }
+            WindowEvent::HoveredFileCancelled => {
+                if self.shell.diff_drop_hover {
+                    self.shell.diff_drop_hover = false;
+                    self.request_redraw();
+                }
+                Ok(())
+            }
+            WindowEvent::DroppedFile(path) => {
+                self.handle_dropped_file(&path);
                 Ok(())
             }
             _ => Ok(()),

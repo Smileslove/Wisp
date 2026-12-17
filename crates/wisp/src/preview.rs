@@ -121,7 +121,16 @@ pub fn render_preview(options: &PreviewOptions) -> Result<()> {
             anchor: caret,
             caret,
         };
-        view = view.with_diff(&diff_result, diff_options, Some(0), None, sel, sel);
+        view = view.with_diff(
+            &diff_result,
+            diff_options,
+            Some(0),
+            None,
+            None,
+            None,
+            sel,
+            sel,
+        );
     }
     if !shell.draw(&mut renderer, &view, "") {
         bail!("WinC did not produce an offscreen frame");

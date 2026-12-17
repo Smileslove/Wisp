@@ -218,11 +218,16 @@ pub(super) fn draw_diff_tool(
         DiffViewMode::Split => "统一",
         DiffViewMode::Unified => "并排",
     };
-    let buttons = [
+    let mut buttons: Vec<(&str, bool, HitTarget)> = vec![
         ("清空", false, HitTarget::DiffClearAll),
         ("交换", false, HitTarget::DiffSwap),
         ("Patch", false, HitTarget::DiffCopyPatch),
         ("格式化", false, HitTarget::DiffFormatBoth),
+    ];
+    if diff_lang == Language::Json {
+        buttons.push(("键排序", false, HitTarget::DiffSemanticJson));
+    }
+    buttons.extend([
         ("换行", state.diff_word_wrap, HitTarget::DiffToggleWordWrap),
         (
             "忽略空白",
@@ -239,7 +244,7 @@ pub(super) fn draw_diff_tool(
             state.diff_view_mode == DiffViewMode::Unified,
             HitTarget::DiffToggleViewMode,
         ),
-    ];
+    ]);
     for (label, active, target) in buttons {
         let text_w = frame.measure(FontKind::Ui, small_font, label);
         let btn_w = text_w + metrics.scale(12.0);
@@ -449,6 +454,31 @@ pub(super) fn draw_diff_tool(
         );
     }
 
+    if state.diff_drop_hover {
+        let overlay = body.inset(metrics.scale(10.0), metrics.scale(10.0));
+        if overlay.w > 40.0 && overlay.h > 40.0 {
+            frame.rect_clipped(
+                overlay,
+                mix(palette.accent, palette.editor_bg, 0.14),
+                10.0,
+                body,
+            );
+            draw_outline(frame, overlay, palette.accent, 10.0, body);
+            let msg = "松开鼠标载入文件对比（一次拖入两个文件将自动分左右栏）";
+            let mw = frame.measure(FontKind::Ui, metrics.ui_font_size, msg);
+            let base = centered_baseline(frame, FontKind::Ui, metrics.ui_font_size, overlay);
+            frame.text(
+                FontKind::Ui,
+                metrics.ui_font_size,
+                (overlay.x + (overlay.w - mw) * 0.5).max(overlay.x + 12.0),
+                base,
+                msg,
+                palette.accent,
+                overlay,
+            );
+        }
+    }
+
     if state.diff_lang_menu_open {
         draw_diff_language_menu(
             frame,
@@ -507,10 +537,16 @@ fn draw_split_diff(
         pane_header_h,
     );
 
+    let left_title = model
+        .diff_pane_label(DiffPane::Left)
+        .unwrap_or("原文本（左侧）");
+    let right_title = model
+        .diff_pane_label(DiffPane::Right)
+        .unwrap_or("新文本（右侧）");
     draw_pane_header(
         frame,
         left_header,
-        "原文本（左侧）",
+        left_title,
         summary.left_lines,
         state.diff_focused_pane == DiffPane::Left,
         DiffPane::Left,
@@ -522,7 +558,7 @@ fn draw_split_diff(
     draw_pane_header(
         frame,
         right_header,
-        "新文本（右侧）",
+        right_title,
         summary.right_lines,
         state.diff_focused_pane == DiffPane::Right,
         DiffPane::Right,
@@ -1388,9 +1424,9 @@ fn draw_empty_hint(
 ) {
     let hint = if summary.left_lines == 0 && summary.right_lines == 0 {
         if cfg!(target_os = "macos") {
-            "直接输入或按 ⌘V 粘贴文本，点击任意行可编辑并实时对比（Tab 切换左右栏）"
+            "直接输入、按 ⌘V 粘贴，或拖入任意文件实时对比（Tab 切换左右栏）"
         } else {
-            "直接输入或按 Ctrl+V 粘贴文本，点击任意行可编辑并实时对比（Tab 切换左右栏）"
+            "直接输入、按 Ctrl+V 粘贴，或拖入任意文件实时对比（Tab 切换左右栏）"
         }
     } else {
         "当前过滤条件下没有差异行"

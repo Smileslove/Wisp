@@ -807,6 +807,10 @@ pub trait UiModel {
     fn diff_hunk_start_at_row(&self, _row_index: usize) -> Option<usize> {
         None
     }
+    /// Optional custom file/folder title for the left or right Diff pane header.
+    fn diff_pane_label(&self, _pane: crate::DiffPane) -> Option<&str> {
+        None
+    }
     /// Read-only state projection for the Text Workbench tool.
     fn text_tool_view(&self) -> TextToolView<'_> {
         TextToolView::default()

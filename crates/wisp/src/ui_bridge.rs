@@ -94,6 +94,8 @@ pub struct AppView<'a> {
     diff_options: DiffOptions,
     diff_active_hunk: Option<usize>,
     diff_manual_language: Option<&'static str>,
+    diff_left_label: Option<&'a str>,
+    diff_right_label: Option<&'a str>,
     diff_left_selection: DiffPaneSelection,
     diff_right_selection: DiffPaneSelection,
     text_tool_view: TextToolView<'a>,
@@ -152,6 +154,8 @@ impl<'a> AppView<'a> {
             diff_options: DiffOptions::default(),
             diff_active_hunk: None,
             diff_manual_language: None,
+            diff_left_label: None,
+            diff_right_label: None,
             diff_left_selection: DiffPaneSelection::default(),
             diff_right_selection: DiffPaneSelection::default(),
             text_tool_view: TextToolView::default(),
@@ -186,13 +190,16 @@ impl<'a> AppView<'a> {
         self
     }
 
-    /// Attach computed Diff tool rows, options, active hunk, manual language, and editable pane selections.
+    /// Attach computed Diff tool rows, options, active hunk, manual language, pane labels, and editable pane selections.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn with_diff(
         mut self,
         result: &'a DiffResult,
         options: DiffOptions,
         active_hunk: Option<usize>,
         manual_language: Option<&'static str>,
+        left_label: Option<&'a str>,
+        right_label: Option<&'a str>,
         left_selection: DiffPaneSelection,
         right_selection: DiffPaneSelection,
     ) -> Self {
@@ -200,6 +207,8 @@ impl<'a> AppView<'a> {
         self.diff_options = options;
         self.diff_active_hunk = active_hunk;
         self.diff_manual_language = manual_language;
+        self.diff_left_label = left_label;
+        self.diff_right_label = right_label;
         self.diff_left_selection = left_selection;
         self.diff_right_selection = right_selection;
         self
@@ -589,6 +598,13 @@ impl UiModel for AppView<'_> {
             .hunks
             .iter()
             .position(|h| h.row_start == row_index)
+    }
+
+    fn diff_pane_label(&self, pane: DiffPane) -> Option<&str> {
+        match pane {
+            DiffPane::Left => self.diff_left_label,
+            DiffPane::Right => self.diff_right_label,
+        }
     }
 
     fn text_tool_view(&self) -> TextToolView<'_> {

@@ -6,8 +6,36 @@
 //! highlighting.
 
 use std::collections::{BTreeSet, HashMap};
+use std::fs;
+use std::path::Path;
 use wisp_editor::diff::{inline_changes, line_hunks};
 use wisp_syntax::{detect_content, Language, DETECTION_MAX_BYTES};
+
+/// Maximum file size read into memory for Diff loading (16 MiB).
+const MAX_DIFF_FILE_BYTES: u64 = 16 * 1024 * 1024;
+/// Maximum binary bytes rendered in the Hex + ASCII fallback view (4 KiB = 256 rows).
+const MAX_HEX_DUMP_BYTES: usize = 4096;
+
+/// High-level content category detected for a dropped/loaded Diff path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffFileKind {
+    Text,
+    Binary,
+    Image,
+    Directory,
+}
+
+/// File or directory payload prepared for loading into one Diff pane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadedDiffFile {
+    pub display_name: String,
+    pub kind: DiffFileKind,
+    /// Text representation ready for the Diff editor (exact text for UTF-8 files,
+    /// metadata + Hex/ASCII dump for binaries, summary for images/directories).
+    pub text: String,
+    /// Optional syntax language ID inferred from the file extension.
+    pub language_hint: Option<&'static str>,
+}
 
 /// Minimum bigram Dice similarity required to pair a removed and added line as
 /// `Modified` inside a diff hunk instead of showing them separately.
@@ -739,6 +767,240 @@ fn bounded_utf8_prefix(text: &str, max_bytes: usize) -> &str {
     &text[..end]
 }
 
+/// Load any local file or directory path for comparison in the Diff tool.
+///
+/// - Text/code files load their UTF-8 content and infer a language hint.
+/// - Image files return `DiffFileKind::Image` with a metadata summary fallback.
+/// - Directories return `DiffFileKind::Directory` with a top-level summary fallback.
+/// - Arbitrary binary files return `DiffFileKind::Binary` with metadata, SHA-256,
+///   magic-byte file type detection, and a 16-byte-per-row Hex + ASCII dump.
+pub fn load_path_for_diff(path: &Path) -> Result<LoadedDiffFile, String> {
+    let display_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| path.to_string_lossy().into_owned());
+
+    let meta = fs::metadata(path).map_err(|e| format!("无法读取路径 {display_name}: {e}"))?;
+    if meta.is_dir() {
+        return Ok(LoadedDiffFile {
+            display_name,
+            kind: DiffFileKind::Directory,
+            text: format!("[目录] {}", path.display()),
+            language_hint: None,
+        });
+    }
+
+    let ext_lower = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let is_image_ext = matches!(
+        ext_lower.as_str(),
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "ico" | "tif" | "tiff"
+    );
+
+    if meta.len() > MAX_DIFF_FILE_BYTES {
+        let mut buf = vec![0u8; MAX_HEX_DUMP_BYTES];
+        let mut file =
+            fs::File::open(path).map_err(|e| format!("无法打开文件 {display_name}: {e}"))?;
+        let n = std::io::Read::read(&mut file, &mut buf)
+            .map_err(|e| format!("无法读取文件 {display_name}: {e}"))?;
+        buf.truncate(n);
+        let text = format_binary_hex_view(&display_name, &buf, Some(meta.len()));
+        return Ok(LoadedDiffFile {
+            display_name,
+            kind: if is_image_ext {
+                DiffFileKind::Image
+            } else {
+                DiffFileKind::Binary
+            },
+            text,
+            language_hint: None,
+        });
+    }
+
+    let bytes = fs::read(path).map_err(|e| format!("无法读取文件 {display_name}: {e}"))?;
+    if is_image_ext {
+        let text = format_binary_hex_view(&display_name, &bytes, Some(bytes.len() as u64));
+        return Ok(LoadedDiffFile {
+            display_name,
+            kind: DiffFileKind::Image,
+            text,
+            language_hint: None,
+        });
+    }
+
+    let probe_len = bytes.len().min(8192);
+    let looks_binary = bytes[..probe_len].contains(&0);
+    if !looks_binary {
+        if let Ok(utf8) = String::from_utf8(bytes.clone()) {
+            return Ok(LoadedDiffFile {
+                display_name,
+                kind: DiffFileKind::Text,
+                text: utf8,
+                language_hint: language_hint_for_extension(&ext_lower),
+            });
+        }
+    }
+
+    let text = format_binary_hex_view(&display_name, &bytes, Some(bytes.len() as u64));
+    Ok(LoadedDiffFile {
+        display_name,
+        kind: DiffFileKind::Binary,
+        text,
+        language_hint: None,
+    })
+}
+
+/// Normalize JSON / JSONC semantically by recursively sorting object keys and
+/// formatting with consistent 2-space indentation before diffing.
+pub fn normalize_json_semantic(input: &str) -> Result<String, String> {
+    if input.trim().is_empty() {
+        return Err("输入为空".to_owned());
+    }
+    let opts = crate::json_tool::JsonToolOptions {
+        mode: crate::json_tool::JsonToolMode::Format,
+        format_style: crate::json_tool::JsonFormatStyle::Pretty2,
+        sort_keys: true,
+        tolerant_repair: true,
+        ..crate::json_tool::JsonToolOptions::default()
+    };
+    let result = crate::json_tool::evaluate(input, &opts);
+    if let Some(err) = result.error {
+        Err(err)
+    } else {
+        Ok(result.output)
+    }
+}
+
+/// Format metadata + SHA-256 + 16-byte-per-row Hex & ASCII dump for binary files.
+pub fn format_binary_hex_view(
+    display_name: &str,
+    bytes: &[u8],
+    total_size_override: Option<u64>,
+) -> String {
+    let total_size = total_size_override.unwrap_or(bytes.len() as u64);
+    let sha = crate::codec::sha256_hex(bytes);
+    let magic = detect_magic_type(bytes);
+    let mut out = String::with_capacity(bytes.len().min(MAX_HEX_DUMP_BYTES) * 5 + 256);
+    out.push_str(&format!("File:   {display_name}\n"));
+    out.push_str(&format!(
+        "Size:   {} ({} bytes)\n",
+        format_byte_size(total_size),
+        total_size
+    ));
+    out.push_str(&format!("Type:   {magic}\n"));
+    if total_size > bytes.len() as u64 {
+        out.push_str(&format!("SHA256: {sha} (前 {} 字节采样)\n", bytes.len()));
+    } else {
+        out.push_str(&format!("SHA256: {sha}\n"));
+    }
+    out.push_str("----------------------------------------------------------------------------\n");
+
+    let dump_len = bytes.len().min(MAX_HEX_DUMP_BYTES);
+    for (row_idx, chunk) in bytes[..dump_len].chunks(16).enumerate() {
+        let offset = row_idx * 16;
+        out.push_str(&format!("{offset:08X}  "));
+        for i in 0..16 {
+            if i == 8 {
+                out.push(' ');
+            }
+            if let Some(&b) = chunk.get(i) {
+                out.push_str(&format!("{b:02X} "));
+            } else {
+                out.push_str("   ");
+            }
+        }
+        out.push_str(" |");
+        for &b in chunk {
+            let ch = if (0x20..=0x7E).contains(&b) {
+                b as char
+            } else {
+                '.'
+            };
+            out.push(ch);
+        }
+        out.push_str("|\n");
+    }
+    if total_size > dump_len as u64 {
+        out.push_str(&format!(
+            "... 仅展示前 {} 字节 Hex（文件总计 {}）\n",
+            dump_len,
+            format_byte_size(total_size)
+        ));
+    }
+    out
+}
+
+pub fn format_byte_size(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = 1024.0 * 1024.0;
+    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.2} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.2} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.1} KB", b / KB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn detect_magic_type(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "PNG Image"
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        "JPEG Image"
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        "GIF Image"
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "WebP Image"
+    } else if bytes.starts_with(b"%PDF-") {
+        "PDF Document"
+    } else if bytes.starts_with(b"PK\x03\x04") {
+        "ZIP / Archive"
+    } else if bytes.starts_with(&[0x1F, 0x8B]) {
+        "GZIP Archive"
+    } else if bytes.starts_with(b"\x00asm") {
+        "WebAssembly Binary"
+    } else if bytes.starts_with(b"\x7FELF") {
+        "ELF Executable / Library"
+    } else if bytes.starts_with(&[0xCF, 0xFA, 0xED, 0xFE])
+        || bytes.starts_with(&[0xCA, 0xFE, 0xBA, 0xBE])
+    {
+        "Mach-O Binary"
+    } else if bytes.starts_with(b"MZ") {
+        "PE / Windows Executable"
+    } else {
+        "Binary Data"
+    }
+}
+
+fn language_hint_for_extension(ext: &str) -> Option<&'static str> {
+    match ext {
+        "json" | "jsonc" | "jsonl" => Some("json"),
+        "rs" => Some("rust"),
+        "ts" | "tsx" | "mts" | "cts" => Some("typescript"),
+        "js" | "jsx" | "mjs" | "cjs" => Some("javascript"),
+        "py" | "pyi" => Some("python"),
+        "go" => Some("go"),
+        "sql" => Some("sql"),
+        "yaml" | "yml" => Some("yaml"),
+        "toml" => Some("toml"),
+        "html" | "htm" => Some("html"),
+        "css" | "scss" => Some("css"),
+        "sh" | "bash" | "zsh" => Some("bash"),
+        "java" => Some("java"),
+        "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" => Some("cpp"),
+        "md" | "markdown" => Some("markdown"),
+        "xml" | "svg" | "plist" => Some("xml"),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -910,5 +1172,32 @@ mod tests {
         assert!(patch.starts_with("--- a/left\n+++ b/right\n@@ "));
         assert!(patch.contains("-b_old\n+b_new\n"));
         assert!(patch.contains("-d_removed\n"));
+    }
+
+    #[test]
+    fn loads_text_and_binary_files_for_diff_and_normalizes_json_semantically() {
+        let dir = std::env::temp_dir().join(format!("wisp_diff_test_{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let rs_path = dir.join("demo.rs");
+        fs::write(&rs_path, "fn main() {}\n").expect("write rs");
+        let loaded_rs = load_path_for_diff(&rs_path).expect("load rs");
+        assert_eq!(loaded_rs.kind, DiffFileKind::Text);
+        assert_eq!(loaded_rs.display_name, "demo.rs");
+        assert_eq!(loaded_rs.language_hint, Some("rust"));
+        assert_eq!(loaded_rs.text, "fn main() {}\n");
+
+        let bin_path = dir.join("payload.wasm");
+        fs::write(&bin_path, b"\x00asm\x01\x00\x00\x00hello").expect("write bin");
+        let loaded_bin = load_path_for_diff(&bin_path).expect("load bin");
+        assert_eq!(loaded_bin.kind, DiffFileKind::Binary);
+        assert!(loaded_bin.text.contains("WebAssembly Binary"));
+        assert!(loaded_bin.text.contains("SHA256:"));
+        assert!(loaded_bin.text.contains("00000000  00 61 73 6D"));
+
+        let _ = fs::remove_dir_all(&dir);
+
+        let a = normalize_json_semantic(r#"{"b": 2, "a": {"z": 1, "y": 2}}"#).expect("norm a");
+        let b = normalize_json_semantic(r#"{"a":{"y":2,"z":1},"b":2}"#).expect("norm b");
+        assert_eq!(a, b);
     }
 }

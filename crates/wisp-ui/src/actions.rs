@@ -912,6 +912,8 @@ pub enum UiAction {
     DiffClearAll,
     /// Format both Diff panes using the active syntax language before comparing.
     DiffFormatBoth,
+    /// Recursively sort JSON object keys and normalize both Diff panes for semantic comparison.
+    DiffSemanticJson,
     /// Copy a Git-compatible Unified Diff patch to the clipboard.
     DiffCopyPatch,
     /// Apply one diff hunk from left to right (`to_right = true`) or right to left (`false`).

@@ -905,6 +905,7 @@ impl WispApp {
             }
             UiAction::DiffClearPane(pane) => {
                 self.shell.diff_focused_pane = pane;
+                self.tools.diff.clear_pane_meta(pane);
                 self.tools.diff.set_pane_text(pane, String::new());
                 self.tools.diff.recompute();
                 self.reset_caret();
@@ -940,6 +941,13 @@ impl WispApp {
                 self.request_redraw();
                 return Ok(());
             }
+            UiAction::DiffSemanticJson => {
+                if self.tools.diff.semantic_sort_both() {
+                    self.reset_caret();
+                }
+                self.request_redraw();
+                return Ok(());
+            }
             UiAction::DiffApplyHunk {
                 hunk_index,
                 to_right,
@@ -966,6 +974,14 @@ impl WispApp {
                     &mut self.tools.diff.left_editor,
                     &mut self.tools.diff.right_editor,
                 );
+                std::mem::swap(
+                    &mut self.tools.diff.left_label,
+                    &mut self.tools.diff.right_label,
+                );
+                std::mem::swap(
+                    &mut self.tools.diff.left_path,
+                    &mut self.tools.diff.right_path,
+                );
                 self.tools.diff.expanded_folds.clear();
                 self.tools.diff.recompute();
                 self.reset_caret();
@@ -973,6 +989,8 @@ impl WispApp {
                 return Ok(());
             }
             UiAction::DiffClearAll => {
+                self.tools.diff.clear_pane_meta(DiffPane::Left);
+                self.tools.diff.clear_pane_meta(DiffPane::Right);
                 self.tools.diff.set_pane_text(DiffPane::Left, String::new());
                 self.tools
                     .diff

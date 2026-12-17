@@ -4,6 +4,7 @@
 use super::{ToolKeyContext, ToolKeyOutcome};
 use crate::shortcuts::{self, Command};
 use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use winit::keyboard::{Key, NamedKey};
 use wisp_editor::{CharSelection as EditorCharSelection, EditBatch, Editor, TextEdit};
 use wisp_format::{
@@ -11,13 +12,17 @@ use wisp_format::{
     FormatStyle, FormatterRegistry, IndentStyle, LanguageOrigin, LineEnding,
 };
 use wisp_syntax::Language;
-use wisp_tools::diff::{self, DiffOptions, DiffResult};
+use wisp_tools::diff::{self, DiffFileKind, DiffOptions, DiffResult};
 use wisp_ui::{DiffPane, DiffPaneSelection, TextPosition};
 
 /// Self-contained state and operations for the side-by-side Diff tool.
 pub(in crate::app) struct DiffController {
     pub(in crate::app) left_editor: Editor,
     pub(in crate::app) right_editor: Editor,
+    pub(in crate::app) left_label: Option<String>,
+    pub(in crate::app) right_label: Option<String>,
+    pub(in crate::app) left_path: Option<PathBuf>,
+    pub(in crate::app) right_path: Option<PathBuf>,
     pub(in crate::app) options: DiffOptions,
     pub(in crate::app) expanded_folds: BTreeSet<usize>,
     pub(in crate::app) manual_language: Option<&'static str>,
@@ -30,6 +35,10 @@ impl DiffController {
         Self {
             left_editor: Editor::new(),
             right_editor: Editor::new(),
+            left_label: None,
+            right_label: None,
+            left_path: None,
+            right_path: None,
             options: DiffOptions::default(),
             expanded_folds: BTreeSet::new(),
             manual_language: None,
@@ -135,6 +144,69 @@ impl DiffController {
         let left = self.left_editor.get_content();
         let right = self.right_editor.get_content();
         diff::format_unified_patch(&left, &right, self.options)
+    }
+
+    pub(in crate::app) fn clear_pane_meta(&mut self, pane: DiffPane) {
+        match pane {
+            DiffPane::Left => {
+                self.left_label = None;
+                self.left_path = None;
+            }
+            DiffPane::Right => {
+                self.right_label = None;
+                self.right_path = None;
+            }
+        }
+    }
+
+    pub(in crate::app) fn load_dropped_path(
+        &mut self,
+        pane: DiffPane,
+        path: &Path,
+    ) -> Result<DiffFileKind, String> {
+        let loaded = diff::load_path_for_diff(path)?;
+        let kind = loaded.kind;
+        match pane {
+            DiffPane::Left => {
+                self.left_label = Some(loaded.display_name);
+                self.left_path = Some(path.to_path_buf());
+            }
+            DiffPane::Right => {
+                self.right_label = Some(loaded.display_name);
+                self.right_path = Some(path.to_path_buf());
+            }
+        }
+        if let Some(hint) = loaded.language_hint {
+            if self.manual_language.is_none() {
+                self.manual_language = Some(hint);
+            }
+        } else if matches!(kind, DiffFileKind::Binary) {
+            self.manual_language = Some("text");
+        }
+        self.set_pane_text(pane, loaded.text);
+        self.expanded_folds.clear();
+        self.recompute();
+        Ok(kind)
+    }
+
+    pub(in crate::app) fn semantic_sort_both(&mut self) -> bool {
+        let mut any_changed = false;
+        for pane in [DiffPane::Left, DiffPane::Right] {
+            let source = self.editor(pane).get_content();
+            if source.trim().is_empty() {
+                continue;
+            }
+            if let Ok(normalized) = diff::normalize_json_semantic(&source) {
+                if normalized != source {
+                    self.set_pane_text(pane, normalized);
+                    any_changed = true;
+                }
+            }
+        }
+        if any_changed {
+            self.recompute();
+        }
+        any_changed
     }
 
     pub(in crate::app) fn format_both(&mut self, indent_spaces: u8) -> bool {

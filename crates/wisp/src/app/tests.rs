@@ -3404,3 +3404,29 @@ fn switching_between_notes_and_tools_preserves_scroll_positions() -> Result<()> 
     assert!((app.shell.tool_scroll_y - saved_tool_scroll).abs() < 1.0);
     Ok(())
 }
+
+#[test]
+fn dropping_two_files_pairs_left_and_right_and_supports_semantic_json_diff() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut app = offscreen_app(dir.path())?;
+
+    let left_file = dir.path().join("old.json");
+    let right_file = dir.path().join("new.json");
+    std::fs::write(&left_file, r#"{"b": 2, "a": 1}"#)?;
+    std::fs::write(&right_file, r#"{"a": 1, "b": 2}"#)?;
+
+    app.handle_dropped_file(&left_file);
+    app.handle_dropped_file(&right_file);
+    assert_eq!(app.shell.sidebar_view, SidebarView::Tools);
+    assert_eq!(app.shell.active_tool, ToolKind::Diff);
+    assert_eq!(app.tools.diff.left_label.as_deref(), Some("old.json"));
+    assert_eq!(app.tools.diff.right_label.as_deref(), Some("new.json"));
+    assert_eq!(app.tools.diff.result.modified_count, 1);
+
+    // Semantic JSON key sorting eliminates key-order-only noise
+    app.apply_ui_action(UiAction::DiffSemanticJson)?;
+    assert_eq!(app.tools.diff.result.modified_count, 0);
+    assert_eq!(app.tools.diff.result.added_count, 0);
+    assert_eq!(app.tools.diff.result.removed_count, 0);
+    Ok(())
+}
