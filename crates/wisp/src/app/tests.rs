@@ -3359,3 +3359,48 @@ fn pinned_tabs_search_history_and_markdown_table_sort_work_end_to_end() -> Resul
 
     Ok(())
 }
+
+#[test]
+fn switching_between_notes_and_tools_preserves_scroll_positions() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut app = offscreen_app(dir.path())?;
+    let long_note = (1..=120)
+        .map(|i| format!("note line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.session.model.insert(long_note)?;
+    app.redraw()?;
+
+    app.shell.scroll_y = 260.0;
+    app.redraw()?;
+    let saved_note_scroll = app.shell.scroll_y;
+    assert!(saved_note_scroll >= 250.0);
+
+    // Switch to Tools -> Diff, draw, and scroll inside Diff
+    app.apply_ui_action(UiAction::ShowTools)?;
+    let long_diff = (1..=120)
+        .map(|i| format!("diff line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.tools
+        .diff
+        .set_pane_text(DiffPane::Left, long_diff.clone());
+    app.tools.diff.set_pane_text(DiffPane::Right, long_diff);
+    app.tools.diff.recompute();
+    app.redraw()?;
+    app.shell.tool_scroll_y = 180.0;
+    app.redraw()?;
+    let saved_tool_scroll = app.shell.tool_scroll_y;
+    assert!(saved_tool_scroll >= 170.0);
+
+    // Switch back to Notes: previous note scroll position must be preserved
+    app.apply_ui_action(UiAction::ShowNotes)?;
+    app.redraw()?;
+    assert!((app.shell.scroll_y - saved_note_scroll).abs() < 1.0);
+
+    // Switch back to Tools: previous Diff scroll position must also be preserved
+    app.apply_ui_action(UiAction::ShowTools)?;
+    app.redraw()?;
+    assert!((app.shell.tool_scroll_y - saved_tool_scroll).abs() < 1.0);
+    Ok(())
+}

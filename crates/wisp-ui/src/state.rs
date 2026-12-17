@@ -4715,11 +4715,14 @@ impl ShellState {
             self.hits = result.hits;
             self.tab_slots = result.tab_slots;
             self.sidebar_slots = result.sidebar_slots;
-            self.max_scroll_y = result.max_scroll_y;
-            self.max_scroll_x = result.max_scroll_x;
             self.max_sidebar_scroll_y = result.max_sidebar_scroll_y;
-            self.max_tool_scroll_y = result.max_tool_scroll_y;
-            self.max_tool_scroll_x = result.max_tool_scroll_x;
+            if self.sidebar_view == SidebarView::Tools {
+                self.max_tool_scroll_y = result.max_tool_scroll_y;
+                self.max_tool_scroll_x = result.max_tool_scroll_x;
+            } else {
+                self.max_scroll_y = result.max_scroll_y;
+                self.max_scroll_x = result.max_scroll_x;
+            }
             self.diff_splitter_rect = result.diff_splitter_rect;
             self.diff_body_rect = result.diff_body_rect;
             self.diff_find_match_count = result.diff_find_match_count;
@@ -4745,11 +4748,14 @@ impl ShellState {
             );
             self.caret_rect = result.caret_rect;
             self.overlay_hit_start = result.overlay_hit_start;
-            self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y);
-            self.scroll_x = self.scroll_x.clamp(0.0, self.max_scroll_x);
             self.sidebar_scroll_y = self.sidebar_scroll_y.clamp(0.0, self.max_sidebar_scroll_y);
-            self.tool_scroll_y = self.tool_scroll_y.clamp(0.0, self.max_tool_scroll_y);
-            self.tool_scroll_x = self.tool_scroll_x.clamp(0.0, self.max_tool_scroll_x);
+            if self.sidebar_view == SidebarView::Tools {
+                self.tool_scroll_y = self.tool_scroll_y.clamp(0.0, self.max_tool_scroll_y);
+                self.tool_scroll_x = self.tool_scroll_x.clamp(0.0, self.max_tool_scroll_x);
+            } else {
+                self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y);
+                self.scroll_x = self.scroll_x.clamp(0.0, self.max_scroll_x);
+            }
             self.update_scroll_y = self.update_scroll_y.clamp(0.0, self.max_update_scroll_y);
             self.settings.scroll_y = self
                 .settings
