@@ -7,7 +7,8 @@ use crate::layout::{Layout, RADIUS_ROW};
 use crate::theme::{mix, Palette, BLACK, WHITE};
 use crate::{
     DiffImageCompareView, DiffImageMode, DiffImagePaneView, DiffPane, DiffPaneSelection,
-    DiffRowKind, DiffViewMode, HitTarget, Rect, ShellState, UiModel,
+    DiffRowKind, DiffViewMode, FolderDiffStatus, FolderDiffSummaryView, HitTarget, Rect,
+    ShellState, UiModel,
 };
 use wisp_syntax::{highlight_line, start_state, Language, LineState, MAX_LINE_CHARS};
 
@@ -81,6 +82,10 @@ pub(super) fn draw_diff_tool(
     palette: &Palette,
     output: &mut DrawOutput,
 ) {
+    if let Some(folder) = model.diff_folder_summary() {
+        draw_folder_diff_tool(frame, layout, model, folder, state, palette, output);
+        return;
+    }
     if let Some(img_compare) = model.diff_image_compare() {
         if img_compare.left.is_some() || img_compare.right.is_some() {
             draw_image_diff_tool(frame, layout, model, img_compare, state, palette, output);
@@ -113,6 +118,12 @@ pub(super) fn draw_diff_tool(
     let pad_x = metrics.scale(14.0);
     let mut left_x = toolbar.x + pad_x;
     let base_y = centered_baseline(frame, FontKind::Ui, small_font, toolbar);
+
+    if model.diff_can_return_to_folder() {
+        left_x = draw_return_to_folder_btn(
+            frame, toolbar, left_x, small_font, state, palette, metrics, output,
+        );
+    }
 
     if summary.left_lines == 0 && summary.right_lines == 0 {
         frame.text(
@@ -3074,6 +3085,338 @@ fn draw_diff_language_menu(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn draw_return_to_folder_btn(
+    frame: &mut Painter<'_, '_>,
+    toolbar: Rect,
+    left_x: f32,
+    small_font: f32,
+    state: &ShellState,
+    palette: &Palette,
+    metrics: crate::ShellMetrics,
+    output: &mut DrawOutput,
+) -> f32 {
+    let label = "← 返回目录";
+    let tw = frame.measure(FontKind::Ui, small_font, label);
+    let bw = tw + metrics.scale(12.0);
+    let bh = metrics.scale(24.0);
+    let btn = Rect::new(left_x, toolbar.y + (toolbar.h - bh) * 0.5, bw, bh);
+    let is_hovered = hovered(state, btn);
+    frame.rect_clipped(
+        btn,
+        if is_hovered {
+            palette.hover
+        } else {
+            palette.group_bg
+        },
+        RADIUS_ROW,
+        toolbar,
+    );
+    draw_outline(frame, btn, palette.accent, RADIUS_ROW, toolbar);
+    let base = centered_baseline(frame, FontKind::Ui, small_font, btn);
+    frame.text(
+        FontKind::Ui,
+        small_font,
+        btn.x + metrics.scale(6.0),
+        base,
+        label,
+        palette.accent,
+        btn,
+    );
+    output.hits.push((btn, HitTarget::DiffReturnToFolder));
+    btn.right() + metrics.scale(10.0)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_folder_diff_tool(
+    frame: &mut Painter<'_, '_>,
+    layout: &Layout,
+    model: &dyn UiModel,
+    folder: FolderDiffSummaryView<'_>,
+    state: &ShellState,
+    palette: &Palette,
+    output: &mut DrawOutput,
+) {
+    let viewport = layout.editor_viewport;
+    let metrics = layout.metrics;
+    let summary = model.diff_summary();
+    let dp = diff_palette(palette);
+    let toolbar_h = metrics.scale(TOOLBAR_HEIGHT);
+    let pane_header_h = metrics.scale(PANE_HEADER_HEIGHT);
+    let small_font = metrics.ui_font_small;
+
+    // 1. Top folder-diff toolbar
+    let toolbar = Rect::new(viewport.x, viewport.y, viewport.w, toolbar_h);
+    frame.rect_clipped(toolbar, palette.editor_bg, 0.0, viewport);
+    frame.stroke(
+        &[Stroke::Line(
+            toolbar.x,
+            toolbar.bottom() - 0.5,
+            toolbar.right(),
+            toolbar.bottom() - 0.5,
+        )],
+        1.0,
+        palette.separator,
+        viewport,
+    );
+
+    let pad_x = metrics.scale(14.0);
+    let mut left_x = toolbar.x + pad_x;
+    let base_y = centered_baseline(frame, FontKind::Ui, small_font, toolbar);
+    for (text, color) in [
+        (format!("+{} 仅右侧", folder.only_right), dp.add_sign),
+        (format!("-{} 仅左侧", folder.only_left), dp.del_sign),
+        (format!("~{} 修改", folder.modified), dp.mod_accent),
+        (format!("={} 相同", folder.equal), palette.text_dim),
+    ] {
+        let w = frame.measure(FontKind::Ui, small_font, &text);
+        frame.text(
+            FontKind::Ui,
+            small_font,
+            left_x,
+            base_y,
+            &text,
+            color,
+            toolbar,
+        );
+        left_x += w + metrics.scale(10.0);
+    }
+    if folder.truncated {
+        let note = "（文件过多，已截断至 5000）";
+        frame.text(
+            FontKind::Ui,
+            small_font,
+            left_x,
+            base_y,
+            note,
+            palette.text_dim,
+            toolbar,
+        );
+    }
+
+    let mut right_x = toolbar.right() - pad_x;
+    let btn_h = metrics.scale(24.0);
+    let btn_y = toolbar.y + (toolbar.h - btn_h) * 0.5;
+    let btn_gap = metrics.scale(5.0);
+    for (label, active, target) in [
+        ("清空", false, HitTarget::DiffClearAll),
+        ("交换", false, HitTarget::DiffSwap),
+        (
+            "只看差异",
+            summary.only_changes,
+            HitTarget::DiffToggleOnlyChanges,
+        ),
+    ] {
+        let tw = frame.measure(FontKind::Ui, small_font, label);
+        let bw = tw + metrics.scale(12.0);
+        if right_x - bw < left_x + metrics.scale(8.0) {
+            break;
+        }
+        let btn = Rect::new(right_x - bw, btn_y, bw, btn_h);
+        let is_hovered = hovered(state, btn);
+        let fill = if active {
+            palette.selected
+        } else if is_hovered {
+            palette.hover
+        } else {
+            palette.group_bg
+        };
+        frame.rect_clipped(btn, fill, RADIUS_ROW, toolbar);
+        draw_outline(
+            frame,
+            btn,
+            if active {
+                palette.accent
+            } else {
+                palette.separator
+            },
+            RADIUS_ROW,
+            toolbar,
+        );
+        let b_base = centered_baseline(frame, FontKind::Ui, small_font, btn);
+        frame.text(
+            FontKind::Ui,
+            small_font,
+            btn.x + metrics.scale(6.0),
+            b_base,
+            label,
+            if active {
+                palette.accent
+            } else {
+                palette.text_muted
+            },
+            btn,
+        );
+        output.hits.push((btn, target));
+        right_x = btn.x - btn_gap;
+    }
+
+    // 2. Folder root header strip
+    let header = Rect::new(viewport.x, toolbar.bottom(), viewport.w, pane_header_h);
+    frame.rect_clipped(header, palette.group_bg, 0.0, header);
+    let h_base = centered_baseline(frame, FontKind::Ui, small_font, header);
+    let title = format!(
+        "目录对比：{}  ↔  {}  ·  点击任意文件查看详细差异",
+        folder.left_root, folder.right_root
+    );
+    draw_elided(
+        frame,
+        FontKind::Ui,
+        small_font,
+        header.x + pad_x,
+        h_base,
+        &title,
+        (header.w - pad_x * 2.0).max(0.0),
+        palette.text_muted,
+        header,
+    );
+    frame.stroke(
+        &[Stroke::Line(
+            header.x,
+            header.bottom() - 0.5,
+            header.right(),
+            header.bottom() - 0.5,
+        )],
+        1.0,
+        palette.separator,
+        viewport,
+    );
+
+    // 3. Scrollable file comparison list
+    let body = Rect::new(
+        viewport.x,
+        header.bottom(),
+        viewport.w,
+        (viewport.bottom() - header.bottom()).max(0.0),
+    );
+    let mut visible_indices = Vec::with_capacity(folder.entry_count);
+    for idx in 0..folder.entry_count {
+        if let Some(entry) = model.diff_folder_entry(idx) {
+            if !summary.only_changes || entry.status != FolderDiffStatus::Equal {
+                visible_indices.push(idx);
+            }
+        }
+    }
+
+    let row_h = metrics.scale(28.0);
+    let total_h = visible_indices.len() as f32 * row_h + metrics.scale(16.0);
+    output.max_tool_scroll_y = (total_h - body.h).max(0.0);
+    output.max_tool_scroll_x = 0.0;
+    let scroll = state.tool_scroll_y.clamp(0.0, output.max_tool_scroll_y);
+
+    if visible_indices.is_empty() {
+        let msg = "两个目录内容完全一致";
+        let mw = frame.measure(FontKind::Ui, metrics.ui_font_size, msg);
+        let base = centered_baseline(frame, FontKind::Ui, metrics.ui_font_size, body);
+        frame.text(
+            FontKind::Ui,
+            metrics.ui_font_size,
+            (body.x + (body.w - mw) * 0.5).max(body.x + 12.0),
+            base,
+            msg,
+            palette.text_dim,
+            body,
+        );
+        return;
+    }
+
+    let first = (scroll / row_h).floor().max(0.0) as usize;
+    let count = (body.h / row_h).ceil().max(1.0) as usize + 2;
+    let last = (first + count).min(visible_indices.len());
+    let mono_font = model.options().font_size.clamp(11, 16) as f32;
+
+    frame.within(body, |frame| {
+        for (vis_idx, &entry_idx) in visible_indices.iter().enumerate().take(last).skip(first) {
+            let Some(entry) = model.diff_folder_entry(entry_idx) else {
+                continue;
+            };
+            let y = body.y + vis_idx as f32 * row_h - scroll;
+            let row_rect = Rect::new(body.x, y, body.w, row_h);
+            let is_hovered = hovered(state, row_rect);
+
+            let (badge, badge_color, row_tint) = match entry.status {
+                FolderDiffStatus::OnlyRight => ("+", dp.add_sign, Some(dp.add_row_bg)),
+                FolderDiffStatus::OnlyLeft => ("-", dp.del_sign, Some(dp.del_row_bg)),
+                FolderDiffStatus::Modified => ("~", dp.mod_accent, None),
+                FolderDiffStatus::Equal => ("=", palette.text_dim, None),
+            };
+            if is_hovered {
+                frame.rect_clipped(row_rect, palette.hover, 0.0, body);
+            } else if let Some(bg) = row_tint {
+                frame.rect_clipped(row_rect, bg, 0.0, body);
+            }
+            frame.stroke(
+                &[Stroke::Line(
+                    row_rect.x,
+                    row_rect.bottom() - 0.5,
+                    row_rect.right(),
+                    row_rect.bottom() - 0.5,
+                )],
+                1.0,
+                mix(palette.separator, palette.editor_bg, 0.45),
+                body,
+            );
+
+            let r_base = centered_baseline(frame, FontKind::Mono, mono_font, row_rect);
+            frame.text(
+                FontKind::Mono,
+                mono_font,
+                row_rect.x + pad_x,
+                r_base,
+                badge,
+                badge_color,
+                body,
+            );
+
+            let size_label = match (entry.left_size, entry.right_size) {
+                (Some(l), Some(r)) if l == r => format_compact_bytes(l),
+                (Some(l), Some(r)) => {
+                    format!("{} → {}", format_compact_bytes(l), format_compact_bytes(r))
+                }
+                (Some(l), None) => format!("{} → —", format_compact_bytes(l)),
+                (None, Some(r)) => format!("— → {}", format_compact_bytes(r)),
+                (None, None) => String::new(),
+            };
+            let size_w = frame.measure(FontKind::Ui, small_font, &size_label);
+            let size_x = (row_rect.right() - pad_x - size_w).max(row_rect.x + pad_x + 120.0);
+            let path_x = row_rect.x + pad_x + metrics.scale(22.0);
+            let path_max_w = (size_x - path_x - metrics.scale(16.0)).max(20.0);
+            draw_elided(
+                frame,
+                FontKind::Mono,
+                mono_font,
+                path_x,
+                r_base,
+                entry.relative_path,
+                path_max_w,
+                if entry.status == FolderDiffStatus::Equal {
+                    palette.text_muted
+                } else {
+                    palette.text
+                },
+                body,
+            );
+            let s_base = centered_baseline(frame, FontKind::Ui, small_font, row_rect);
+            frame.text(
+                FontKind::Ui,
+                small_font,
+                size_x,
+                s_base,
+                &size_label,
+                palette.text_dim,
+                body,
+            );
+
+            push_clipped_hit(
+                &mut output.hits,
+                row_rect,
+                body,
+                HitTarget::DiffOpenFolderEntry(entry.index),
+            );
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
 fn draw_image_diff_tool(
     frame: &mut Painter<'_, '_>,
     layout: &Layout,
@@ -3108,6 +3451,12 @@ fn draw_image_diff_tool(
     let pad_x = metrics.scale(14.0);
     let mut left_x = toolbar.x + pad_x;
     let base_y = centered_baseline(frame, FontKind::Ui, small_font, toolbar);
+
+    if model.diff_can_return_to_folder() {
+        left_x = draw_return_to_folder_btn(
+            frame, toolbar, left_x, small_font, state, palette, metrics, output,
+        );
+    }
 
     let (status_text, status_color) = if img.left.is_some() && img.right.is_some() {
         if img.changed_pixels == 0 && img.dimensions_match {

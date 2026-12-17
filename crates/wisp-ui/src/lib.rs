@@ -48,9 +48,9 @@ pub use theme::{AppearanceMode, ThemeMode};
 pub use view::{
     BlockView, CodecToolView, DiffImageCompareView, DiffImagePaneView, DiffPaneSelection,
     DiffRowKind, DiffRowView, DiffSummaryView, DocumentView, EditorOptions, EditorView,
-    IndentStyle, JsonToolView, JwtToolView, LineEnding, RegexHighlightView, RegexToolView,
-    SearchResultView, SelectionView, ShortcutView, SyntaxLine, TextLines, TextPosition,
-    TextToolView, TimeToolView, TodoBlockView, TodoItemView, TypographyOptions, UiModel,
-    UpdateView, UrlToolView, WindowOptions,
+    FolderDiffEntryView, FolderDiffStatus, FolderDiffSummaryView, IndentStyle, JsonToolView,
+    JwtToolView, LineEnding, RegexHighlightView, RegexToolView, SearchResultView, SelectionView,
+    ShortcutView, SyntaxLine, TextLines, TextPosition, TextToolView, TimeToolView, TodoBlockView,
+    TodoItemView, TypographyOptions, UiModel, UpdateView, UrlToolView, WindowOptions,
 };
 pub use window::{configure_accessory_app, set_app_icon_style, set_dock_icon_visible, Window};

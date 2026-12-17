@@ -955,6 +955,10 @@ pub enum UiAction {
     DiffToggleWordWrap,
     /// Switch image comparison presentation mode (`SideBySide` / `Slider` / `PixelDiff`).
     DiffSetImageMode(DiffImageMode),
+    /// Drill down into one file entry from a folder diff comparison.
+    DiffOpenFolderEntry(usize),
+    /// Return from a drilled-down file diff back to the active folder diff list.
+    DiffReturnToFolder,
     /// Open or focus the in-Diff find bar (`⌘F`).
     DiffOpenFind,
     /// Close the in-Diff find bar.

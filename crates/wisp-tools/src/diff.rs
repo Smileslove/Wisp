@@ -5,7 +5,7 @@
 //! optional whitespace normalization, and automatic language detection for syntax
 //! highlighting.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::Path;
 use wisp_editor::diff::{inline_changes, line_hunks};
@@ -15,6 +15,180 @@ use wisp_syntax::{detect_content, Language, DETECTION_MAX_BYTES};
 const MAX_DIFF_FILE_BYTES: u64 = 16 * 1024 * 1024;
 /// Maximum binary bytes rendered in the Hex + ASCII fallback view (4 KiB = 256 rows).
 const MAX_HEX_DUMP_BYTES: usize = 4096;
+/// Maximum files scanned per side during recursive folder comparison.
+const MAX_FOLDER_SCAN_FILES: usize = 5000;
+
+/// Comparison status of one relative file path in a folder diff.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FolderDiffStatus {
+    OnlyLeft,
+    OnlyRight,
+    Modified,
+    Equal,
+}
+
+/// One compared relative file entry inside a recursive folder diff.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderDiffEntry {
+    pub relative_path: String,
+    pub status: FolderDiffStatus,
+    pub left_size: Option<u64>,
+    pub right_size: Option<u64>,
+}
+
+/// Complete computed folder comparison result.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FolderDiffResult {
+    pub left_root: String,
+    pub right_root: String,
+    pub entries: Vec<FolderDiffEntry>,
+    pub only_left: usize,
+    pub only_right: usize,
+    pub modified: usize,
+    pub equal: usize,
+    pub truncated: bool,
+}
+
+/// Recursively compare two directories by relative path, file size, and SHA-256 content hash.
+pub fn compute_folder_diff(left_dir: &Path, right_dir: &Path) -> Result<FolderDiffResult, String> {
+    let mut left_files: BTreeMap<String, u64> = BTreeMap::new();
+    let mut right_files: BTreeMap<String, u64> = BTreeMap::new();
+    let mut truncated = false;
+    collect_dir_files(left_dir, left_dir, &mut left_files, &mut truncated)?;
+    collect_dir_files(right_dir, right_dir, &mut right_files, &mut truncated)?;
+
+    let all_paths: BTreeSet<String> = left_files
+        .keys()
+        .chain(right_files.keys())
+        .cloned()
+        .collect();
+
+    let mut entries = Vec::with_capacity(all_paths.len());
+    let mut only_left = 0usize;
+    let mut only_right = 0usize;
+    let mut modified = 0usize;
+    let mut equal = 0usize;
+
+    for rel in all_paths {
+        match (
+            left_files.get(&rel).copied(),
+            right_files.get(&rel).copied(),
+        ) {
+            (Some(ls), None) => {
+                only_left += 1;
+                entries.push(FolderDiffEntry {
+                    relative_path: rel,
+                    status: FolderDiffStatus::OnlyLeft,
+                    left_size: Some(ls),
+                    right_size: None,
+                });
+            }
+            (None, Some(rs)) => {
+                only_right += 1;
+                entries.push(FolderDiffEntry {
+                    relative_path: rel,
+                    status: FolderDiffStatus::OnlyRight,
+                    left_size: None,
+                    right_size: Some(rs),
+                });
+            }
+            (Some(ls), Some(rs)) => {
+                let same = if ls != rs {
+                    false
+                } else {
+                    files_have_identical_content(&left_dir.join(&rel), &right_dir.join(&rel))
+                };
+                if same {
+                    equal += 1;
+                    entries.push(FolderDiffEntry {
+                        relative_path: rel,
+                        status: FolderDiffStatus::Equal,
+                        left_size: Some(ls),
+                        right_size: Some(rs),
+                    });
+                } else {
+                    modified += 1;
+                    entries.push(FolderDiffEntry {
+                        relative_path: rel,
+                        status: FolderDiffStatus::Modified,
+                        left_size: Some(ls),
+                        right_size: Some(rs),
+                    });
+                }
+            }
+            (None, None) => {}
+        }
+    }
+
+    let label = |p: &Path| {
+        p.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| p.to_string_lossy().into_owned())
+    };
+
+    Ok(FolderDiffResult {
+        left_root: label(left_dir),
+        right_root: label(right_dir),
+        entries,
+        only_left,
+        only_right,
+        modified,
+        equal,
+        truncated,
+    })
+}
+
+fn should_skip_folder_entry(name: &str) -> bool {
+    matches!(
+        name,
+        ".git" | "target" | "node_modules" | ".DS_Store" | "__pycache__" | ".svn" | ".hg"
+    )
+}
+
+fn collect_dir_files(
+    root: &Path,
+    current: &Path,
+    out: &mut BTreeMap<String, u64>,
+    truncated: &mut bool,
+) -> Result<(), String> {
+    if out.len() >= MAX_FOLDER_SCAN_FILES {
+        *truncated = true;
+        return Ok(());
+    }
+    let read_dir =
+        fs::read_dir(current).map_err(|e| format!("无法读取目录 {}: {e}", current.display()))?;
+    for entry in read_dir.flatten() {
+        if out.len() >= MAX_FOLDER_SCAN_FILES {
+            *truncated = true;
+            break;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if should_skip_folder_entry(&name) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if meta.is_dir() {
+            collect_dir_files(root, &path, out, truncated)?;
+        } else if meta.is_file() {
+            if let Ok(rel) = path.strip_prefix(root) {
+                let normalized = rel.to_string_lossy().replace('\\', "/");
+                out.insert(normalized, meta.len());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn files_have_identical_content(a: &Path, b: &Path) -> bool {
+    let (Ok(ba), Ok(bb)) = (fs::read(a), fs::read(b)) else {
+        return false;
+    };
+    ba == bb
+}
 
 /// Decoded RGBA image buffer held for multimodal image comparison.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1339,5 +1513,33 @@ mod tests {
         assert_eq!(diff.total_pixels, 4);
         assert!((diff.diff_percent - 25.0).abs() < 0.01);
         assert_eq!(diff.diff_rgba.len(), 16);
+    }
+
+    #[test]
+    fn computes_recursive_folder_diff_and_skips_noise_dirs() {
+        let base = std::env::temp_dir().join(format!("wisp_folder_diff_{}", std::process::id()));
+        let left = base.join("v1");
+        let right = base.join("v2");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(left.join("src")).unwrap();
+        fs::create_dir_all(left.join(".git")).unwrap();
+        fs::create_dir_all(right.join("src")).unwrap();
+
+        fs::write(left.join("src/same.rs"), "fn same() {}\n").unwrap();
+        fs::write(right.join("src/same.rs"), "fn same() {}\n").unwrap();
+        fs::write(left.join("src/changed.rs"), "let x = 1;\n").unwrap();
+        fs::write(right.join("src/changed.rs"), "let x = 2;\n").unwrap();
+        fs::write(left.join("only_left.txt"), "old").unwrap();
+        fs::write(right.join("only_right.txt"), "new").unwrap();
+        fs::write(left.join(".git/HEAD"), "ref: refs/heads/main").unwrap();
+
+        let res = compute_folder_diff(&left, &right).expect("folder diff");
+        assert_eq!(res.equal, 1);
+        assert_eq!(res.modified, 1);
+        assert_eq!(res.only_left, 1);
+        assert_eq!(res.only_right, 1);
+        assert!(!res.truncated);
+        assert!(!res.entries.iter().any(|e| e.relative_path.contains(".git")));
+        let _ = fs::remove_dir_all(&base);
     }
 }

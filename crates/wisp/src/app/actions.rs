@@ -986,6 +986,11 @@ impl WispApp {
                     &mut self.tools.diff.left_image,
                     &mut self.tools.diff.right_image,
                 );
+                std::mem::swap(
+                    &mut self.tools.diff.left_dir,
+                    &mut self.tools.diff.right_dir,
+                );
+                self.tools.diff.recompute_folder_diff();
                 self.tools.diff.recompute_image_diff();
                 self.tools.diff.expanded_folds.clear();
                 self.tools.diff.recompute();
@@ -1032,6 +1037,22 @@ impl WispApp {
             }
             UiAction::DiffNextHunk => {
                 self.navigate_diff_hunk(true);
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::DiffOpenFolderEntry(entry_idx) => {
+                if self.tools.diff.open_folder_entry(entry_idx) {
+                    self.shell.tool_scroll_y = 0.0;
+                    self.shell.tool_scroll_x = 0.0;
+                    self.reset_caret();
+                }
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::DiffReturnToFolder => {
+                self.tools.diff.return_to_folder();
+                self.shell.tool_scroll_y = 0.0;
+                self.shell.tool_scroll_x = 0.0;
                 self.request_redraw();
                 return Ok(());
             }

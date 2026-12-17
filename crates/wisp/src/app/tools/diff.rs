@@ -13,7 +13,7 @@ use wisp_format::{
 };
 use wisp_syntax::Language;
 use wisp_tools::diff::{
-    self, DiffFileKind, DiffImageBuffer, DiffOptions, DiffResult, ImageDiffResult,
+    self, DiffFileKind, DiffImageBuffer, DiffOptions, DiffResult, FolderDiffResult, ImageDiffResult,
 };
 use wisp_ui::{DiffPane, DiffPaneSelection, TextPosition};
 
@@ -28,6 +28,10 @@ pub(in crate::app) struct DiffController {
     pub(in crate::app) left_image: Option<DiffImageBuffer>,
     pub(in crate::app) right_image: Option<DiffImageBuffer>,
     pub(in crate::app) image_diff: Option<ImageDiffResult>,
+    pub(in crate::app) left_dir: Option<PathBuf>,
+    pub(in crate::app) right_dir: Option<PathBuf>,
+    pub(in crate::app) folder_diff: Option<FolderDiffResult>,
+    pub(in crate::app) folder_drilldown_active: bool,
     pub(in crate::app) options: DiffOptions,
     pub(in crate::app) expanded_folds: BTreeSet<usize>,
     pub(in crate::app) manual_language: Option<&'static str>,
@@ -47,6 +51,10 @@ impl DiffController {
             left_image: None,
             right_image: None,
             image_diff: None,
+            left_dir: None,
+            right_dir: None,
+            folder_diff: None,
+            folder_drilldown_active: false,
             options: DiffOptions::default(),
             expanded_folds: BTreeSet::new(),
             manual_language: None,
@@ -160,13 +168,17 @@ impl DiffController {
                 self.left_label = None;
                 self.left_path = None;
                 self.left_image = None;
+                self.left_dir = None;
             }
             DiffPane::Right => {
                 self.right_label = None;
                 self.right_path = None;
                 self.right_image = None;
+                self.right_dir = None;
             }
         }
+        self.folder_diff = None;
+        self.folder_drilldown_active = false;
         self.recompute_image_diff();
     }
 
@@ -175,6 +187,98 @@ impl DiffController {
             (Some(l), Some(r)) => Some(diff::compute_image_pixel_diff(l, r)),
             _ => None,
         };
+    }
+
+    pub(in crate::app) fn recompute_folder_diff(&mut self) {
+        self.folder_diff = match (self.left_dir.as_deref(), self.right_dir.as_deref()) {
+            (Some(l), Some(r)) => diff::compute_folder_diff(l, r).ok(),
+            _ => None,
+        };
+        if self.folder_diff.is_none() {
+            self.folder_drilldown_active = false;
+        }
+    }
+
+    pub(in crate::app) fn open_folder_entry(&mut self, entry_index: usize) -> bool {
+        let Some(entry) = self
+            .folder_diff
+            .as_ref()
+            .and_then(|f| f.entries.get(entry_index))
+            .cloned()
+        else {
+            return false;
+        };
+        let (Some(left_dir), Some(right_dir)) = (self.left_dir.clone(), self.right_dir.clone())
+        else {
+            return false;
+        };
+        self.left_image = None;
+        self.right_image = None;
+        self.image_diff = None;
+        self.manual_language = None;
+
+        let rel = &entry.relative_path;
+        let left_file = left_dir.join(rel);
+        let right_file = right_dir.join(rel);
+
+        if entry.left_size.is_some() && left_file.is_file() {
+            let _ = self.load_single_file_for_drilldown(DiffPane::Left, &left_file, rel);
+        } else {
+            self.left_label = Some(format!("{rel}（左侧无此文件）"));
+            self.set_pane_text(DiffPane::Left, String::new());
+        }
+        if entry.right_size.is_some() && right_file.is_file() {
+            let _ = self.load_single_file_for_drilldown(DiffPane::Right, &right_file, rel);
+        } else {
+            self.right_label = Some(format!("{rel}（右侧无此文件）"));
+            self.set_pane_text(DiffPane::Right, String::new());
+        }
+        self.recompute_image_diff();
+        self.expanded_folds.clear();
+        self.recompute();
+        self.folder_drilldown_active = true;
+        true
+    }
+
+    fn load_single_file_for_drilldown(
+        &mut self,
+        pane: DiffPane,
+        path: &Path,
+        rel_label: &str,
+    ) -> Result<(), String> {
+        let loaded = diff::load_path_for_diff(path)?;
+        match pane {
+            DiffPane::Left => {
+                self.left_label = Some(rel_label.to_owned());
+                self.left_image = if loaded.kind == DiffFileKind::Image {
+                    decode_image_for_diff(path).ok()
+                } else {
+                    None
+                };
+            }
+            DiffPane::Right => {
+                self.right_label = Some(rel_label.to_owned());
+                self.right_image = if loaded.kind == DiffFileKind::Image {
+                    decode_image_for_diff(path).ok()
+                } else {
+                    None
+                };
+            }
+        }
+        if let Some(hint) = loaded.language_hint {
+            if self.manual_language.is_none() {
+                self.manual_language = Some(hint);
+            }
+        }
+        self.set_pane_text(pane, loaded.text);
+        Ok(())
+    }
+
+    pub(in crate::app) fn return_to_folder(&mut self) {
+        self.left_image = None;
+        self.right_image = None;
+        self.image_diff = None;
+        self.folder_drilldown_active = false;
     }
 
     pub(in crate::app) fn load_dropped_path(
@@ -193,6 +297,11 @@ impl DiffController {
                 } else {
                     None
                 };
+                self.left_dir = if kind == DiffFileKind::Directory {
+                    Some(path.to_path_buf())
+                } else {
+                    None
+                };
             }
             DiffPane::Right => {
                 self.right_label = Some(loaded.display_name);
@@ -202,8 +311,15 @@ impl DiffController {
                 } else {
                     None
                 };
+                self.right_dir = if kind == DiffFileKind::Directory {
+                    Some(path.to_path_buf())
+                } else {
+                    None
+                };
             }
         }
+        self.folder_drilldown_active = false;
+        self.recompute_folder_diff();
         self.recompute_image_diff();
         if let Some(hint) = loaded.language_hint {
             if self.manual_language.is_none() {

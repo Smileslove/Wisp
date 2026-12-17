@@ -10,7 +10,8 @@ use std::borrow::Cow;
 use wisp_core::{Config, LanguageMode};
 use wisp_editor::Editor;
 use wisp_tools::diff::{
-    DiffImageBuffer, DiffOptions, DiffResult, DiffRowKind as ModelDiffRowKind, ImageDiffResult,
+    DiffImageBuffer, DiffOptions, DiffResult, DiffRowKind as ModelDiffRowKind, FolderDiffResult,
+    FolderDiffStatus as ModelFolderDiffStatus, ImageDiffResult,
 };
 use wisp_tools::math::MathBlockCache;
 use wisp_ui::{
@@ -101,6 +102,8 @@ pub struct AppView<'a> {
     diff_left_image: Option<&'a DiffImageBuffer>,
     diff_right_image: Option<&'a DiffImageBuffer>,
     diff_image_result: Option<&'a ImageDiffResult>,
+    diff_folder_result: Option<&'a FolderDiffResult>,
+    diff_folder_drilldown: bool,
     diff_left_selection: DiffPaneSelection,
     diff_right_selection: DiffPaneSelection,
     text_tool_view: TextToolView<'a>,
@@ -164,6 +167,8 @@ impl<'a> AppView<'a> {
             diff_left_image: None,
             diff_right_image: None,
             diff_image_result: None,
+            diff_folder_result: None,
+            diff_folder_drilldown: false,
             diff_left_selection: DiffPaneSelection::default(),
             diff_right_selection: DiffPaneSelection::default(),
             text_tool_view: TextToolView::default(),
@@ -232,6 +237,17 @@ impl<'a> AppView<'a> {
         self.diff_left_image = left;
         self.diff_right_image = right;
         self.diff_image_result = diff;
+        self
+    }
+
+    /// Attach recursive folder comparison results and drill-down state.
+    pub(crate) fn with_diff_folder(
+        mut self,
+        folder: Option<&'a FolderDiffResult>,
+        drilldown_active: bool,
+    ) -> Self {
+        self.diff_folder_result = folder;
+        self.diff_folder_drilldown = drilldown_active;
         self
     }
 
@@ -675,6 +691,44 @@ impl UiModel for AppView<'_> {
             diff_percent,
             dimensions_match,
         })
+    }
+
+    fn diff_folder_summary(&self) -> Option<wisp_ui::FolderDiffSummaryView<'_>> {
+        if self.diff_folder_drilldown {
+            return None;
+        }
+        let folder = self.diff_folder_result?;
+        Some(wisp_ui::FolderDiffSummaryView {
+            left_root: &folder.left_root,
+            right_root: &folder.right_root,
+            only_left: folder.only_left,
+            only_right: folder.only_right,
+            modified: folder.modified,
+            equal: folder.equal,
+            entry_count: folder.entries.len(),
+            truncated: folder.truncated,
+        })
+    }
+
+    fn diff_folder_entry(&self, index: usize) -> Option<wisp_ui::FolderDiffEntryView<'_>> {
+        let entry = self.diff_folder_result?.entries.get(index)?;
+        let status = match entry.status {
+            ModelFolderDiffStatus::OnlyLeft => wisp_ui::FolderDiffStatus::OnlyLeft,
+            ModelFolderDiffStatus::OnlyRight => wisp_ui::FolderDiffStatus::OnlyRight,
+            ModelFolderDiffStatus::Modified => wisp_ui::FolderDiffStatus::Modified,
+            ModelFolderDiffStatus::Equal => wisp_ui::FolderDiffStatus::Equal,
+        };
+        Some(wisp_ui::FolderDiffEntryView {
+            index,
+            relative_path: &entry.relative_path,
+            status,
+            left_size: entry.left_size,
+            right_size: entry.right_size,
+        })
+    }
+
+    fn diff_can_return_to_folder(&self) -> bool {
+        self.diff_folder_drilldown && self.diff_folder_result.is_some()
     }
 
     fn text_tool_view(&self) -> TextToolView<'_> {

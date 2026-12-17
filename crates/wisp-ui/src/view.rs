@@ -451,6 +451,55 @@ pub struct DiffSummaryView {
     pub only_changes: bool,
 }
 
+/// Status of one relative path entry in a folder diff.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FolderDiffStatus {
+    /// Exists only in the left directory.
+    OnlyLeft,
+    /// Exists only in the right directory.
+    OnlyRight,
+    /// Exists in both directories with different content.
+    Modified,
+    /// Identical in both directories.
+    Equal,
+}
+
+/// Read-only projection of one folder diff entry row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FolderDiffEntryView<'a> {
+    /// Original index inside the folder diff result (used for drill-down).
+    pub index: usize,
+    /// Relative path using `/` separators.
+    pub relative_path: &'a str,
+    /// Comparison status.
+    pub status: FolderDiffStatus,
+    /// Left file size in bytes, if present.
+    pub left_size: Option<u64>,
+    /// Right file size in bytes, if present.
+    pub right_size: Option<u64>,
+}
+
+/// Read-only summary of an active folder comparison in the Diff tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FolderDiffSummaryView<'a> {
+    /// Display name of the left root directory.
+    pub left_root: &'a str,
+    /// Display name of the right root directory.
+    pub right_root: &'a str,
+    /// Number of entries present only in the left directory.
+    pub only_left: usize,
+    /// Number of entries present only in the right directory.
+    pub only_right: usize,
+    /// Number of modified entries present in both directories.
+    pub modified: usize,
+    /// Number of identical entries.
+    pub equal: usize,
+    /// Total entries available.
+    pub entry_count: usize,
+    /// Whether scanning stopped at the safety cap.
+    pub truncated: bool,
+}
+
 /// Read-only projection of one decoded image pane in the Diff tool.
 #[derive(Debug, Clone, Copy)]
 pub struct DiffImagePaneView<'a> {
@@ -856,6 +905,18 @@ pub trait UiModel {
     /// Multimodal image comparison projection when images are loaded in the Diff tool.
     fn diff_image_compare(&self) -> Option<DiffImageCompareView<'_>> {
         None
+    }
+    /// Folder comparison summary when two directories are active (and not drilled down).
+    fn diff_folder_summary(&self) -> Option<FolderDiffSummaryView<'_>> {
+        None
+    }
+    /// Borrow one folder diff entry by index.
+    fn diff_folder_entry(&self, _index: usize) -> Option<FolderDiffEntryView<'_>> {
+        None
+    }
+    /// Whether the current file/image diff was drilled down from an active folder diff.
+    fn diff_can_return_to_folder(&self) -> bool {
+        false
     }
     /// Read-only state projection for the Text Workbench tool.
     fn text_tool_view(&self) -> TextToolView<'_> {

@@ -3474,3 +3474,45 @@ fn dropping_two_images_renders_all_three_multimodal_image_diff_modes() -> Result
     assert!(app.tools.diff.image_diff.is_none());
     Ok(())
 }
+
+#[test]
+fn dropping_two_folders_supports_diff_list_drilldown_and_return() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut app = offscreen_app(dir.path())?;
+
+    let left_dir = dir.path().join("release_v1");
+    let right_dir = dir.path().join("release_v2");
+    std::fs::create_dir_all(&left_dir)?;
+    std::fs::create_dir_all(&right_dir)?;
+    std::fs::write(left_dir.join("app.rs"), "const V: u32 = 1;\n")?;
+    std::fs::write(right_dir.join("app.rs"), "const V: u32 = 2;\n")?;
+    std::fs::write(left_dir.join("same.txt"), "hello\n")?;
+    std::fs::write(right_dir.join("same.txt"), "hello\n")?;
+
+    app.handle_dropped_file(&left_dir);
+    app.handle_dropped_file(&right_dir);
+    app.redraw()?;
+
+    let folder = app
+        .tools
+        .diff
+        .folder_diff
+        .as_ref()
+        .context("folder diff should be computed")?;
+    assert_eq!(folder.modified, 1);
+    assert_eq!(folder.equal, 1);
+    assert!(!app.tools.diff.folder_drilldown_active);
+
+    // Drill down into app.rs (index 0 in sorted entries)
+    app.apply_ui_action(UiAction::DiffOpenFolderEntry(0))?;
+    app.redraw()?;
+    assert!(app.tools.diff.folder_drilldown_active);
+    assert_eq!(app.tools.diff.result.modified_count, 1);
+
+    // Return to folder comparison list
+    app.apply_ui_action(UiAction::DiffReturnToFolder)?;
+    app.redraw()?;
+    assert!(!app.tools.diff.folder_drilldown_active);
+    assert!(app.tools.diff.folder_diff.is_some());
+    Ok(())
+}

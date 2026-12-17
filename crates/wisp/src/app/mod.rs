@@ -481,6 +481,10 @@ impl WispApp {
                 self.tools.diff.right_image.as_ref(),
                 self.tools.diff.image_diff.as_ref(),
             )
+            .with_diff_folder(
+                self.tools.diff.folder_diff.as_ref(),
+                self.tools.diff.folder_drilldown_active,
+            )
             .with_text_tool(
                 self.tools.text.view(),
                 &self.tools.text.input_editor,
