@@ -35,7 +35,7 @@ pub fn run_with_args(args: impl IntoIterator<Item = OsString>) -> Result<()> {
         .with_max_level(tracing::Level::INFO)
         .try_init();
     tracing::info!("Starting Wisp with the native WinC shell");
-    app::run_desktop(options.data_dir)
+    app::run_desktop(options.data_dir, options.hidden)
 }
 
 /// Run using the current process arguments.

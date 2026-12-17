@@ -15,17 +15,39 @@ const MACOS_APPLICATIONS_BIN: &str = "/Applications/Wisp.app/Contents/MacOS/wisp
 
 /// Check whether Launch at Login is currently registered in the OS user profile.
 pub(crate) fn is_enabled() -> bool {
-    entry_path().map(|path| path.is_file()).unwrap_or(false)
+    #[cfg(target_os = "windows")]
+    {
+        return is_windows_autostart_enabled();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        entry_path().map(|path| path.is_file()).unwrap_or(false)
+    }
 }
 
 /// Enable or disable Launch at Login for the current user.
 pub(crate) fn set_enabled(enabled: bool) -> Result<()> {
-    let path = entry_path()?;
-    if enabled {
-        let exe = resolve_launch_executable()?;
-        write_entry_at(&path, &exe)
-    } else {
-        remove_entry_at(&path)
+    #[cfg(target_os = "windows")]
+    {
+        return set_windows_autostart(enabled);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let path = entry_path()?;
+        if enabled {
+            let exe = resolve_launch_executable()?;
+            write_entry_at(&path, &exe)
+        } else {
+            remove_entry_at(&path)
+        }
+    }
+}
+
+/// Refresh an existing Launch at Login entry so legacy entries without `--hidden`
+/// automatically pick up silent background launch.
+pub(crate) fn sync_if_enabled() {
+    if is_enabled() {
+        let _ = set_enabled(true);
     }
 }
 
@@ -101,6 +123,7 @@ fn render_entry_contents(executable: &Path) -> String {
     <key>ProgramArguments</key>
     <array>
         <string>{escaped}</string>
+        <string>--hidden</string>
     </array>
     <key>RunAtLoad</key>
     <true/>
@@ -121,7 +144,7 @@ fn render_entry_contents(executable: &Path) -> String {
         "[Desktop Entry]\n\
          Type=Application\n\
          Name=Wisp\n\
-         Exec=\"{exe}\"\n\
+         Exec=\"{exe}\" --hidden\n\
          X-GNOME-Autostart-enabled=true\n"
     )
 }
@@ -138,6 +161,49 @@ fn xml_escape(raw: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
         .replace('\'', "&apos;")
+}
+
+#[cfg(target_os = "windows")]
+const WINDOWS_RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+#[cfg(target_os = "windows")]
+const WINDOWS_VALUE_NAME: &str = "Wisp";
+
+#[cfg(target_os = "windows")]
+fn is_windows_autostart_enabled() -> bool {
+    std::process::Command::new("reg")
+        .args(["query", WINDOWS_RUN_KEY, "/v", WINDOWS_VALUE_NAME])
+        .output()
+        .is_ok_and(|out| out.status.success())
+}
+
+#[cfg(target_os = "windows")]
+fn set_windows_autostart(enabled: bool) -> Result<()> {
+    if enabled {
+        let exe = resolve_launch_executable()?;
+        let cmd = format!("\"{}\" --hidden", exe.to_string_lossy());
+        let status = std::process::Command::new("reg")
+            .args([
+                "add",
+                WINDOWS_RUN_KEY,
+                "/v",
+                WINDOWS_VALUE_NAME,
+                "/t",
+                "REG_SZ",
+                "/d",
+                &cmd,
+                "/f",
+            ])
+            .status()
+            .context("无法调用 reg.exe 设置开机自启")?;
+        if !status.success() {
+            anyhow::bail!("写入 Windows 开机自启注册表项失败");
+        }
+    } else {
+        let _ = std::process::Command::new("reg")
+            .args(["delete", WINDOWS_RUN_KEY, "/v", WINDOWS_VALUE_NAME, "/f"])
+            .status();
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -158,7 +224,10 @@ mod tests {
         assert!(entry.is_file());
         let body = fs::read_to_string(&entry).expect("read entry");
         #[cfg(any(target_os = "macos", target_os = "linux"))]
-        assert!(body.contains("/Applications/Wisp.app/Contents/MacOS/wisp"));
+        {
+            assert!(body.contains("/Applications/Wisp.app/Contents/MacOS/wisp"));
+            assert!(body.contains("--hidden"));
+        }
         #[cfg(target_os = "macos")]
         {
             assert!(body.contains("<key>RunAtLoad</key>"));

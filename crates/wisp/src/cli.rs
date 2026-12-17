@@ -67,6 +67,8 @@ pub struct PreviewOptions {
 pub struct CliOptions {
     /// Optional isolated storage root for the desktop application.
     pub data_dir: Option<PathBuf>,
+    /// Start silently in the background without showing the main window (used by Launch at Login).
+    pub hidden: bool,
     /// Render a deterministic screenshot and exit when present.
     pub preview: Option<PreviewOptions>,
     /// Print usage and exit.
@@ -79,6 +81,7 @@ impl CliOptions {
         let mut args = args.into_iter();
         let _program = args.next();
         let mut data_dir = None;
+        let mut hidden = false;
         let mut preview_path = None;
         let mut width = DEFAULT_WINDOW_SIZE.0;
         let mut height = DEFAULT_WINDOW_SIZE.1;
@@ -97,6 +100,9 @@ impl CliOptions {
             match argument.to_str() {
                 Some("--data-dir") => {
                     data_dir = Some(PathBuf::from(next_value(&mut args, "--data-dir")?));
+                }
+                Some("--hidden") => {
+                    hidden = true;
                 }
                 Some("--preview") => {
                     preview_path = Some(PathBuf::from(next_value(&mut args, "--preview")?));
@@ -195,6 +201,7 @@ impl CliOptions {
         });
         Ok(Self {
             data_dir,
+            hidden,
             preview,
             help,
         })
@@ -204,10 +211,11 @@ impl CliOptions {
 /// CLI usage shown by `--help`.
 pub const USAGE: &str = "Wisp — instant developer scratchpad & workbench\n\n\
 Usage:\n\
-  wisp [--data-dir PATH]\n\
+  wisp [--data-dir PATH] [--hidden]\n\
   wisp --preview PNG [--light] [--scale 1|2] [--width PX] [--height PX]\n\n\
 Options:\n\
   --data-dir PATH  Use an isolated note store (desktop mode only)\n\
+  --hidden         Start silently in the background until summoned via hotkey or tray\n\
   --preview PNG    Render the real shell offscreen without opening note storage\n\
   --light          Use the day theme for the preview\n\
   --scene NAME     notes, todo, search, tools-diff, language-menu, line-ending-menu,\n\
@@ -237,4 +245,18 @@ fn parse_dimension(raw: OsString, name: &str, min: u32, max: u32) -> Result<u32>
         bail!("--{name} must be between {min} and {max}");
     }
     Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_hidden_flag_for_silent_autostart() {
+        let opts = CliOptions::parse_from([OsString::from("wisp"), OsString::from("--hidden")])
+            .expect("parse --hidden");
+        assert!(opts.hidden);
+        assert!(opts.preview.is_none());
+        assert!(!opts.help);
+    }
 }

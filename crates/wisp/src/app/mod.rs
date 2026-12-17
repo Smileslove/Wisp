@@ -58,7 +58,7 @@ const SIDEBAR_MAX: f32 = 420.0;
 const SIDEBAR_GRAB: f32 = 6.0;
 
 /// Run the desktop application using an optional isolated data directory.
-pub fn run_desktop(data_dir: Option<PathBuf>) -> Result<()> {
+pub fn run_desktop(data_dir: Option<PathBuf>, start_hidden: bool) -> Result<()> {
     let instance_dir = match &data_dir {
         Some(path) => path.clone(),
         None => Storage::default_path().context("failed to resolve Wisp data directory")?,
@@ -77,6 +77,7 @@ pub fn run_desktop(data_dir: Option<PathBuf>) -> Result<()> {
 
     let mut session = PersistentSession::load(data_dir.as_deref())?;
     updater::cleanup_old_binary();
+    autostart::sync_if_enabled();
     session.config.launch_at_login = autostart::is_enabled();
     let event_loop = EventLoop::<AppEvent>::with_user_event()
         .build()
@@ -104,6 +105,7 @@ pub fn run_desktop(data_dir: Option<PathBuf>) -> Result<()> {
         let _ = update_proxy.send_event(AppEvent::UpdateEvent);
     })?;
     let mut app = WispApp::new(session, worker, format_worker);
+    app.start_hidden = start_hidden;
     app.updater = Some(updater);
     app.hotkey_dispatch = Some(hotkey_dispatch);
     app.event_proxy = Some(proxy);
@@ -185,6 +187,7 @@ struct WispApp {
     active_format_request: Option<u64>,
     closing: bool,
     quit_requested: bool,
+    start_hidden: bool,
     window_visible: bool,
     save_requested: bool,
     shell: ShellState,
@@ -279,6 +282,7 @@ impl WispApp {
             active_format_request: None,
             closing: false,
             quit_requested: false,
+            start_hidden: false,
             window_visible: true,
             save_requested: false,
             shell,
@@ -1070,8 +1074,17 @@ impl ApplicationHandler<AppEvent> for WispApp {
                 self.action_error = Some(concise_error(&error));
             }
         }
-        self.show_window();
-        tracing::info!("Native Wisp window and WinC renderer are ready");
+        if self.start_hidden {
+            self.start_hidden = false;
+            self.window_visible = false;
+            if let Some(window) = self.window.as_ref() {
+                window.set_visible(false);
+            }
+            tracing::info!("Wisp started silently in background (--hidden); ready for hotkey/tray");
+        } else {
+            self.show_window();
+            tracing::info!("Native Wisp window and WinC renderer are ready");
+        }
     }
 
     fn window_event(
