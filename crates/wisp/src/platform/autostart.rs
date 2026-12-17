@@ -20,7 +20,7 @@ const MACOS_APPLICATIONS_BIN: &str = "/Applications/Wisp.app/Contents/MacOS/wisp
 pub(crate) fn is_enabled() -> bool {
     #[cfg(target_os = "windows")]
     {
-        return is_windows_autostart_enabled();
+        is_windows_autostart_enabled()
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -32,7 +32,7 @@ pub(crate) fn is_enabled() -> bool {
 pub(crate) fn set_enabled(enabled: bool) -> Result<()> {
     #[cfg(target_os = "windows")]
     {
-        return set_windows_autostart(enabled);
+        set_windows_autostart(enabled)
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -54,7 +54,7 @@ pub(crate) fn sync_if_enabled() {
     }
 }
 
-#[cfg(any(test, not(target_os = "windows")))]
+#[cfg(not(target_os = "windows"))]
 fn entry_path() -> Result<PathBuf> {
     #[cfg(target_os = "macos")]
     {
