@@ -131,7 +131,7 @@ pub(super) fn draw_diff_tool(
             small_font,
             left_x,
             base_y,
-            "粘贴或输入两段文本，实时查看行级与词级差异",
+            "粘贴文本，或拖入文件 / 图片 / 文件夹实时对比",
             palette.text_dim,
             toolbar,
         );
@@ -482,7 +482,8 @@ pub(super) fn draw_diff_tool(
                 body,
             );
             draw_outline(frame, overlay, palette.accent, 10.0, body);
-            let msg = "松开鼠标载入文件对比（一次拖入两个文件将自动分左右栏）";
+            let msg =
+                "松开鼠标载入对比（支持文本、代码、图片、二进制与文件夹；拖入两个将自动分左右栏）";
             let mw = frame.measure(FontKind::Ui, metrics.ui_font_size, msg);
             let base = centered_baseline(frame, FontKind::Ui, metrics.ui_font_size, overlay);
             frame.text(
@@ -566,6 +567,7 @@ fn draw_split_diff(
         left_header,
         left_title,
         summary.left_lines,
+        left_sel.anchor != left_sel.caret,
         state.diff_focused_pane == DiffPane::Left,
         DiffPane::Left,
         state,
@@ -578,6 +580,7 @@ fn draw_split_diff(
         right_header,
         right_title,
         summary.right_lines,
+        right_sel.anchor != right_sel.caret,
         state.diff_focused_pane == DiffPane::Right,
         DiffPane::Right,
         state,
@@ -804,7 +807,7 @@ fn draw_split_diff(
         None
     };
     let mut painted_caret = false;
-    let mut pending_hunk_buttons: Vec<(usize, f32)> = Vec::new();
+    let mut pending_hunk_buttons: Vec<(usize, f32, bool)> = Vec::new();
 
     frame.within(body, |frame| {
         for idx in first_row..last_visible_row {
@@ -847,7 +850,9 @@ fn draw_split_diff(
             let hunk_bottom = is_changed && !next_changed;
 
             if let Some(hunk_idx) = model.diff_hunk_start_at_row(idx) {
-                pending_hunk_buttons.push((hunk_idx, y));
+                let in_active =
+                    active_hunk_rows.is_some_and(|(start, end)| idx >= start && idx < end);
+                pending_hunk_buttons.push((hunk_idx, y, in_active));
             }
 
             let l_rect = Rect::new(left_pane.x, y, left_pane.w, row_h);
@@ -931,9 +936,10 @@ fn draw_split_diff(
         }
 
         // Paint interactive ← / → hunk merge buttons along the center divider
-        for (hunk_idx, y) in pending_hunk_buttons {
+        for (hunk_idx, y, in_active) in pending_hunk_buttons {
             draw_hunk_merge_buttons(
-                frame, split_x, y, line_h, hunk_idx, small_font, state, palette, body, output,
+                frame, split_x, body, y, line_h, hunk_idx, in_active, small_font, state, palette,
+                body, output,
             );
         }
     });
@@ -1055,16 +1061,47 @@ fn draw_unified_diff(
     let mut rx = header.right() - metrics.scale(10.0);
     let btn_h = metrics.scale(20.0);
     let btn_y = header.y + (header.h - btn_h) * 0.5;
+    let active_pane = state.diff_focused_pane;
+    let active_has_sel = match active_pane {
+        DiffPane::Left => left_sel.anchor != left_sel.caret,
+        DiffPane::Right => right_sel.anchor != right_sel.caret,
+    };
+    let copy_label = if active_has_sel {
+        "复制选区"
+    } else {
+        "复制"
+    };
     for (label, target) in [
         ("粘贴新文本", HitTarget::DiffPastePane(DiffPane::Right)),
         ("粘贴原文本", HitTarget::DiffPastePane(DiffPane::Left)),
+        (copy_label, HitTarget::DiffCopyPane(active_pane)),
+        ("全选", HitTarget::DiffSelectAllPane(active_pane)),
     ] {
         let tw = frame.measure(FontKind::Ui, small_font, label);
         let bw = tw + metrics.scale(10.0);
         let btn = Rect::new(rx - bw, btn_y, bw, btn_h);
-        if hovered(state, btn) {
-            frame.rect_clipped(btn, palette.hover, RADIUS_ROW, header);
-        }
+        let is_hovered = hovered(state, btn);
+        frame.rect_clipped(
+            btn,
+            if is_hovered {
+                palette.hover
+            } else {
+                palette.editor_bg
+            },
+            RADIUS_ROW,
+            header,
+        );
+        draw_outline(
+            frame,
+            btn,
+            if is_hovered {
+                palette.accent
+            } else {
+                palette.separator
+            },
+            RADIUS_ROW,
+            header,
+        );
         let b_base = centered_baseline(frame, FontKind::Ui, small_font, btn);
         frame.text(
             FontKind::Ui,
@@ -1072,11 +1109,15 @@ fn draw_unified_diff(
             btn.x + metrics.scale(5.0),
             b_base,
             label,
-            palette.text_muted,
+            if is_hovered {
+                palette.text
+            } else {
+                palette.text_muted
+            },
             btn,
         );
         output.hits.push((btn, target));
-        rx = btn.x - metrics.scale(6.0);
+        rx = btn.x - metrics.scale(5.0);
     }
 
     frame.stroke(
@@ -1091,6 +1132,7 @@ fn draw_unified_diff(
         viewport,
     );
 
+    output.diff_body_rect = body;
     output
         .hits
         .push((body, HitTarget::DiffFocusPane(state.diff_focused_pane)));
@@ -1442,9 +1484,9 @@ fn draw_empty_hint(
 ) {
     let hint = if summary.left_lines == 0 && summary.right_lines == 0 {
         if cfg!(target_os = "macos") {
-            "直接输入、按 ⌘V 粘贴，或拖入任意文件实时对比（Tab 切换左右栏）"
+            "直接输入、按 ⌘V 粘贴，或拖入文件 / 图片 / 文件夹实时对比（Tab 切换左右栏）"
         } else {
-            "直接输入、按 Ctrl+V 粘贴，或拖入任意文件实时对比（Tab 切换左右栏）"
+            "直接输入、按 Ctrl+V 粘贴，或拖入文件 / 图片 / 文件夹实时对比（Tab 切换左右栏）"
         }
     } else {
         "当前过滤条件下没有差异行"
@@ -1623,6 +1665,7 @@ fn draw_pane_header(
     rect: Rect,
     title: &str,
     line_count: usize,
+    has_selection: bool,
     focused: bool,
     pane: DiffPane,
     state: &ShellState,
@@ -1647,35 +1690,45 @@ fn draw_pane_header(
 
     let font = metrics.ui_font_small;
     let base_y = centered_baseline(frame, FontKind::Ui, font, rect);
-    let label = format!("{title} · {line_count} 行");
-    frame.text(
-        FontKind::Ui,
-        font,
-        rect.x + metrics.scale(10.0),
-        base_y,
-        &label,
-        if focused {
-            palette.text
-        } else {
-            palette.text_muted
-        },
-        rect,
-    );
 
     let mut rx = rect.right() - metrics.scale(8.0);
     let btn_h = metrics.scale(20.0);
     let btn_y = rect.y + (rect.h - btn_h) * 0.5;
+    let copy_label = if has_selection {
+        "复制选区"
+    } else {
+        "复制"
+    };
     for (btn_label, target) in [
         ("清空", HitTarget::DiffClearPane(pane)),
         ("粘贴", HitTarget::DiffPastePane(pane)),
-        ("复制", HitTarget::DiffCopyPane(pane)),
+        (copy_label, HitTarget::DiffCopyPane(pane)),
+        ("全选", HitTarget::DiffSelectAllPane(pane)),
     ] {
         let tw = frame.measure(FontKind::Ui, font, btn_label);
         let bw = tw + metrics.scale(10.0);
-        let btn = Rect::new(rx - bw, btn_y, bw, btn_h);
-        if hovered(state, btn) {
-            frame.rect_clipped(btn, palette.hover, RADIUS_ROW, rect);
+        if rx - bw < rect.x + metrics.scale(96.0) {
+            break;
         }
+        let btn = Rect::new(rx - bw, btn_y, bw, btn_h);
+        let is_hovered = hovered(state, btn);
+        let fill = if is_hovered {
+            palette.hover
+        } else {
+            palette.editor_bg
+        };
+        frame.rect_clipped(btn, fill, RADIUS_ROW, rect);
+        draw_outline(
+            frame,
+            btn,
+            if is_hovered {
+                palette.accent
+            } else {
+                palette.separator
+            },
+            RADIUS_ROW,
+            rect,
+        );
         let b_base = centered_baseline(frame, FontKind::Ui, font, btn);
         frame.text(
             FontKind::Ui,
@@ -1683,12 +1736,35 @@ fn draw_pane_header(
             btn.x + metrics.scale(5.0),
             b_base,
             btn_label,
-            palette.text_muted,
+            if is_hovered {
+                palette.text
+            } else {
+                palette.text_muted
+            },
             btn,
         );
         output.hits.push((btn, target));
         rx = btn.x - metrics.scale(4.0);
     }
+
+    let label = format!("{title} · {line_count} 行");
+    let title_x = rect.x + metrics.scale(10.0);
+    let title_max_w = (rx - title_x - metrics.scale(6.0)).max(0.0);
+    draw_elided(
+        frame,
+        FontKind::Ui,
+        font,
+        title_x,
+        base_y,
+        &label,
+        title_max_w,
+        if focused {
+            palette.text
+        } else {
+            palette.text_muted
+        },
+        rect,
+    );
     output.hits.push((
         Rect::new(rect.x, rect.y, (rx - rect.x).max(0.0), rect.h),
         HitTarget::DiffFocusPane(pane),
@@ -1902,6 +1978,14 @@ fn draw_diff_cell(
             },
             clip,
         );
+        if let Some(line) = line_idx {
+            push_clipped_hit(
+                &mut output.hits,
+                gutter_area,
+                clip,
+                HitTarget::DiffGutter { pane, line },
+            );
+        }
     }
 
     // Explicit `+` / `-` sign column
@@ -2102,6 +2186,15 @@ fn draw_unified_row(
             glyph,
             sign_color,
             clip,
+        );
+    }
+
+    if let Some(line) = line_idx {
+        push_clipped_hit(
+            &mut output.hits,
+            gutter_area,
+            clip,
+            HitTarget::DiffGutter { pane, line },
         );
     }
 
@@ -2493,30 +2586,32 @@ fn draw_diff_text_body(
             }
         }
 
-        // High-contrast word-level inline diff blocks + bottom accent + visible whitespace dots
+        // VS Code / GitHub style high-contrast rounded word-level inline diff pills
         let base_y = centered_baseline(frame, FontKind::Mono, mono_font, seg_row);
         if !highlights.is_empty() {
             for &(start, end) in highlights {
-                let s = start.min(char_count).max(seg.char_start);
-                let e = end.min(char_count).min(seg.char_end);
+                let raw_s = start.min(char_count);
+                let raw_e = end.min(char_count);
+                if raw_s == raw_e {
+                    // Zero-width deletion/insertion anchor marker
+                    if raw_s >= seg.char_start && raw_s <= seg.char_end {
+                        let mx = col_x(raw_s);
+                        let marker =
+                            Rect::new(mx - 1.0, seg_row.y + 2.0, 2.0, (seg_row.h - 4.0).max(4.0));
+                        frame.rect_clipped(marker, word_border, 1.0, seg_clip);
+                    }
+                    continue;
+                }
+                let s = raw_s.max(seg.char_start);
+                let e = raw_e.min(seg.char_end);
                 if s >= e {
                     continue;
                 }
-                let sx = col_x(s);
-                let sw = (col_x(e) - sx).max(5.0);
-                let hl_rect = Rect::new(sx, seg_row.y + 2.0, sw, (seg_row.h - 4.0).max(4.0));
+                let sx = col_x(s) - 1.0;
+                let sw = (col_x(e) - col_x(s) + 2.0).max(6.0);
+                let hl_rect = Rect::new(sx, seg_row.y + 1.5, sw, (seg_row.h - 3.0).max(4.0));
                 frame.rect_clipped(hl_rect, word_bg, 3.0, seg_clip);
-                frame.stroke(
-                    &[Stroke::Line(
-                        hl_rect.x + 1.0,
-                        hl_rect.bottom() - 0.75,
-                        hl_rect.right() - 1.0,
-                        hl_rect.bottom() - 0.75,
-                    )],
-                    1.5,
-                    word_border,
-                    seg_clip,
-                );
+                draw_outline(frame, hl_rect, word_border, 3.0, seg_clip);
 
                 // Render visible markers for changed spaces / tabs so whitespace diffs are obvious
                 for (ci, &ch) in chars.iter().enumerate().take(e).skip(s) {
@@ -2575,6 +2670,7 @@ fn draw_diff_text_body(
                 base_y,
                 mono_font,
                 syntax_tokens.as_deref(),
+                highlights,
                 palette,
                 seg_clip,
             );
@@ -2711,6 +2807,18 @@ fn draw_diff_caret_and_preedit(
     }
 }
 
+fn boost_highlighted_fg(color: Color, palette: &Palette) -> Color {
+    if palette.dark {
+        mix(WHITE, color, 0.35)
+    } else {
+        mix(BLACK, color, 0.25)
+    }
+}
+
+fn overlaps_highlight(start: usize, end: usize, highlights: &[(usize, usize)]) -> bool {
+    highlights.iter().any(|&(hs, he)| hs < end && he > start)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_diff_segment_text(
     frame: &mut Painter<'_, '_>,
@@ -2722,6 +2830,7 @@ fn draw_diff_segment_text(
     base_y: f32,
     mono_font: f32,
     tokens: Option<&[wisp_syntax::Token]>,
+    highlights: &[(usize, usize)],
     palette: &Palette,
     text_clip: Rect,
 ) {
@@ -2751,25 +2860,36 @@ fn draw_diff_segment_text(
         let end = token.end.max(seg.char_start).min(seg.char_end);
         if start > cursor_char {
             let plain = &text[char_to_byte[cursor_char]..char_to_byte[start]];
+            let fg = if overlaps_highlight(cursor_char, start, highlights) {
+                boost_highlighted_fg(palette.text, palette)
+            } else {
+                palette.text
+            };
             frame.text(
                 FontKind::Mono,
                 mono_font,
                 seg_origin_x + positions[cursor_char],
                 base_y,
                 plain,
-                palette.text,
+                fg,
                 text_clip,
             );
         }
         if end > start {
             let slice = &text[char_to_byte[start]..char_to_byte[end]];
+            let base_fg = palette.token_color(token.kind);
+            let fg = if overlaps_highlight(start, end, highlights) {
+                boost_highlighted_fg(base_fg, palette)
+            } else {
+                base_fg
+            };
             frame.text(
                 FontKind::Mono,
                 mono_font,
                 seg_origin_x + positions[start],
                 base_y,
                 slice,
-                palette.token_color(token.kind),
+                fg,
                 text_clip,
             );
             cursor_char = end;
@@ -2777,13 +2897,18 @@ fn draw_diff_segment_text(
     }
     if cursor_char < seg.char_end {
         let tail = &text[char_to_byte[cursor_char]..char_to_byte[seg.char_end]];
+        let fg = if overlaps_highlight(cursor_char, seg.char_end, highlights) {
+            boost_highlighted_fg(palette.text, palette)
+        } else {
+            palette.text
+        };
         frame.text(
             FontKind::Mono,
             mono_font,
             seg_origin_x + positions[cursor_char],
             base_y,
             tail,
-            palette.text,
+            fg,
             text_clip,
         );
     }
@@ -2823,9 +2948,11 @@ fn find_char_match_ranges(text: &str, lower_query: &str) -> Vec<(usize, usize)> 
 fn draw_hunk_merge_buttons(
     frame: &mut Painter<'_, '_>,
     split_x: f32,
+    body: Rect,
     row_y: f32,
     line_h: f32,
     hunk_index: usize,
+    in_active_hunk: bool,
     small_font: f32,
     state: &ShellState,
     palette: &Palette,
@@ -2840,31 +2967,28 @@ fn draw_hunk_merge_buttons(
     // they never overlap multi-digit line numbers in the right gutter.
     let right_to_left = Rect::new(split_x - btn_w * 2.0 - 5.0, btn_y, btn_w, btn_h);
     let left_to_right = Rect::new(split_x - btn_w - 3.0, btn_y, btn_w, btn_h);
+    let band = Rect::new(body.x, row_y, body.w, line_h * 2.0);
+    let emphasized = in_active_hunk
+        || hovered(state, band)
+        || hovered(state, right_to_left)
+        || hovered(state, left_to_right);
 
     for (rect, glyph, to_right) in [(right_to_left, "←", false), (left_to_right, "→", true)] {
         let is_hovered = hovered(state, rect);
-        let bg = if is_hovered {
-            palette.accent
-        } else {
-            palette.group_bg
-        };
+        if is_hovered {
+            frame.rect_clipped(rect, palette.accent, 4.0, clip);
+            draw_outline(frame, rect, palette.accent, 4.0, clip);
+        } else if emphasized {
+            frame.rect_clipped(rect, palette.group_bg, 4.0, clip);
+            draw_outline(frame, rect, palette.separator, 4.0, clip);
+        }
         let fg = if is_hovered {
             WHITE
-        } else {
+        } else if emphasized {
             palette.text_muted
+        } else {
+            palette.gutter_text
         };
-        frame.rect_clipped(rect, bg, 4.0, clip);
-        draw_outline(
-            frame,
-            rect,
-            if is_hovered {
-                palette.accent
-            } else {
-                palette.separator
-            },
-            4.0,
-            clip,
-        );
         let gw = frame.measure(FontKind::Ui, small_font, glyph);
         let base = centered_baseline(frame, FontKind::Ui, small_font, rect);
         frame.text(
@@ -3845,44 +3969,46 @@ fn format_compact_bytes(bytes: u64) -> String {
 fn diff_palette(palette: &Palette) -> DiffPalette {
     let base = palette.editor_bg;
     if palette.dark {
+        // VS Code / GitHub dark style: calm ~11% row tint + high-contrast ~42% word pill.
         DiffPalette {
-            add_row_bg: mix(Color::hex(0x22C55E), base, 0.20),
-            add_gutter_bg: mix(Color::hex(0x22C55E), base, 0.30),
-            add_word_bg: mix(Color::hex(0x22C55E), base, 0.50),
-            add_word_border: mix(Color::hex(0x4ADE80), base, 0.78),
-            add_bar: Color::hex(0x22C55E),
-            add_sign: Color::hex(0x4ADE80),
-            del_row_bg: mix(Color::hex(0xEF4444), base, 0.22),
-            del_gutter_bg: mix(Color::hex(0xEF4444), base, 0.32),
-            del_word_bg: mix(Color::hex(0xEF4444), base, 0.52),
-            del_word_border: mix(Color::hex(0xF87171), base, 0.80),
-            del_bar: Color::hex(0xEF4444),
-            del_sign: Color::hex(0xF87171),
-            mod_accent: Color::hex(0xFBBF24),
-            filler_bg: mix(WHITE, base, 0.03),
-            filler_hatch: mix(WHITE, base, 0.09),
-            hunk_edge: mix(WHITE, base, 0.14),
+            add_row_bg: mix(Color::hex(0x2EA043), base, 0.11),
+            add_gutter_bg: mix(Color::hex(0x2EA043), base, 0.18),
+            add_word_bg: mix(Color::hex(0x3FB950), base, 0.42),
+            add_word_border: mix(Color::hex(0x56D364), base, 0.56),
+            add_bar: Color::hex(0x2EA043),
+            add_sign: Color::hex(0x56D364),
+            del_row_bg: mix(Color::hex(0xF85149), base, 0.12),
+            del_gutter_bg: mix(Color::hex(0xF85149), base, 0.19),
+            del_word_bg: mix(Color::hex(0xF85149), base, 0.44),
+            del_word_border: mix(Color::hex(0xFF7B72), base, 0.58),
+            del_bar: Color::hex(0xF85149),
+            del_sign: Color::hex(0xFF7B72),
+            mod_accent: Color::hex(0xE3B341),
+            filler_bg: mix(WHITE, base, 0.025),
+            filler_hatch: mix(WHITE, base, 0.065),
+            hunk_edge: mix(WHITE, base, 0.08),
             ruler_bg: mix(BLACK, base, 0.18),
             ruler_viewport: mix(WHITE, base, 0.22),
         }
     } else {
+        // VS Code / GitHub light style: soft ~9% row tint + crisp ~34% word pill.
         DiffPalette {
-            add_row_bg: mix(Color::hex(0x22C55E), base, 0.16),
-            add_gutter_bg: mix(Color::hex(0x22C55E), base, 0.26),
-            add_word_bg: mix(Color::hex(0x22C55E), base, 0.42),
-            add_word_border: mix(Color::hex(0x16A34A), base, 0.72),
+            add_row_bg: mix(Color::hex(0x22C55E), base, 0.09),
+            add_gutter_bg: mix(Color::hex(0x22C55E), base, 0.16),
+            add_word_bg: mix(Color::hex(0x22C55E), base, 0.34),
+            add_word_border: mix(Color::hex(0x16A34A), base, 0.48),
             add_bar: Color::hex(0x16A34A),
             add_sign: Color::hex(0x15803D),
-            del_row_bg: mix(Color::hex(0xEF4444), base, 0.16),
-            del_gutter_bg: mix(Color::hex(0xEF4444), base, 0.25),
-            del_word_bg: mix(Color::hex(0xEF4444), base, 0.40),
-            del_word_border: mix(Color::hex(0xDC2626), base, 0.72),
+            del_row_bg: mix(Color::hex(0xEF4444), base, 0.09),
+            del_gutter_bg: mix(Color::hex(0xEF4444), base, 0.16),
+            del_word_bg: mix(Color::hex(0xEF4444), base, 0.32),
+            del_word_border: mix(Color::hex(0xDC2626), base, 0.48),
             del_bar: Color::hex(0xDC2626),
             del_sign: Color::hex(0xB91C1C),
             mod_accent: Color::hex(0xD97706),
-            filler_bg: mix(BLACK, base, 0.035),
-            filler_hatch: mix(BLACK, base, 0.10),
-            hunk_edge: mix(BLACK, base, 0.12),
+            filler_bg: mix(BLACK, base, 0.025),
+            filler_hatch: mix(BLACK, base, 0.07),
+            hunk_edge: mix(BLACK, base, 0.07),
             ruler_bg: mix(BLACK, base, 0.04),
             ruler_viewport: mix(BLACK, base, 0.18),
         }

@@ -80,6 +80,7 @@ impl WispApp {
         self.cancel_ime_composition();
         self.sidebar_dragging = false;
         self.editor_drag = None;
+        self.diff_drag = None;
         self.drag_scrolled_at = None;
         if let Err(error) = self.save_now() {
             tracing::error!(%error, "Background save failed while hiding Wisp");
@@ -100,6 +101,7 @@ impl WispApp {
         if !focused {
             self.cancel_ime_composition();
             self.editor_drag = None;
+            self.diff_drag = None;
             self.drag_scrolled_at = None;
             self.sidebar_dragging = false;
             if self.session.needs_save() {

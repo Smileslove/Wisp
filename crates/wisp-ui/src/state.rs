@@ -1355,6 +1355,11 @@ pub(crate) enum OpenMenu {
         x: i32,
         y: i32,
     },
+    DiffContext {
+        pane: crate::DiffPane,
+        x: i32,
+        y: i32,
+    },
     TabContext {
         document_index: usize,
         x: i32,
@@ -2335,7 +2340,9 @@ impl ShellState {
                 self.clear_preedit();
                 true
             }
-            HitTarget::DiffFocusPane(pane) | HitTarget::DiffPosition { pane, .. } => {
+            HitTarget::DiffFocusPane(pane)
+            | HitTarget::DiffPosition { pane, .. }
+            | HitTarget::DiffGutter { pane, .. } => {
                 self.diff_focused_pane = pane;
                 self.diff_find_focused = false;
                 self.diff_lang_menu_open = false;
@@ -3245,6 +3252,20 @@ impl ShellState {
         self.clear_preedit();
         self.search_focused = false;
         self.open_menu = Some(OpenMenu::EditorContext {
+            x: x.round() as i32,
+            y: y.round() as i32,
+        });
+    }
+
+    /// Open the Diff pane context menu anchored at logical window coordinates `(x, y)`.
+    pub fn open_diff_context_menu(&mut self, pane: crate::DiffPane, x: f32, y: f32) {
+        self.clear_preedit();
+        self.search_focused = false;
+        self.diff_find_focused = false;
+        self.diff_lang_menu_open = false;
+        self.diff_focused_pane = pane;
+        self.open_menu = Some(OpenMenu::DiffContext {
+            pane,
             x: x.round() as i32,
             y: y.round() as i32,
         });
@@ -4881,6 +4902,115 @@ impl ShellState {
         self.scroll_y = next_y;
         self.scroll_x = next_x;
         changed
+    }
+
+    /// Scroll the active tool viewport directly by `(dx, dy)` pixels (positive scrolls right/down).
+    /// Returns `true` if either scroll offset changed.
+    pub fn scroll_tool_by(&mut self, dx: f32, dy: f32) -> bool {
+        let next_y = (self.tool_scroll_y + dy).clamp(0.0, self.max_tool_scroll_y);
+        let next_x = (self.tool_scroll_x + dx).clamp(0.0, self.max_tool_scroll_x);
+        let changed = (next_y - self.tool_scroll_y).abs() > f32::EPSILON
+            || (next_x - self.tool_scroll_x).abs() > f32::EPSILON;
+        self.tool_scroll_y = next_y;
+        self.tool_scroll_x = next_x;
+        changed
+    }
+
+    /// Logical rectangle of the scrollable Diff code body from the last frame.
+    pub fn diff_body_rect(&self) -> Rect {
+        if self.diff_body_rect.w > 0.0 && self.diff_body_rect.h > 0.0 {
+            self.diff_body_rect
+        } else {
+            self.last_editor_viewport
+        }
+    }
+
+    /// Resolve a window coordinate `(x, y)` to the nearest painted Diff `(pane, line, column)`.
+    ///
+    /// Coordinates outside the Diff body are clamped inside it so mouse drag-selection
+    /// continues smoothly when the pointer leaves the pane bounds.
+    pub fn diff_position_at(
+        &self,
+        x: f32,
+        y: f32,
+        preferred_pane: Option<crate::DiffPane>,
+    ) -> Option<(crate::DiffPane, usize, usize)> {
+        let vp = self.diff_body_rect();
+        let cx = if vp.w > 0.0 {
+            x.clamp(vp.x, (vp.right() - 1.0).max(vp.x))
+        } else {
+            x
+        };
+        let cy = if vp.h > 0.0 {
+            y.clamp(vp.y, (vp.bottom() - 1.0).max(vp.y))
+        } else {
+            y
+        };
+
+        let mut best: Option<(f32, f32, (crate::DiffPane, usize, usize))> = None;
+        for (rect, target) in self.hits.iter().rev() {
+            let pos = match *target {
+                HitTarget::DiffPosition { pane, line, column } => (pane, line, column),
+                HitTarget::DiffGutter { pane, line } => (pane, line, 0),
+                _ => continue,
+            };
+            if let Some(pref) = preferred_pane {
+                if pos.0 != pref {
+                    continue;
+                }
+            }
+            let dy = if cy < rect.y {
+                rect.y - cy
+            } else if cy > rect.bottom() {
+                cy - rect.bottom()
+            } else {
+                0.0
+            };
+            let dx = if cx < rect.x {
+                rect.x - cx
+            } else if cx > rect.right() {
+                cx - rect.right()
+            } else {
+                0.0
+            };
+            if dy == 0.0 && dx == 0.0 {
+                return Some(pos);
+            }
+            let better = match best {
+                None => true,
+                Some((best_dy, best_dx, _)) => {
+                    dy < best_dy - 0.5 || ((dy - best_dy).abs() <= 0.5 && dx < best_dx)
+                }
+            };
+            if better {
+                best = Some((dy, dx, pos));
+            }
+        }
+        best.map(|(_, _, pos)| pos)
+    }
+
+    /// Return the Diff pane (`Left` or `Right`) under logical coordinate `(x, y)`, if any.
+    pub fn diff_pane_at(&self, x: f32, y: f32) -> Option<crate::DiffPane> {
+        for (rect, target) in self.hits.iter().rev() {
+            if !rect.contains(x, y) {
+                continue;
+            }
+            match *target {
+                HitTarget::DiffPosition { pane, .. }
+                | HitTarget::DiffGutter { pane, .. }
+                | HitTarget::DiffFocusPane(pane) => return Some(pane),
+                _ => {}
+            }
+        }
+        if self.diff_body_rect.w > 0.0 && self.diff_body_rect.contains(x, y) {
+            let split_x = self.diff_body_rect.x + self.diff_body_rect.w * self.diff_split_ratio;
+            return Some(if x <= split_x {
+                crate::DiffPane::Left
+            } else {
+                crate::DiffPane::Right
+            });
+        }
+        None
     }
 
     /// Resolve a window coordinate `(x, y)` to the nearest painted editor `(block_index, line, column)`.

@@ -144,6 +144,11 @@ pub(super) fn draw_overlays(
                 frame, layout, model, state, palette, output, x as f32, y as f32,
             );
         }
+        OpenMenu::DiffContext { pane, x, y } => {
+            draw_diff_context_menu(
+                frame, layout, model, state, palette, output, pane, x as f32, y as f32,
+            );
+        }
         OpenMenu::TabContext {
             document_index,
             x,
@@ -248,6 +253,94 @@ fn draw_editor_context_menu(
         anchor_x,
         anchor_y,
         layout.metrics.scale(200.0),
+        false,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_diff_context_menu(
+    frame: &mut Painter<'_, '_>,
+    layout: &Layout,
+    model: &dyn UiModel,
+    state: &ShellState,
+    palette: &Palette,
+    output: &mut DrawOutput,
+    pane: crate::DiffPane,
+    anchor_x: f32,
+    anchor_y: f32,
+) {
+    let mac = cfg!(target_os = "macos");
+    let sel = model.diff_pane_selection(pane);
+    let has_selection = sel.anchor != sel.caret;
+
+    let mut items: Vec<Option<(&'static str, &'static str, HitTarget)>> = vec![
+        Some((
+            if has_selection {
+                "复制选区"
+            } else {
+                "复制整栏"
+            },
+            if mac { "⌘C" } else { "Ctrl+C" },
+            HitTarget::DiffCopyPane(pane),
+        )),
+        Some((
+            if has_selection {
+                "剪切选区"
+            } else {
+                "剪切当前行"
+            },
+            if mac { "⌘X" } else { "Ctrl+X" },
+            HitTarget::DiffCutPane(pane),
+        )),
+        Some((
+            "粘贴",
+            if mac { "⌘V" } else { "Ctrl+V" },
+            HitTarget::DiffPasteAtCursor(pane),
+        )),
+        Some((
+            if has_selection {
+                "删除选区"
+            } else {
+                "删除当前行"
+            },
+            if mac { "⌫" } else { "Del" },
+            HitTarget::DiffDeleteSelection(pane),
+        )),
+        None,
+        Some((
+            "全选此栏",
+            if mac { "⌘A" } else { "Ctrl+A" },
+            HitTarget::DiffSelectAllPane(pane),
+        )),
+    ];
+    if has_selection {
+        items.push(Some(("复制整栏内容", "", HitTarget::DiffCopyAllPane(pane))));
+    }
+    items.extend([
+        Some(("清空此栏", "", HitTarget::DiffClearPane(pane))),
+        None,
+        Some((
+            "撤销",
+            if mac { "⌘Z" } else { "Ctrl+Z" },
+            HitTarget::DiffUndoPane(pane),
+        )),
+        Some((
+            "重做",
+            if mac { "⌘⇧Z" } else { "Ctrl+Y" },
+            HitTarget::DiffRedoPane(pane),
+        )),
+    ]);
+
+    draw_context_menu_card(
+        frame,
+        layout,
+        state,
+        palette,
+        output,
+        &items,
+        anchor_x,
+        anchor_y,
+        layout.metrics.scale(204.0),
         false,
     );
 }

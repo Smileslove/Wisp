@@ -3516,3 +3516,129 @@ fn dropping_two_folders_supports_diff_list_drilldown_and_return() -> Result<()> 
     assert!(app.tools.diff.folder_diff.is_some());
     Ok(())
 }
+
+#[test]
+fn diff_tool_supports_drag_selection_multi_click_gutter_and_context_menu_actions() -> Result<()> {
+    assert_eq!(ToolKind::Diff.title(), "内容对比");
+    let dir = tempfile::tempdir()?;
+    let mut app = offscreen_app(dir.path())?;
+    app.apply_ui_action(UiAction::SelectTool(ToolKind::Diff))?;
+    app.tools.diff.set_pane_text(
+        DiffPane::Left,
+        "alpha beta gamma\nsecond line\nthird line".to_owned(),
+    );
+    app.tools.diff.set_pane_text(
+        DiffPane::Right,
+        "alpha delta gamma\nsecond line\nthird line".to_owned(),
+    );
+    app.tools.diff.recompute();
+    app.redraw()?;
+
+    let diff_pos_rect = |app: &WispApp, pane: DiffPane, line: usize, column: usize| -> (f32, f32) {
+        app.shell
+            .hit_regions()
+            .iter()
+            .find_map(|(rect, target)| match *target {
+                UiAction::DiffPosition {
+                    pane: p,
+                    line: l,
+                    column: c,
+                } if p == pane && l == line && c == column => {
+                    Some((rect.x + rect.w * 0.5, rect.y + rect.h * 0.5))
+                }
+                _ => None,
+            })
+            .expect("expected painted DiffPosition hit")
+    };
+
+    // 1. Character drag selection across the first line of the left pane
+    let p_start = diff_pos_rect(&app, DiffPane::Left, 0, 6);
+    let p_end = diff_pos_rect(&app, DiffPane::Left, 0, 10);
+
+    app.pointer = Some(p_start);
+    app.apply_ui_action(UiAction::DiffPosition {
+        pane: DiffPane::Left,
+        line: 0,
+        column: 6,
+    })?;
+    assert!(app.update_diff_drag(p_end.0, p_end.1));
+    app.diff_drag = None;
+    assert_eq!(app.tools.diff.selected_text(DiffPane::Left), "beta");
+
+    // 2. Delete selected text via context menu action, then Undo / Redo
+    app.shell
+        .open_diff_context_menu(DiffPane::Left, p_end.0, p_end.1);
+    app.redraw()?;
+    assert!(
+        app.shell
+            .hit_regions()
+            .iter()
+            .any(|(_, target)| *target == UiAction::DiffDeleteSelection(DiffPane::Left)),
+        "diff context menu should paint DiffDeleteSelection item"
+    );
+    app.apply_ui_action(UiAction::DiffDeleteSelection(DiffPane::Left))?;
+    assert_eq!(
+        app.tools.diff.editor(DiffPane::Left).get_content(),
+        "alpha  gamma\nsecond line\nthird line"
+    );
+    app.apply_ui_action(UiAction::DiffUndoPane(DiffPane::Left))?;
+    assert_eq!(
+        app.tools.diff.editor(DiffPane::Left).get_content(),
+        "alpha beta gamma\nsecond line\nthird line"
+    );
+    app.apply_ui_action(UiAction::DiffRedoPane(DiffPane::Left))?;
+    assert_eq!(
+        app.tools.diff.editor(DiffPane::Left).get_content(),
+        "alpha  gamma\nsecond line\nthird line"
+    );
+    app.apply_ui_action(UiAction::DiffUndoPane(DiffPane::Left))?;
+
+    // 3. Double-click selects word; line-gutter click selects entire line
+    app.last_click = None;
+    app.pointer = Some(p_start);
+    app.apply_ui_action(UiAction::DiffPosition {
+        pane: DiffPane::Left,
+        line: 0,
+        column: 7,
+    })?;
+    app.apply_ui_action(UiAction::DiffPosition {
+        pane: DiffPane::Left,
+        line: 0,
+        column: 7,
+    })?;
+    app.diff_drag = None;
+    assert_eq!(app.tools.diff.selected_text(DiffPane::Left), "beta");
+
+    app.apply_ui_action(UiAction::DiffGutter {
+        pane: DiffPane::Left,
+        line: 1,
+    })?;
+    app.diff_drag = None;
+    assert_eq!(
+        app.tools.diff.selected_text(DiffPane::Left),
+        "second line\n"
+    );
+
+    // 4. Cutting with no selection cuts ONLY the current line (never wipes entire pane)
+    app.last_click = None;
+    app.apply_ui_action(UiAction::DiffPosition {
+        pane: DiffPane::Left,
+        line: 1,
+        column: 2,
+    })?;
+    app.diff_drag = None;
+    let cut = app.tools.diff.cut_selection_or_line(DiffPane::Left);
+    assert_eq!(cut.as_deref(), Some("second line\n"));
+    assert_eq!(
+        app.tools.diff.editor(DiffPane::Left).get_content(),
+        "alpha beta gamma\nthird line"
+    );
+
+    // 5. Select all selects entire pane
+    app.apply_ui_action(UiAction::DiffSelectAllPane(DiffPane::Left))?;
+    assert_eq!(
+        app.tools.diff.selected_text(DiffPane::Left),
+        "alpha beta gamma\nthird line"
+    );
+    Ok(())
+}

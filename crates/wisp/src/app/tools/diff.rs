@@ -121,6 +121,125 @@ impl DiffController {
         }
     }
 
+    pub(in crate::app) fn select_all(&mut self, pane: DiffPane) {
+        let editor = self.editor_mut(pane);
+        let len = editor.content.len_chars();
+        let _ = editor.set_selection_offsets(EditorCharSelection::new(0, len));
+    }
+
+    pub(in crate::app) fn select_word_at(
+        &mut self,
+        pane: DiffPane,
+        line: usize,
+        column: usize,
+    ) -> (usize, usize) {
+        self.editor_mut(pane).select_word_at((line, column))
+    }
+
+    pub(in crate::app) fn select_line_at(&mut self, pane: DiffPane, line: usize) -> (usize, usize) {
+        self.editor_mut(pane).select_line_at(line)
+    }
+
+    pub(in crate::app) fn drag_select_chars(
+        &mut self,
+        pane: DiffPane,
+        anchor_offset: usize,
+        line: usize,
+        column: usize,
+    ) {
+        let editor = self.editor_mut(pane);
+        let head = editor.position_to_offset((line, column));
+        let len = editor.content.len_chars();
+        let _ = editor.set_selection_offsets(EditorCharSelection::new(
+            anchor_offset.min(len),
+            head.min(len),
+        ));
+    }
+
+    pub(in crate::app) fn drag_select_words(
+        &mut self,
+        pane: DiffPane,
+        origin: (usize, usize),
+        line: usize,
+        column: usize,
+    ) {
+        let editor = self.editor_mut(pane);
+        let pos = editor.position_to_offset((line, column));
+        let (word_start, word_end) = editor.word_range_at((line, column));
+        let len = editor.content.len_chars();
+        let (anchor, head) = if pos < origin.0 {
+            (origin.1.min(len), word_start.min(len))
+        } else {
+            (origin.0.min(len), word_end.min(len))
+        };
+        let _ = editor.set_selection_offsets(EditorCharSelection::new(anchor, head));
+    }
+
+    pub(in crate::app) fn drag_select_lines(
+        &mut self,
+        pane: DiffPane,
+        anchor_line: usize,
+        line: usize,
+    ) {
+        let editor = self.editor_mut(pane);
+        let (anchor_start, anchor_end) = editor.line_span_offsets(anchor_line);
+        let (target_start, target_end) = editor.line_span_offsets(line);
+        let (anchor, head) = if line < anchor_line {
+            (anchor_end, target_start)
+        } else {
+            (anchor_start, target_end)
+        };
+        let _ = editor.set_selection_offsets(EditorCharSelection::new(anchor, head));
+    }
+
+    /// Cut the active selection, or the current logical line when there is no selection.
+    pub(in crate::app) fn cut_selection_or_line(&mut self, pane: DiffPane) -> Option<String> {
+        let editor = self.editor_mut(pane);
+        if editor.content.len_chars() == 0 {
+            return None;
+        }
+        let range = editor.selection_offsets().range();
+        let text = if !range.is_empty() {
+            let cut = editor.content.slice(range).to_string();
+            editor.backspace();
+            cut
+        } else {
+            let line = editor.selection.end.0;
+            let (start, end) = editor.line_span_offsets(line);
+            if start >= end {
+                return None;
+            }
+            let cut = editor.content.slice(start..end).to_string();
+            let _ = editor.set_selection_offsets(EditorCharSelection::new(start, end));
+            editor.backspace();
+            cut
+        };
+        self.recompute();
+        Some(text)
+    }
+
+    /// Delete the active selection, or the current logical line when there is no selection.
+    pub(in crate::app) fn delete_selection_or_line(&mut self, pane: DiffPane) -> bool {
+        let editor = self.editor_mut(pane);
+        if editor.content.len_chars() == 0 {
+            return false;
+        }
+        let range = editor.selection_offsets().range();
+        if !range.is_empty() {
+            editor.backspace();
+        } else {
+            let line = editor.selection.end.0;
+            let (start, end) = editor.line_span_offsets(line);
+            if start >= end {
+                return false;
+            }
+            let _ = editor.set_selection_offsets(EditorCharSelection::new(start, end));
+            editor.backspace();
+        }
+        self.recompute();
+        true
+    }
+
     pub(in crate::app) fn effective_language(&self) -> &'static str {
         self.manual_language.unwrap_or(self.result.language_hint)
     }
@@ -553,14 +672,9 @@ impl DiffController {
                     outcome.copy_to_clipboard = Some(self.selected_text(pane));
                 }
                 Command::Cut => {
-                    outcome.copy_to_clipboard = Some(self.selected_text(pane));
-                    let editor = self.editor_mut(pane);
-                    if editor.selection_offsets().range().is_empty() {
-                        self.set_pane_text(pane, String::new());
-                    } else {
-                        editor.backspace();
+                    if let Some(cut) = self.cut_selection_or_line(pane) {
+                        outcome.copy_to_clipboard = Some(cut);
                     }
-                    self.recompute();
                     outcome.reset_caret = true;
                 }
                 Command::Paste | Command::PastePlain => {

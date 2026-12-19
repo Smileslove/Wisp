@@ -179,6 +179,22 @@ enum EditorDrag {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DiffDrag {
+    Chars {
+        pane: DiffPane,
+        anchor_offset: usize,
+    },
+    Words {
+        pane: DiffPane,
+        origin: (usize, usize),
+    },
+    Lines {
+        pane: DiffPane,
+        anchor_line: usize,
+    },
+}
+
 struct WispApp {
     session: PersistentSession,
     worker: SaveWorker,
@@ -220,6 +236,7 @@ struct WispApp {
     pointer: Option<(f32, f32)>,
     sidebar_dragging: bool,
     editor_drag: Option<EditorDrag>,
+    diff_drag: Option<DiffDrag>,
     drag_scrolled_at: Option<Instant>,
     last_animation_tick: Option<Instant>,
     last_click: Option<(Instant, (f32, f32), u8)>,
@@ -320,6 +337,7 @@ impl WispApp {
             pointer: None,
             sidebar_dragging: false,
             editor_drag: None,
+            diff_drag: None,
             drag_scrolled_at: None,
             last_animation_tick: None,
             last_click: None,
@@ -1262,10 +1280,15 @@ impl ApplicationHandler<AppEvent> for WispApp {
                     let hover_changed = self.shell.pointer_moved(x, y);
                     self.update_sidebar_drag(x);
                     let drag_result = self.update_editor_drag(x, y);
+                    let diff_drag_changed = self.update_diff_drag(x, y);
                     self.sync_cursor_icon(x, y);
                     match drag_result {
                         Ok(drag_changed) => {
-                            if hover_changed || self.sidebar_dragging || drag_changed {
+                            if hover_changed
+                                || self.sidebar_dragging
+                                || drag_changed
+                                || diff_drag_changed
+                            {
                                 self.request_redraw();
                             }
                             Ok(())
@@ -1290,40 +1313,70 @@ impl ApplicationHandler<AppEvent> for WispApp {
             } => {
                 self.sidebar_dragging = false;
                 self.editor_drag = None;
+                self.diff_drag = None;
                 self.drag_scrolled_at = None;
                 let mut result = Ok(());
-                if !self.shell.settings_is_open() && self.session.model.has_open_documents() {
+                if !self.shell.settings_is_open() {
                     if let Some((x, y)) = self.pointer {
-                        if let Some(document_index) = self.shell.tab_slot_document_at(x, y) {
-                            self.cancel_ime_composition();
-                            self.shell.open_tab_context_menu(document_index, x, y);
-                            self.request_redraw();
-                        } else if self.shell.editor_viewport_rect().contains(x, y) {
-                            self.cancel_ime_composition();
-                            if let Some((block_index, line, column)) =
-                                self.shell.editor_position_at(x, y, None)
+                        let in_text_diff = self.shell.sidebar_view == SidebarView::Tools
+                            && self.shell.active_tool == wisp_ui::ToolKind::Diff
+                            && (self.tools.diff.folder_diff.is_none()
+                                || self.tools.diff.folder_drilldown_active)
+                            && self.tools.diff.left_image.is_none()
+                            && self.tools.diff.right_image.is_none();
+                        if in_text_diff {
+                            if let Some(pane) = self.shell.diff_pane_at(x, y) {
+                                self.cancel_ime_composition();
+                                if let Some((_, line, column)) =
+                                    self.shell.diff_position_at(x, y, Some(pane))
+                                {
+                                    let keep_selection = self.shell.diff_focused_pane == pane
+                                        && !self.tools.diff.editor(pane).selection.is_cursor();
+                                    if !keep_selection {
+                                        self.tools
+                                            .diff
+                                            .editor_mut(pane)
+                                            .move_cursor_to((line, column));
+                                    }
+                                }
+                                self.shell.open_diff_context_menu(pane, x, y);
+                                self.request_redraw();
+                            }
+                        } else if self.session.model.has_open_documents() {
+                            if let Some(document_index) = self.shell.tab_slot_document_at(x, y) {
+                                self.cancel_ime_composition();
+                                self.shell.open_tab_context_menu(document_index, x, y);
+                                self.request_redraw();
+                            } else if self.shell.sidebar_view != SidebarView::Tools
+                                && self.shell.editor_viewport_rect().contains(x, y)
                             {
-                                let current_block = self
-                                    .session
-                                    .model
-                                    .workspace()
-                                    .current_document()
-                                    .map(|doc| doc.current_block_index);
-                                let keep_selection = current_block == Some(block_index)
-                                    && self
+                                self.cancel_ime_composition();
+                                if let Some((block_index, line, column)) =
+                                    self.shell.editor_position_at(x, y, None)
+                                {
+                                    let current_block = self
                                         .session
                                         .model
-                                        .editor()
-                                        .is_ok_and(|ed| !ed.selection.is_cursor());
-                                if !keep_selection {
-                                    result = self.session.model.select_block(block_index).and_then(
-                                        |_| self.session.model.move_cursor_to(line, column),
-                                    );
+                                        .workspace()
+                                        .current_document()
+                                        .map(|doc| doc.current_block_index);
+                                    let keep_selection = current_block == Some(block_index)
+                                        && self
+                                            .session
+                                            .model
+                                            .editor()
+                                            .is_ok_and(|ed| !ed.selection.is_cursor());
+                                    if !keep_selection {
+                                        result =
+                                            self.session.model.select_block(block_index).and_then(
+                                                |_| self.session.model.move_cursor_to(line, column),
+                                            );
+                                    }
                                 }
-                            }
-                            if result.is_ok() {
-                                self.shell.open_editor_context_menu(x, y);
-                                self.request_redraw();
+                                if result.is_ok() {
+                                    self.shell.open_editor_context_menu(x, y);
+                                    self.request_redraw();
+                                }
                             }
                         }
                     }
@@ -1340,6 +1393,7 @@ impl ApplicationHandler<AppEvent> for WispApp {
                     ElementState::Released => {
                         self.sidebar_dragging = false;
                         self.editor_drag = None;
+                        self.diff_drag = None;
                         self.drag_scrolled_at = None;
                         if let Some((x, y)) = self.pointer {
                             self.sync_cursor_icon(x, y);
@@ -1530,6 +1584,13 @@ impl ApplicationHandler<AppEvent> for WispApp {
                 }
             }
         }
+        if self.diff_drag.is_some() {
+            if let Some((x, y)) = self.pointer {
+                if self.drag_scrolled_at.is_some() && self.update_diff_drag(x, y) {
+                    self.request_redraw();
+                }
+            }
+        }
 
         if self.shell.has_active_animations() {
             let dt = self
@@ -1570,7 +1631,9 @@ impl ApplicationHandler<AppEvent> for WispApp {
                 None => deadline,
             });
         }
-        if self.editor_drag.is_some() && self.drag_scrolled_at.is_some() {
+        if (self.editor_drag.is_some() || self.diff_drag.is_some())
+            && self.drag_scrolled_at.is_some()
+        {
             let deadline = now + DRAG_SCROLL_FRAME;
             wake_at = Some(match wake_at {
                 Some(current) => current.min(deadline),

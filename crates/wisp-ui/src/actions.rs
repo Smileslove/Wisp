@@ -81,7 +81,7 @@ impl ToolKind {
     /// Primary localized display title.
     pub const fn title(self) -> &'static str {
         match self {
-            Self::Diff => "文本对比",
+            Self::Diff => "内容对比",
             Self::Json => "JSON 工具箱",
             Self::Text => "文本处理",
             Self::Codec => "编解码 & 哈希",
@@ -95,7 +95,7 @@ impl ToolKind {
     /// Short subtitle shown in the Tools sidebar directory.
     pub const fn subtitle(self) -> &'static str {
         match self {
-            Self::Diff => "左右双栏行级与字符级 Diff",
+            Self::Diff => "支持文本、代码、图片、二进制与文件夹 Diff",
             Self::Json => "校验修复、格式化排序、展开嵌套、JSONPath 与类型生成",
             Self::Text => "清洗、去重排序、行过滤、命名风格、查找替换与缩进",
             Self::Codec => "Base64、URL、Unicode、Hex 与 SHA 摘要",
@@ -912,10 +912,31 @@ pub enum UiAction {
         /// Zero-based Unicode scalar column in that line.
         column: usize,
     },
-    /// Paste clipboard text directly into the left or right Diff pane.
+    /// Click a line-number gutter cell in the Diff tool to select the entire line.
+    DiffGutter {
+        /// Target side in the Diff tool.
+        pane: DiffPane,
+        /// Zero-based logical line in that pane's editor.
+        line: usize,
+    },
+    /// Paste clipboard text directly into the left or right Diff pane (replacing its content).
     DiffPastePane(DiffPane),
-    /// Copy the full text of the left or right Diff pane to the clipboard.
+    /// Paste clipboard text at the current cursor / selection in the left or right Diff pane.
+    DiffPasteAtCursor(DiffPane),
+    /// Copy the active selection (or full text if no selection) of the Diff pane.
     DiffCopyPane(DiffPane),
+    /// Copy the full text of the left or right Diff pane to the clipboard.
+    DiffCopyAllPane(DiffPane),
+    /// Cut the active selection (or current line if no selection) in the Diff pane.
+    DiffCutPane(DiffPane),
+    /// Delete the active selection (or current line if no selection) in the Diff pane.
+    DiffDeleteSelection(DiffPane),
+    /// Select all text in the left or right Diff pane.
+    DiffSelectAllPane(DiffPane),
+    /// Undo the last edit in the left or right Diff pane.
+    DiffUndoPane(DiffPane),
+    /// Redo the last undone edit in the left or right Diff pane.
+    DiffRedoPane(DiffPane),
     /// Clear the left or right Diff pane.
     DiffClearPane(DiffPane),
     /// Swap left and right texts in the Diff tool.

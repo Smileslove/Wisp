@@ -1,6 +1,6 @@
 //! Top-level `UiAction` routing between the UI shell, model, editor, and tools.
 
-use super::{concise_error, EditorDrag, WispApp};
+use super::{concise_error, DiffDrag, EditorDrag, WispApp};
 use crate::platform::{autostart, hotkey};
 use crate::ui_bridge::{model_indent, model_line_ending};
 use anyhow::{Context, Result};
@@ -878,19 +878,63 @@ impl WispApp {
             }
             UiAction::DiffPosition { pane, line, column } => {
                 self.cancel_ime_composition();
-                let extend = self.modifiers.shift_key() && self.shell.diff_focused_pane == pane;
+                let same_pane = self.shell.diff_focused_pane == pane;
                 self.shell.apply_local(action);
-                let editor = self.tools.diff.editor_mut(pane);
-                if extend {
-                    editor.extend_selection_to((line, column));
-                } else {
-                    editor.move_cursor_to((line, column));
+                let clicks = self
+                    .pointer
+                    .map(|(x, y)| self.next_click_count(x, y))
+                    .unwrap_or(1);
+                match clicks {
+                    2 => {
+                        let origin = self.tools.diff.select_word_at(pane, line, column);
+                        self.diff_drag = Some(DiffDrag::Words { pane, origin });
+                    }
+                    3 => {
+                        self.tools.diff.select_line_at(pane, line);
+                        self.diff_drag = Some(DiffDrag::Lines {
+                            pane,
+                            anchor_line: line,
+                        });
+                    }
+                    _ => {
+                        let editor = self.tools.diff.editor_mut(pane);
+                        if self.modifiers.shift_key() && same_pane {
+                            editor.extend_selection_to((line, column));
+                        } else {
+                            editor.move_cursor_to((line, column));
+                        }
+                        let anchor_offset = editor.selection_offsets().anchor;
+                        self.diff_drag = Some(DiffDrag::Chars {
+                            pane,
+                            anchor_offset,
+                        });
+                    }
                 }
+                self.drag_scrolled_at = None;
+                self.reset_caret();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::DiffGutter { pane, line } => {
+                self.cancel_ime_composition();
+                let same_pane = self.shell.diff_focused_pane == pane;
+                self.shell.apply_local(action);
+                let anchor_line = if self.modifiers.shift_key() && same_pane {
+                    let existing = self.tools.diff.editor(pane).selection.start.0;
+                    self.tools.diff.drag_select_lines(pane, existing, line);
+                    existing
+                } else {
+                    self.tools.diff.select_line_at(pane, line);
+                    line
+                };
+                self.diff_drag = Some(DiffDrag::Lines { pane, anchor_line });
+                self.drag_scrolled_at = None;
                 self.reset_caret();
                 self.request_redraw();
                 return Ok(());
             }
             UiAction::DiffPastePane(pane) => {
+                self.shell.close_popup_menu();
                 self.shell.diff_focused_pane = pane;
                 if let Ok(pasted) = self
                     .clipboard_mut()
@@ -903,7 +947,22 @@ impl WispApp {
                 self.request_redraw();
                 return Ok(());
             }
+            UiAction::DiffPasteAtCursor(pane) => {
+                self.shell.close_popup_menu();
+                self.shell.diff_focused_pane = pane;
+                if let Ok(pasted) = self
+                    .clipboard_mut()
+                    .and_then(|cb| cb.get_text().context("clipboard unavailable"))
+                {
+                    self.tools.diff.editor_mut(pane).insert(pasted);
+                    self.tools.diff.recompute();
+                }
+                self.reset_caret();
+                self.request_redraw();
+                return Ok(());
+            }
             UiAction::DiffClearPane(pane) => {
+                self.shell.close_popup_menu();
                 self.shell.diff_focused_pane = pane;
                 self.tools.diff.clear_pane_meta(pane);
                 self.tools.diff.set_pane_text(pane, String::new());
@@ -913,10 +972,68 @@ impl WispApp {
                 return Ok(());
             }
             UiAction::DiffCopyPane(pane) => {
+                self.shell.close_popup_menu();
+                let text = self.tools.diff.selected_text(pane);
+                if let Ok(clipboard) = self.clipboard_mut() {
+                    let _ = clipboard.set_text(text);
+                }
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::DiffCopyAllPane(pane) => {
+                self.shell.close_popup_menu();
                 let text = self.tools.diff.editor(pane).get_content();
                 if let Ok(clipboard) = self.clipboard_mut() {
                     let _ = clipboard.set_text(text);
                 }
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::DiffCutPane(pane) => {
+                self.shell.close_popup_menu();
+                self.shell.diff_focused_pane = pane;
+                if let Some(cut) = self.tools.diff.cut_selection_or_line(pane) {
+                    if let Ok(clipboard) = self.clipboard_mut() {
+                        let _ = clipboard.set_text(cut);
+                    }
+                }
+                self.reset_caret();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::DiffDeleteSelection(pane) => {
+                self.shell.close_popup_menu();
+                self.shell.diff_focused_pane = pane;
+                self.tools.diff.delete_selection_or_line(pane);
+                self.reset_caret();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::DiffSelectAllPane(pane) => {
+                self.shell.close_popup_menu();
+                self.shell.diff_focused_pane = pane;
+                self.tools.diff.select_all(pane);
+                self.reset_caret();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::DiffUndoPane(pane) => {
+                self.shell.close_popup_menu();
+                self.shell.diff_focused_pane = pane;
+                if self.tools.diff.editor_mut(pane).undo() {
+                    self.tools.diff.recompute();
+                }
+                self.reset_caret();
+                self.request_redraw();
+                return Ok(());
+            }
+            UiAction::DiffRedoPane(pane) => {
+                self.shell.close_popup_menu();
+                self.shell.diff_focused_pane = pane;
+                if self.tools.diff.editor_mut(pane).redo() {
+                    self.tools.diff.recompute();
+                }
+                self.reset_caret();
                 self.request_redraw();
                 return Ok(());
             }

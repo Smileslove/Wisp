@@ -2,8 +2,8 @@
 
 use super::tools::ToolKeyContext;
 use super::{
-    concise_error, EditorDrag, WispApp, DRAG_SCROLL_FRAME, MULTI_CLICK_INTERVAL, MULTI_CLICK_SLOP,
-    SIDEBAR_GRAB, SIDEBAR_MAX,
+    concise_error, DiffDrag, EditorDrag, WispApp, DRAG_SCROLL_FRAME, MULTI_CLICK_INTERVAL,
+    MULTI_CLICK_SLOP, SIDEBAR_GRAB, SIDEBAR_MAX,
 };
 use crate::platform::hotkey;
 use crate::shortcuts::{self, Command};
@@ -1283,7 +1283,7 @@ impl WispApp {
     pub(super) fn sync_cursor_icon(&mut self, x: f32, y: f32) {
         let kind = if self.sidebar_dragging {
             CursorKind::ColResize
-        } else if self.editor_drag.is_some() {
+        } else if self.editor_drag.is_some() || self.diff_drag.is_some() {
             CursorKind::Text
         } else {
             self.shell.cursor_kind_at(x, y)
@@ -1382,6 +1382,88 @@ impl WispApp {
         }
         let after = self.session.model.editor()?.selection;
         Ok(scrolled || after != before)
+    }
+
+    pub(super) fn diff_drag_autoscroll(&mut self, x: f32, y: f32, allow_horizontal: bool) -> bool {
+        let vp = self.shell.diff_body_rect();
+        if vp.w <= 0.0 || vp.h <= 0.0 {
+            return false;
+        }
+        let outside_y = if y < vp.y {
+            y - vp.y
+        } else if y > vp.bottom() {
+            y - vp.bottom()
+        } else {
+            0.0
+        };
+        let outside_x = if allow_horizontal && !self.shell.diff_word_wrap {
+            if x < vp.x {
+                x - vp.x
+            } else if x > vp.right() {
+                x - vp.right()
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
+        if outside_y == 0.0 && outside_x == 0.0 {
+            self.drag_scrolled_at = None;
+            return false;
+        }
+        let now = Instant::now();
+        let elapsed = self
+            .drag_scrolled_at
+            .map_or(DRAG_SCROLL_FRAME, |at| now.saturating_duration_since(at))
+            .min(Duration::from_millis(100));
+        self.drag_scrolled_at = Some(now);
+        let seconds = elapsed.as_secs_f32();
+        let speed = |px: f32| (120.0 + px * 6.0).min(1400.0);
+        let dy = if outside_y != 0.0 {
+            speed(outside_y.abs()) * seconds * outside_y.signum()
+        } else {
+            0.0
+        };
+        let dx = if outside_x != 0.0 {
+            speed(outside_x.abs()) * seconds * outside_x.signum()
+        } else {
+            0.0
+        };
+        self.shell.scroll_tool_by(dx, dy)
+    }
+
+    pub(super) fn update_diff_drag(&mut self, x: f32, y: f32) -> bool {
+        let Some(drag) = self.diff_drag else {
+            return false;
+        };
+        let allow_x = !matches!(drag, DiffDrag::Lines { .. });
+        let scrolled = self.diff_drag_autoscroll(x, y, allow_x);
+        let pane = match drag {
+            DiffDrag::Chars { pane, .. }
+            | DiffDrag::Words { pane, .. }
+            | DiffDrag::Lines { pane, .. } => pane,
+        };
+        let Some((_, line, column)) = self.shell.diff_position_at(x, y, Some(pane)) else {
+            return scrolled;
+        };
+        let before = self.tools.diff.editor(pane).selection;
+        match drag {
+            DiffDrag::Chars { anchor_offset, .. } => {
+                self.tools
+                    .diff
+                    .drag_select_chars(pane, anchor_offset, line, column);
+            }
+            DiffDrag::Words { origin, .. } => {
+                self.tools
+                    .diff
+                    .drag_select_words(pane, origin, line, column);
+            }
+            DiffDrag::Lines { anchor_line, .. } => {
+                self.tools.diff.drag_select_lines(pane, anchor_line, line);
+            }
+        }
+        let after = self.tools.diff.editor(pane).selection;
+        scrolled || after != before
     }
 
     pub(super) fn update_sidebar_drag(&mut self, x: f32) {
