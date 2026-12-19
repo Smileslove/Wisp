@@ -196,10 +196,47 @@ fn read_up_to<R: std::io::Read>(reader: &mut R, buf: &mut [u8]) -> std::io::Resu
     Ok(filled)
 }
 
+/// Files larger than this threshold use head+tail sampling in folder diff to avoid blocking
+/// on multi-gigabyte archives or media files.
+const MAX_FOLDER_FULL_COMPARE_BYTES: u64 = 32 * 1024 * 1024;
+const SAMPLE_WINDOW_BYTES: usize = 256 * 1024;
+
 fn files_have_identical_content(a: &Path, b: &Path) -> bool {
+    use std::io::{Seek, SeekFrom};
     let (Ok(mut fa), Ok(mut fb)) = (fs::File::open(a), fs::File::open(b)) else {
         return false;
     };
+    let len_a = fa.metadata().map(|m| m.len()).unwrap_or(0);
+    let len_b = fb.metadata().map(|m| m.len()).unwrap_or(0);
+    if len_a != len_b {
+        return false;
+    }
+    if len_a > MAX_FOLDER_FULL_COMPARE_BYTES {
+        let mut head_a = vec![0u8; SAMPLE_WINDOW_BYTES];
+        let mut head_b = vec![0u8; SAMPLE_WINDOW_BYTES];
+        let (Ok(na), Ok(nb)) = (
+            read_up_to(&mut fa, &mut head_a),
+            read_up_to(&mut fb, &mut head_b),
+        ) else {
+            return false;
+        };
+        if na != nb || head_a[..na] != head_b[..nb] {
+            return false;
+        }
+        let tail_offset = len_a.saturating_sub(SAMPLE_WINDOW_BYTES as u64);
+        if fa.seek(SeekFrom::Start(tail_offset)).is_err()
+            || fb.seek(SeekFrom::Start(tail_offset)).is_err()
+        {
+            return false;
+        }
+        let (Ok(ta), Ok(tb)) = (
+            read_up_to(&mut fa, &mut head_a),
+            read_up_to(&mut fb, &mut head_b),
+        ) else {
+            return false;
+        };
+        return ta == tb && head_a[..ta] == head_b[..tb];
+    }
     let mut buf_a = [0u8; 64 * 1024];
     let mut buf_b = [0u8; 64 * 1024];
     loop {
