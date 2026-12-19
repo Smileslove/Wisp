@@ -719,7 +719,9 @@ impl WispApp {
             UiAction::EditorCut => {
                 self.shell.close_popup_menu();
                 self.shell.editor_focused = true;
-                self.cut_selection()?;
+                if !self.is_active_block_markdown_locked() {
+                    self.cut_selection()?;
+                }
             }
             UiAction::EditorCopy => {
                 self.shell.close_popup_menu();
@@ -729,7 +731,9 @@ impl WispApp {
             UiAction::EditorPaste => {
                 self.shell.close_popup_menu();
                 self.shell.editor_focused = true;
-                self.paste()?;
+                if !self.is_active_block_markdown_locked() {
+                    self.paste()?;
+                }
             }
             UiAction::EditorSelectAll => {
                 self.shell.close_popup_menu();
@@ -739,7 +743,9 @@ impl WispApp {
             UiAction::EditorFormat => {
                 self.shell.close_popup_menu();
                 self.shell.editor_focused = true;
-                self.start_format()?;
+                if !self.is_active_block_markdown_locked() {
+                    self.start_format()?;
+                }
             }
             UiAction::FindFocusQuery => {
                 self.cancel_ime_composition();

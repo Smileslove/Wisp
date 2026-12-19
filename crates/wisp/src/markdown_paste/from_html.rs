@@ -419,7 +419,8 @@ impl Writer {
                         return;
                     };
                     if let Some(at) = table.cell.take() {
-                        let cell = self.inline.split_off(at.min(self.inline.len()));
+                        let split_at = self.inline.floor_char_boundary(at.min(self.inline.len()));
+                        let cell = self.inline.split_off(split_at);
                         let cell = cell.trim().replace('|', "\\|").replace("\\\n", "<br>");
                         match table.rows.last_mut() {
                             Some(row) => row.push(cell),

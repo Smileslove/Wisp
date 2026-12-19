@@ -145,7 +145,12 @@ pub fn run_desktop(data_dir: Option<PathBuf>, start_hidden: bool) -> Result<()> 
     if let Some(error) = format_error {
         return Err(error).context("background formatter stopped unexpectedly");
     }
-    if let Some(target) = app.pending_restart_target.take() {
+    let restart_target = app.pending_restart_target.take();
+    // Release the single-instance lock, hotkey, tray, and worker threads before spawning the
+    // updated binary so the new instance does not hit `AlreadyRunning` and exit immediately.
+    drop(app);
+    drop(_single_instance_guard);
+    if let Some(target) = restart_target {
         if let Err(error) = updater::launch_updated_app(&target) {
             tracing::error!(%error, path = %target.display(), "Failed to relaunch updated Wisp");
         }
@@ -1248,12 +1253,16 @@ impl ApplicationHandler<AppEvent> for WispApp {
                 result
             }
             WindowEvent::Ime(Ime::Preedit(text, cursor)) => {
-                if self.shell.settings_search_focused()
-                    || self.shell.language_menu_is_open()
-                    || (!self.shell.settings_is_open()
-                        && (self.shell.editor_focused
-                            || self.shell.search_focused
-                            || self.shell.sidebar_view == SidebarView::Tools))
+                if !self.update_modal_open
+                    && (self.shell.settings_search_focused()
+                        || self.shell.language_menu_is_open()
+                        || (!self.shell.settings_is_open()
+                            && (self.shell.editor_focused
+                                || self.shell.search_focused
+                                || self.shell.is_renaming_document()
+                                || self.shell.find_is_focused()
+                                || self.shell.todo_input_is_active()
+                                || self.shell.sidebar_view == SidebarView::Tools)))
                 {
                     self.shell.set_preedit(text, cursor);
                 } else {
@@ -1541,6 +1550,10 @@ impl ApplicationHandler<AppEvent> for WispApp {
         }
         let save_interval = self.session.auto_save_interval();
         let save_due = self.last_save_attempt + save_interval;
+        if now >= save_due {
+            self.session
+                .sync_session_state(self.shell.collapsed_block_ids());
+        }
         if self.session.needs_save() && !self.worker.is_busy() && now >= save_due {
             if let Err(error) = self.save_now() {
                 tracing::error!(%error, "Autosave failed; notes remain dirty");

@@ -947,19 +947,19 @@ fn draw_find_input(
         let caret_x = draw_inline_preedit(
             frame,
             preedit,
-            metrics.ui_font_small,
             start_x + text_w,
+            baseline,
             rect,
             FontKind::Ui,
-            baseline,
+            metrics.ui_font_small,
             palette,
             inner,
         );
-        if state.caret_visible {
-            let caret = Rect::new(caret_x, rect.y + 4.0, 1.5, (rect.h - 8.0).max(1.0));
+        let caret = Rect::new(caret_x, rect.y + 4.0, 1.5, (rect.h - 8.0).max(1.0));
+        if state.caret_visible && preedit.cursor.is_none() {
             frame.rect_clipped(caret, palette.caret, 0.0, inner);
-            *caret_rect = Some(caret);
         }
+        *caret_rect = Some(caret);
     } else if focused && state.caret_visible {
         let caret = Rect::new(start_x + text_w, rect.y + 4.0, 1.5, (rect.h - 8.0).max(1.0));
         frame.rect_clipped(caret, palette.caret, 0.0, inner);

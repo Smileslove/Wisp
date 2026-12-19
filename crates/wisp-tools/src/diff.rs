@@ -183,18 +183,30 @@ fn collect_dir_files(
     Ok(())
 }
 
+fn read_up_to<R: std::io::Read>(reader: &mut R, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut filled = 0usize;
+    while filled < buf.len() {
+        match reader.read(&mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(filled)
+}
+
 fn files_have_identical_content(a: &Path, b: &Path) -> bool {
-    use std::io::Read;
     let (Ok(mut fa), Ok(mut fb)) = (fs::File::open(a), fs::File::open(b)) else {
         return false;
     };
     let mut buf_a = [0u8; 64 * 1024];
     let mut buf_b = [0u8; 64 * 1024];
     loop {
-        let Ok(na) = fa.read(&mut buf_a) else {
+        let Ok(na) = read_up_to(&mut fa, &mut buf_a) else {
             return false;
         };
-        let Ok(nb) = fb.read(&mut buf_b) else {
+        let Ok(nb) = read_up_to(&mut fb, &mut buf_b) else {
             return false;
         };
         if na != nb || buf_a[..na] != buf_b[..nb] {
@@ -1102,7 +1114,7 @@ pub fn load_path_for_diff(path: &Path) -> Result<LoadedDiffFile, String> {
         let mut buf = vec![0u8; MAX_HEX_DUMP_BYTES];
         let mut file =
             fs::File::open(path).map_err(|e| format!("无法打开文件 {display_name}: {e}"))?;
-        let n = std::io::Read::read(&mut file, &mut buf)
+        let n = read_up_to(&mut file, &mut buf)
             .map_err(|e| format!("无法读取文件 {display_name}: {e}"))?;
         buf.truncate(n);
         let text = format_binary_hex_view(&display_name, &buf, Some(meta.len()));
@@ -1131,16 +1143,21 @@ pub fn load_path_for_diff(path: &Path) -> Result<LoadedDiffFile, String> {
 
     let probe_len = bytes.len().min(8192);
     let looks_binary = bytes[..probe_len].contains(&0);
-    if !looks_binary {
-        if let Ok(utf8) = String::from_utf8(bytes.clone()) {
-            return Ok(LoadedDiffFile {
-                display_name,
-                kind: DiffFileKind::Text,
-                text: utf8,
-                language_hint: language_hint_for_extension(&ext_lower),
-            });
+    let bytes = if !looks_binary {
+        match String::from_utf8(bytes) {
+            Ok(utf8) => {
+                return Ok(LoadedDiffFile {
+                    display_name,
+                    kind: DiffFileKind::Text,
+                    text: utf8,
+                    language_hint: language_hint_for_extension(&ext_lower),
+                });
+            }
+            Err(err) => err.into_bytes(),
         }
-    }
+    } else {
+        bytes
+    };
 
     let text = format_binary_hex_view(&display_name, &bytes, Some(bytes.len() as u64));
     Ok(LoadedDiffFile {

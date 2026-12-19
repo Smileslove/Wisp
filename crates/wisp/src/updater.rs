@@ -486,7 +486,8 @@ impl UpdateWorker {
 
                 match cmd {
                     WorkerCommand::Check => {
-                        let result = check_latest_release().map_err(|e| format!("{e:#}"));
+                        let result =
+                            check_latest_release(&worker_cancel).map_err(|e| format!("{e:#}"));
                         emit(UpdateEvent::CheckFinished(result));
                     }
                     WorkerCommand::DownloadAndInstall(release) => {
@@ -546,12 +547,46 @@ impl Drop for UpdateWorker {
     }
 }
 
-fn check_latest_release() -> Result<Option<UpdateRelease>> {
+fn new_background_command(program: &str) -> Command {
+    let cmd = Command::new(program);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut cmd = cmd;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        return cmd;
+    }
+    #[cfg(not(target_os = "windows"))]
+    cmd
+}
+
+fn is_safe_single_component(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.contains(['/', '\\', '\0'])
+        && Path::new(name)
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+}
+
+fn validate_https_url(url: &str) -> Result<()> {
+    if !url.starts_with("https://") || url.chars().any(char::is_control) {
+        bail!("拒绝不安全的远程更新地址（仅允许 HTTPS）");
+    }
+    Ok(())
+}
+
+fn check_latest_release(cancel: &AtomicBool) -> Result<Option<UpdateRelease>> {
     let platform = current_platform_label();
-    let release = match fetch_url_text(LATEST_MANIFEST_URL) {
+    let release = match fetch_url_text(LATEST_MANIFEST_URL, cancel) {
         Ok(body) => parse_latest_manifest(&body, platform)?,
-        Err(_) => {
-            let api_body = fetch_url_text(GITHUB_API_LATEST_URL)
+        Err(first_err) => {
+            if cancel.load(Ordering::SeqCst) {
+                return Err(first_err);
+            }
+            let api_body = fetch_url_text(GITHUB_API_LATEST_URL, cancel)
                 .context("连接 GitHub Releases 失败，请检查网络或代理设置")?;
             parse_github_release_api(&api_body, platform)?
         }
@@ -563,8 +598,9 @@ fn check_latest_release() -> Result<Option<UpdateRelease>> {
     }
 }
 
-fn fetch_url_text(url: &str) -> Result<String> {
-    let output = Command::new("curl")
+fn fetch_url_text(url: &str, cancel: &AtomicBool) -> Result<String> {
+    validate_https_url(url)?;
+    let mut child = new_background_command("curl")
         .args([
             "-fsSL",
             "--connect-timeout",
@@ -577,13 +613,38 @@ fn fetch_url_text(url: &str) -> Result<String> {
             "Accept: application/json",
             url,
         ])
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
         .context("无法调用系统 curl 执行网络请求")?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        bail!("请求失败（{}）: {}", output.status, stderr.trim());
+
+    let mut stdout = child.stdout.take();
+    let reader = thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut out) = stdout.take() {
+            let _ = std::io::Read::read_to_end(&mut out, &mut buf);
+        }
+        buf
+    });
+
+    let status = loop {
+        if cancel.load(Ordering::SeqCst) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = reader.join();
+            bail!("已取消检查更新");
+        }
+        if let Some(status) = child.try_wait().context("等待网络请求进程失败")? {
+            break status;
+        }
+        thread::sleep(Duration::from_millis(60));
+    };
+
+    let bytes = reader.join().unwrap_or_default();
+    if !status.success() {
+        bail!("请求失败（{status}）");
     }
-    String::from_utf8(output.stdout).context("更新响应不是有效的 UTF-8 文本")
+    String::from_utf8(bytes).context("更新响应不是有效的 UTF-8 文本")
 }
 
 fn download_verify_and_install(
@@ -596,6 +657,11 @@ fn download_verify_and_install(
         .as_ref()
         .ok_or_else(|| anyhow!("当前平台（{}）暂无可下载安装包", current_platform_label()))?;
 
+    validate_https_url(&asset.url)?;
+    if !is_safe_single_component(&release.version) || !is_safe_single_component(&asset.filename) {
+        bail!("更新元数据包含非法文件名或版本号，已中止下载");
+    }
+
     let download_dir = std::env::temp_dir().join(format!("wisp-update-{}", release.version));
     std::fs::create_dir_all(&download_dir).context("无法创建临时下载目录")?;
     let archive_path = download_dir.join(&asset.filename);
@@ -603,9 +669,9 @@ fn download_verify_and_install(
         let _ = std::fs::remove_file(&archive_path);
     }
 
-    let mut child = Command::new("curl")
+    let mut child = new_background_command("curl")
         .args([
-            "-fSL",
+            "-fsSL",
             "--connect-timeout",
             "15",
             "-H",
@@ -615,7 +681,7 @@ fn download_verify_and_install(
         .arg(&archive_path)
         .arg(&asset.url)
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::null())
         .spawn()
         .context("无法启动 curl 下载更新包")?;
 
@@ -649,13 +715,22 @@ fn download_verify_and_install(
 
     emit(UpdateEvent::Verifying);
 
-    if let Some(expected_sha) = asset.sha256.as_deref() {
-        let bytes = std::fs::read(&archive_path).context("读取已下载的更新包失败")?;
-        let actual_sha = wisp_tools::codec::sha256_hex(&bytes);
-        if !actual_sha.eq_ignore_ascii_case(expected_sha.trim()) {
-            let _ = std::fs::remove_file(&archive_path);
-            bail!("安装包 SHA-256 校验失败，已中止安装");
-        }
+    let Some(expected_sha) = asset
+        .sha256
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(InstallOutcome::ManualRequired {
+            archive_path,
+            reason: "该版本缺少 SHA-256 校验值，已跳过自动覆盖安装，请手动核对后安装".to_owned(),
+        });
+    };
+    let bytes = std::fs::read(&archive_path).context("读取已下载的更新包失败")?;
+    let actual_sha = wisp_tools::codec::sha256_hex(&bytes);
+    if !actual_sha.eq_ignore_ascii_case(expected_sha) {
+        let _ = std::fs::remove_file(&archive_path);
+        bail!("安装包 SHA-256 校验失败，已中止安装");
     }
 
     install_archive_in_place(&archive_path, &release.version)
@@ -937,6 +1012,13 @@ pub(crate) fn launch_updated_app(target: &Path) -> Result<()> {
 
 /// Open an external URL or local directory in the system browser / file manager.
 pub(crate) fn open_external(target: &str) -> Result<()> {
+    if target.chars().any(char::is_control) {
+        bail!("拒绝打开包含控制字符的目标路径");
+    }
+    let is_url = target.contains("://");
+    if is_url && !target.starts_with("https://") && !target.starts_with("http://") {
+        bail!("仅允许打开 HTTP(S) 链接或本地目录");
+    }
     #[cfg(target_os = "macos")]
     {
         Command::new("open")
@@ -947,8 +1029,9 @@ pub(crate) fn open_external(target: &str) -> Result<()> {
     }
     #[cfg(target_os = "windows")]
     {
-        Command::new("cmd")
-            .args(["/C", "start", "", target])
+        // Use explorer.exe directly instead of `cmd /C start` to avoid shell metacharacter injection.
+        new_background_command("explorer.exe")
+            .arg(target)
             .spawn()
             .context("无法打开链接")?;
         Ok(())

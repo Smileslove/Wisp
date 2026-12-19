@@ -15,6 +15,7 @@ pub(in crate::app) struct CodecController {
     pub(in crate::app) kind: CodecKind,
     pub(in crate::app) direction: CodecDirection,
     pub(in crate::app) result: CodecResult,
+    output_char_count: usize,
 }
 
 impl CodecController {
@@ -24,6 +25,7 @@ impl CodecController {
             kind: CodecKind::Base64,
             direction: CodecDirection::Encode,
             result: CodecResult::default(),
+            output_char_count: 0,
         };
         controller.recompute();
         controller
@@ -37,6 +39,7 @@ impl CodecController {
     pub(in crate::app) fn recompute(&mut self) {
         let input = self.input_editor.get_content();
         self.result = codec::run_codec(&input, self.kind, self.direction);
+        self.output_char_count = self.result.output.chars().count();
     }
 
     pub(in crate::app) fn selection(&self) -> DiffPaneSelection {
@@ -66,7 +69,7 @@ impl CodecController {
             error: self.result.error.as_deref(),
             hashes,
             input_char_count: self.input_editor.content.len_chars(),
-            output_char_count: self.result.output.chars().count(),
+            output_char_count: self.output_char_count,
             input_selection: self.selection(),
         }
     }

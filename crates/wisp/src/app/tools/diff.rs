@@ -515,21 +515,14 @@ impl DiffController {
                 style,
             };
             if let Ok(FormatOutcome::Changed { edits, .. }) = registry.format(&request, &cancel) {
-                let mut formatted = source;
+                let mut chars: Vec<char> = source.chars().collect();
                 for edit in edits.into_iter().rev() {
-                    let chars: Vec<char> = formatted.chars().collect();
                     let start = edit.range.start.min(chars.len());
                     let end = edit.range.end.min(chars.len()).max(start);
-                    let mut next = String::with_capacity(formatted.len() + edit.replacement.len());
-                    for &c in &chars[..start] {
-                        next.push(c);
-                    }
-                    next.push_str(&edit.replacement);
-                    for &c in &chars[end..] {
-                        next.push(c);
-                    }
-                    formatted = next;
+                    chars.splice(start..end, edit.replacement.chars());
                 }
+                let formatted: String = chars.into_iter().collect();
+                self.expanded_folds.clear();
                 self.set_pane_text(pane, formatted);
                 any_changed = true;
             }
@@ -848,12 +841,16 @@ fn decode_image_for_diff(path: &Path) -> Result<DiffImageBuffer, String> {
         .map(|e| e.to_string_lossy().to_ascii_uppercase())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "IMAGE".to_owned());
-    let dynamic = image::ImageReader::open(path)
+    let mut reader = image::ImageReader::open(path)
         .map_err(|e| format!("无法打开图片: {e}"))?
         .with_guessed_format()
-        .map_err(|e| format!("无法识别图片格式: {e}"))?
-        .decode()
-        .map_err(|e| format!("图片解码失败: {e}"))?;
+        .map_err(|e| format!("无法识别图片格式: {e}"))?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(16_384);
+    limits.max_image_height = Some(16_384);
+    limits.max_alloc = Some(256 * 1024 * 1024);
+    reader.limits(limits);
+    let dynamic = reader.decode().map_err(|e| format!("图片解码失败: {e}"))?;
     let orig_width = dynamic.width();
     let orig_height = dynamic.height();
     const MAX_DIM: u32 = 1400;

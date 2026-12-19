@@ -1773,7 +1773,7 @@ fn draw_block_lines(
                         text_clip,
                     );
                     *max_line_width =
-                        max_line_width.max((pill_rect.right() - columns.text_left).max(0.0));
+                        max_line_width.max((pill_rect.right() - text_origin).max(0.0));
                     push_clipped_hit(
                         hits,
                         pill_rect,

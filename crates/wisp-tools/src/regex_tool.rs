@@ -82,6 +82,7 @@ pub fn run_regex_tool(
     };
 
     let line_starts = compute_line_starts(input);
+    let mut cursor = LineColCursor::default();
     let mut highlights = Vec::new();
     let mut match_count = 0usize;
 
@@ -90,7 +91,16 @@ pub fn run_regex_tool(
     if mode == RegexMode::Replace {
         for m in regex.find_iter(input) {
             match_count += 1;
-            push_match_highlights(input, &line_starts, m.start(), m.end(), &mut highlights);
+            if highlights.len() < MAX_RENDERED_HIGHLIGHTS {
+                push_match_highlights(
+                    input,
+                    &line_starts,
+                    &mut cursor,
+                    m.start(),
+                    m.end(),
+                    &mut highlights,
+                );
+            }
         }
         let replaced = regex.replace_all(input, replacement).into_owned();
         let output_lines = if replaced.is_empty() {
@@ -109,21 +119,31 @@ pub fn run_regex_tool(
     }
 
     let mut out = String::new();
+    let mut truncated = false;
     for caps in regex.captures_iter(input) {
         let Some(full) = caps.get(0) else {
             continue;
         };
         match_count += 1;
-        push_match_highlights(
-            input,
-            &line_starts,
-            full.start(),
-            full.end(),
-            &mut highlights,
-        );
-
-        let (start_line, start_col) = byte_to_line_col(input, &line_starts, full.start());
-        let (end_line, end_col) = byte_to_line_col(input, &line_starts, full.end());
+        if match_count > MAX_RENDERED_MATCHES {
+            truncated = true;
+            continue;
+        }
+        let (start_line, start_col) = cursor.line_col(input, &line_starts, full.start());
+        let (end_line, end_col) = cursor.line_col(input, &line_starts, full.end());
+        if highlights.len() < MAX_RENDERED_HIGHLIGHTS {
+            push_match_highlights_at(
+                input,
+                &line_starts,
+                start_line,
+                start_col,
+                end_line,
+                end_col,
+                full.start(),
+                full.end(),
+                &mut highlights,
+            );
+        }
         if match_count > 1 {
             out.push('\n');
         }
@@ -167,6 +187,13 @@ pub fn run_regex_tool(
         out.push_str("（未找到匹配项）");
     } else if out.ends_with('\n') {
         out.pop();
+    }
+    if truncated {
+        let _ = write!(
+            out,
+            "\n\n... 已省略其余 {} 处匹配（最多展示前 {MAX_RENDERED_MATCHES} 处）",
+            match_count - MAX_RENDERED_MATCHES
+        );
     }
 
     let output_lines = out.split('\n').map(str::to_owned).collect();
@@ -231,6 +258,7 @@ fn run_fancy_regex(
     };
 
     let line_starts = compute_line_starts(input);
+    let mut cursor = LineColCursor::default();
     let mut highlights = Vec::new();
     let mut match_count = 0usize;
     let capture_names: Vec<Option<&str>> = regex.capture_names().collect();
@@ -248,7 +276,16 @@ fn run_fancy_regex(
                 };
             };
             match_count += 1;
-            push_match_highlights(input, &line_starts, m.start(), m.end(), &mut highlights);
+            if highlights.len() < MAX_RENDERED_HIGHLIGHTS {
+                push_match_highlights(
+                    input,
+                    &line_starts,
+                    &mut cursor,
+                    m.start(),
+                    m.end(),
+                    &mut highlights,
+                );
+            }
         }
         let replaced = regex.replace_all(input, replacement).into_owned();
         let output_lines = if replaced.is_empty() {
@@ -267,6 +304,7 @@ fn run_fancy_regex(
     }
 
     let mut out = String::new();
+    let mut truncated = false;
     for caps in regex.captures_iter(input) {
         let Ok(caps) = caps else {
             return RegexResult {
@@ -282,16 +320,25 @@ fn run_fancy_regex(
             continue;
         };
         match_count += 1;
-        push_match_highlights(
-            input,
-            &line_starts,
-            full.start(),
-            full.end(),
-            &mut highlights,
-        );
-
-        let (start_line, start_col) = byte_to_line_col(input, &line_starts, full.start());
-        let (end_line, end_col) = byte_to_line_col(input, &line_starts, full.end());
+        if match_count > MAX_RENDERED_MATCHES {
+            truncated = true;
+            continue;
+        }
+        let (start_line, start_col) = cursor.line_col(input, &line_starts, full.start());
+        let (end_line, end_col) = cursor.line_col(input, &line_starts, full.end());
+        if highlights.len() < MAX_RENDERED_HIGHLIGHTS {
+            push_match_highlights_at(
+                input,
+                &line_starts,
+                start_line,
+                start_col,
+                end_line,
+                end_col,
+                full.start(),
+                full.end(),
+                &mut highlights,
+            );
+        }
         if match_count > 1 {
             out.push('\n');
         }
@@ -336,6 +383,13 @@ fn run_fancy_regex(
     } else if out.ends_with('\n') {
         out.pop();
     }
+    if truncated {
+        let _ = write!(
+            out,
+            "\n\n... 已省略其余 {} 处匹配（最多展示前 {MAX_RENDERED_MATCHES} 处）",
+            match_count - MAX_RENDERED_MATCHES
+        );
+    }
 
     let output_lines = out.split('\n').map(str::to_owned).collect();
     let summary = if match_count == 0 {
@@ -363,19 +417,46 @@ fn compute_line_starts(text: &str) -> Vec<usize> {
     starts
 }
 
-fn byte_to_line_col(text: &str, line_starts: &[usize], byte_offset: usize) -> (usize, usize) {
-    let line = match line_starts.binary_search(&byte_offset) {
-        Ok(idx) => idx,
-        Err(idx) => idx.saturating_sub(1),
-    };
-    let line_start = line_starts[line];
-    let col = text[line_start..byte_offset].chars().count();
-    (line, col)
+const MAX_RENDERED_MATCHES: usize = 5_000;
+const MAX_RENDERED_HIGHLIGHTS: usize = 5_000;
+
+/// Monotonic cursor turning sequential byte offsets into `(line, char_col)` in O(N) total time
+/// instead of rescanning from line start on every match.
+#[derive(Default)]
+struct LineColCursor {
+    line: usize,
+    byte: usize,
+    col: usize,
+}
+
+impl LineColCursor {
+    fn line_col(
+        &mut self,
+        text: &str,
+        line_starts: &[usize],
+        byte_offset: usize,
+    ) -> (usize, usize) {
+        let line = match line_starts.binary_search(&byte_offset) {
+            Ok(idx) => idx,
+            Err(idx) => idx.saturating_sub(1),
+        };
+        if line == self.line && byte_offset >= self.byte {
+            self.col += text[self.byte..byte_offset].chars().count();
+            self.byte = byte_offset;
+        } else {
+            let line_start = line_starts[line];
+            self.line = line;
+            self.byte = byte_offset;
+            self.col = text[line_start..byte_offset].chars().count();
+        }
+        (self.line, self.col)
+    }
 }
 
 fn push_match_highlights(
     text: &str,
     line_starts: &[usize],
+    cursor: &mut LineColCursor,
     start_byte: usize,
     end_byte: usize,
     out: &mut Vec<RegexHighlightSpan>,
@@ -383,20 +464,57 @@ fn push_match_highlights(
     if start_byte >= end_byte {
         return;
     }
-    let (start_line, start_col) = byte_to_line_col(text, line_starts, start_byte);
-    let (end_line, end_col) = byte_to_line_col(text, line_starts, end_byte);
+    let (start_line, start_col) = cursor.line_col(text, line_starts, start_byte);
+    let (end_line, end_col) = cursor.line_col(text, line_starts, end_byte);
+    push_match_highlights_at(
+        text,
+        line_starts,
+        start_line,
+        start_col,
+        end_line,
+        end_col,
+        start_byte,
+        end_byte,
+        out,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_match_highlights_at(
+    text: &str,
+    line_starts: &[usize],
+    start_line: usize,
+    start_col: usize,
+    end_line: usize,
+    end_col: usize,
+    start_byte: usize,
+    end_byte: usize,
+    out: &mut Vec<RegexHighlightSpan>,
+) {
+    if start_byte >= end_byte {
+        return;
+    }
+    if start_line == end_line {
+        if end_col > start_col {
+            out.push(RegexHighlightSpan {
+                line: start_line,
+                start_col,
+                end_col,
+            });
+        }
+        return;
+    }
     for line in start_line..=end_line {
         let line_start = line_starts[line];
         let line_end = line_starts
             .get(line + 1)
             .map_or(text.len(), |&next| next.saturating_sub(1));
         let line_text = text[line_start..line_end].trim_end_matches('\r');
-        let line_chars = line_text.chars().count();
         let sc = if line == start_line { start_col } else { 0 };
         let ec = if line == end_line {
             end_col
         } else {
-            line_chars
+            line_text.chars().count()
         };
         if ec > sc {
             out.push(RegexHighlightSpan {

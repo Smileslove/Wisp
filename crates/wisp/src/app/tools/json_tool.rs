@@ -210,6 +210,10 @@ impl JsonController {
                 self.recompute();
             }
             JsonToolAction::Focus(target) => {
+                if self.focus != target {
+                    self.query.selected_all = false;
+                    self.root_name.selected_all = false;
+                }
                 self.focus = target;
             }
             JsonToolAction::FillSample => {
@@ -250,7 +254,11 @@ impl JsonController {
         command: Option<Command>,
         text: Option<&str>,
     ) -> ToolKeyOutcome {
-        if matches!(logical_key, Key::Named(NamedKey::Tab)) {
+        if matches!(logical_key, Key::Named(NamedKey::Tab))
+            && matches!(self.mode, CoreMode::Query | CoreMode::Codegen)
+        {
+            self.query.selected_all = false;
+            self.root_name.selected_all = false;
             self.focus = match (self.focus, self.mode) {
                 (JsonToolFocus::Input, CoreMode::Query) => JsonToolFocus::Query,
                 (JsonToolFocus::Query, _) => JsonToolFocus::Input,

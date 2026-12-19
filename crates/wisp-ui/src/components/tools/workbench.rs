@@ -526,25 +526,31 @@ fn draw_editable_input_pane(
 
         // Regex / inline match highlights (painted under selection & text)
         if !highlights.is_empty() {
-            let line_chars = clean_str.chars().count();
-            for span in highlights.iter().filter(|s| s.line == line_idx) {
-                let sc = span.start_col.min(line_chars);
-                let ec = span.end_col.min(line_chars);
-                if ec > sc {
-                    let start_x = text_x + measure_prefix(frame, mono_font, clean_str, sc);
-                    let end_x = (text_x + measure_prefix(frame, mono_font, clean_str, ec))
-                        .max(start_x + 4.0);
-                    frame.rect_clipped(
-                        Rect::new(
-                            start_x,
-                            row_y + 1.0,
-                            (end_x - start_x).max(0.0),
-                            (row_h - 2.0).max(2.0),
-                        ),
-                        palette.selected,
-                        3.0,
-                        text_clip,
-                    );
+            let first = highlights.partition_point(|s| s.line < line_idx);
+            if first < highlights.len() && highlights[first].line == line_idx {
+                let line_chars = clean_str.chars().count();
+                for span in &highlights[first..] {
+                    if span.line != line_idx {
+                        break;
+                    }
+                    let sc = span.start_col.min(line_chars);
+                    let ec = span.end_col.min(line_chars);
+                    if ec > sc {
+                        let start_x = text_x + measure_prefix(frame, mono_font, clean_str, sc);
+                        let end_x = (text_x + measure_prefix(frame, mono_font, clean_str, ec))
+                            .max(start_x + 4.0);
+                        frame.rect_clipped(
+                            Rect::new(
+                                start_x,
+                                row_y + 1.0,
+                                (end_x - start_x).max(0.0),
+                                (row_h - 2.0).max(2.0),
+                            ),
+                            palette.selected,
+                            3.0,
+                            text_clip,
+                        );
+                    }
                 }
             }
         }

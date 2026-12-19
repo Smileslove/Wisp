@@ -1935,7 +1935,7 @@ impl ShellState {
 
     /// Scroll the main block viewport or active tool horizontally when word wrap is off.
     pub fn scroll_horizontal(&mut self, delta_x: f32) -> bool {
-        if self.settings.open || self.language_menu_is_open() {
+        if self.settings.open || self.update_modal_open || self.language_menu_is_open() {
             return false;
         }
         let sidebar = self
@@ -4810,11 +4810,13 @@ impl ShellState {
             self.settings.last_body = result.settings_body;
             self.language_menu.last_card = result.language_menu_card;
             self.language_menu.visible_rows = result.language_menu_visible_rows.max(1);
-            self.language_menu.scroll_row = self.language_menu.scroll_row.min(
-                filtered_language_choices(&self.language_menu.query)
-                    .len()
-                    .saturating_sub(self.language_menu.visible_rows),
-            );
+            if self.language_menu_is_open() {
+                self.language_menu.scroll_row = self.language_menu.scroll_row.min(
+                    filtered_language_choices(&self.language_menu.query)
+                        .len()
+                        .saturating_sub(self.language_menu.visible_rows),
+                );
+            }
             self.caret_rect = result.caret_rect;
             self.overlay_hit_start = result.overlay_hit_start;
             self.sidebar_scroll_y = self.sidebar_scroll_y.clamp(0.0, self.max_sidebar_scroll_y);

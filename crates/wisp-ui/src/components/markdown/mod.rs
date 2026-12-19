@@ -978,7 +978,7 @@ fn paint_visual_line(
     let mut cached_byte: Option<usize> = None;
     let mut cached_pos = TextPosition::new(0, 0);
     let mut pos_for_byte = |byte: usize| -> TextPosition {
-        let clamped = byte.min(ctx.source.len());
+        let clamped = ctx.source.floor_char_boundary(byte.min(ctx.source.len()));
         if let Some(prev_b) = cached_byte {
             if clamped >= prev_b {
                 let slice = &ctx.source[prev_b..clamped];
@@ -1000,7 +1000,10 @@ fn paint_visual_line(
         if slot.is_preedit {
             continue;
         }
-        let pos = pos_for_byte(slot.source_byte);
+        let base_byte = ctx
+            .source
+            .floor_char_boundary(slot.source_byte.min(ctx.source.len()));
+        let pos = pos_for_byte(base_byte);
         let half = (slot.width * 0.5).max(1.0);
         push_clipped_hit(
             ctx.hits,
@@ -1012,7 +1015,10 @@ fn paint_visual_line(
                 column: pos.column,
             },
         );
-        let next_byte = (slot.source_byte + slot.ch.len_utf8()).min(ctx.source.len());
+        let next_byte = ctx.source[base_byte..]
+            .chars()
+            .next()
+            .map_or(base_byte, |c| base_byte + c.len_utf8());
         let next_pos = pos_for_byte(next_byte);
         push_clipped_hit(
             ctx.hits,

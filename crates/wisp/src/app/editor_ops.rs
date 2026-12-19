@@ -501,7 +501,11 @@ impl WispApp {
                         self.session.model.move_paragraph_down(true)?;
                         self.shell.request_reveal_caret();
                     }
-                    Command::Format => self.start_format()?,
+                    Command::Format => {
+                        if !self.is_active_block_markdown_locked() {
+                            self.start_format()?;
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -694,15 +698,16 @@ impl WispApp {
         if !self.session.model.has_open_documents() {
             return Ok(());
         }
+        self.session.model.select_block(block_index)?;
+        self.shell.editor_focused = true;
+        if self.is_active_block_markdown_locked() {
+            return Ok(());
+        }
         match action {
             BlockTransformAction::Format => {
-                self.session.model.select_block(block_index)?;
-                self.shell.editor_focused = true;
                 self.start_format()?;
             }
             transform => {
-                self.session.model.select_block(block_index)?;
-                self.shell.editor_focused = true;
                 let result =
                     self.session
                         .model

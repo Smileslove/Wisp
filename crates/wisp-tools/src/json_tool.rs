@@ -754,6 +754,8 @@ enum FilterLiteral {
     Null,
 }
 
+const MAX_JSONPATH_NODES: usize = 50_000;
+
 /// Evaluate a JSONPath expression against `root`.
 pub fn eval_jsonpath<'a>(root: &'a Value, expr: &str) -> Result<Vec<&'a Value>, String> {
     let segments = parse_jsonpath(expr)?;
@@ -762,6 +764,11 @@ pub fn eval_jsonpath<'a>(root: &'a Value, expr: &str) -> Result<Vec<&'a Value>, 
         let mut next = Vec::new();
         for node in current {
             apply_segment(node, &seg, &mut next);
+            if next.len() > MAX_JSONPATH_NODES {
+                return Err(format!(
+                    "JSONPath 匹配节点数超过上限（{MAX_JSONPATH_NODES}），请收窄查询条件"
+                ));
+            }
         }
         current = next;
     }

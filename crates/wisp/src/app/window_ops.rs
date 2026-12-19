@@ -111,10 +111,13 @@ impl WispApp {
             }
         }
         self.shell.editor_focused = focused
+            && !self.update_modal_open
             && !self.shell.settings_is_open()
             && !self.shell.language_menu_is_open()
             && !self.shell.search_focused
+            && !self.shell.find_is_focused()
             && !self.shell.is_renaming_document()
+            && self.shell.sidebar_view != wisp_ui::SidebarView::Tools
             && self.session.model.has_open_documents();
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.set_foreground(focused && !self.occluded);

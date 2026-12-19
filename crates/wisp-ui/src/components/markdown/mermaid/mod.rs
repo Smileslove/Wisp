@@ -973,9 +973,9 @@ fn paint_gantt(
         .iter()
         .map(|t| t.end)
         .max()
-        .unwrap_or(min_t + 1)
-        .max(min_t + 1);
-    let span = (max_t - min_t) as f64;
+        .unwrap_or_else(|| min_t.saturating_add(1))
+        .max(min_t.saturating_add(1));
+    let span = (max_t.saturating_sub(min_t).max(1)) as f64;
     let label_w = (inner.w * 0.32).clamp(80.0, 160.0);
     let bar_x = inner.x + label_w + 8.0;
     let bar_w = (inner.w - label_w - 12.0).max(40.0);

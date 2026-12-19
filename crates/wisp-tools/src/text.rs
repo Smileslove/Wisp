@@ -381,8 +381,12 @@ fn strip_ansi_codes(input: &str) -> String {
                 }
                 continue;
             }
-            // Single-character ESC sequence (e.g. ESC ( B or ESC M)
-            i = (i + 2).min(bytes.len());
+            // Single-character ESC sequence (e.g. ESC ( B or ESC M).
+            // Never advance blindly by 2 bytes, which could land mid-codepoint on multi-byte UTF-8.
+            i += 1;
+            if i < bytes.len() && (0x20..=0x7e).contains(&bytes[i]) {
+                i += 1;
+            }
             continue;
         }
         // Copy next full UTF-8 char
