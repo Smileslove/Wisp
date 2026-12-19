@@ -33,17 +33,23 @@ pub(crate) struct PreparedMermaid {
     pub(crate) font_size: f32,
 }
 
-type MermaidCache = Mutex<HashMap<u64, Option<Arc<Diagram>>>>;
+#[derive(Default)]
+struct MermaidCacheState {
+    entries: HashMap<u64, Option<Arc<Diagram>>>,
+    order: VecDeque<u64>,
+}
+
+type MermaidCache = Mutex<MermaidCacheState>;
 
 fn parse_cached(source: &str) -> Option<Arc<Diagram>> {
     static CACHE: OnceLock<MermaidCache> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let cache = CACHE.get_or_init(|| Mutex::new(MermaidCacheState::default()));
     let mut hasher = DefaultHasher::new();
     source.hash(&mut hasher);
     let key = hasher.finish();
 
     if let Ok(guard) = cache.lock() {
-        if let Some(hit) = guard.get(&key) {
+        if let Some(hit) = guard.entries.get(&key) {
             return hit.clone();
         }
     }
@@ -54,10 +60,15 @@ fn parse_cached(source: &str) -> Option<Arc<Diagram>> {
     };
 
     if let Ok(mut guard) = cache.lock() {
-        if guard.len() >= MAX_CACHE_ENTRIES {
-            guard.clear();
+        while guard.entries.len() >= MAX_CACHE_ENTRIES {
+            if let Some(oldest) = guard.order.pop_front() {
+                guard.entries.remove(&oldest);
+            } else {
+                break;
+            }
         }
-        guard.insert(key, parsed.clone());
+        guard.order.push_back(key);
+        guard.entries.insert(key, parsed.clone());
     }
     parsed
 }

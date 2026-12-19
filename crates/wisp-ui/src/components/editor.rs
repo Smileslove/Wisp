@@ -447,9 +447,10 @@ struct BlockWrapLayout {
     visual_rows: usize,
     /// Prefix sums of visual rows per logical line when exact wrapping is active
     /// (`len() == line_count + 1`). `None` means 1 visual row per logical line.
-    row_offsets: Option<Vec<usize>>,
+    row_offsets: Option<std::sync::Arc<Vec<usize>>>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compute_block_wrap_layout(
     frame: &mut Painter<'_, '_>,
     block: BlockView<'_>,
@@ -461,12 +462,58 @@ fn compute_block_wrap_layout(
     metrics: EditorMetrics,
     wrap_width: f32,
 ) -> BlockWrapLayout {
+    use std::cell::RefCell;
+    use std::collections::{HashMap, VecDeque};
+    use std::sync::Arc;
+
     if !options.word_wrap || line_count > MAX_EXACT_WRAP_LINES || wrap_width <= 0.0 {
         return BlockWrapLayout {
             visual_rows: line_count.max(1),
             row_offsets: None,
         };
     }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    struct WrapCacheKey {
+        block_id: String,
+        revision: u64,
+        line_count: usize,
+        wrap_width_bits: u32,
+        font_size_bits: u32,
+        font_revision: u64,
+        indent: IndentStyle,
+    }
+
+    type WrapCacheMap = (
+        HashMap<WrapCacheKey, (usize, Arc<Vec<usize>>)>,
+        VecDeque<WrapCacheKey>,
+    );
+
+    const MAX_WRAP_CACHE: usize = 64;
+    thread_local! {
+        static WRAP_LAYOUT_CACHE: RefCell<WrapCacheMap> =
+            RefCell::new((HashMap::new(), VecDeque::new()));
+    }
+
+    let key = WrapCacheKey {
+        block_id: block.id.to_owned(),
+        revision: block.revision,
+        line_count,
+        wrap_width_bits: wrap_width.to_bits(),
+        font_size_bits: metrics.font_size.to_bits(),
+        font_revision: frame.font_revision(),
+        indent: options.indent,
+    };
+
+    if let Some((visual_rows, offsets)) =
+        WRAP_LAYOUT_CACHE.with(|cache| cache.borrow().0.get(&key).cloned())
+    {
+        return BlockWrapLayout {
+            visual_rows,
+            row_offsets: Some(offsets),
+        };
+    }
+
     let live = active && editor.is_some();
     if !live {
         state.render_caches.borrow_mut().offsets.ensure(block);
@@ -494,8 +541,21 @@ fn compute_block_wrap_layout(
         total += rows;
         offsets.push(total);
     }
+    let visual_rows = total.max(1);
+    let offsets = Arc::new(offsets);
+    WRAP_LAYOUT_CACHE.with(|cache| {
+        let mut guard = cache.borrow_mut();
+        let (map, order) = &mut *guard;
+        if map.len() >= MAX_WRAP_CACHE {
+            if let Some(oldest) = order.pop_front() {
+                map.remove(&oldest);
+            }
+        }
+        order.push_back(key.clone());
+        map.insert(key, (visual_rows, Arc::clone(&offsets)));
+    });
     BlockWrapLayout {
-        visual_rows: total.max(1),
+        visual_rows,
         row_offsets: Some(offsets),
     }
 }
@@ -551,7 +611,8 @@ pub(super) fn draw_blocks(
 
     let mut block_layouts = Vec::with_capacity(line_counts.len());
     let mut todo_views = Vec::with_capacity(line_counts.len());
-    let mut md_prepared: Vec<Option<PreparedMarkdown>> = Vec::with_capacity(line_counts.len());
+    let mut md_prepared: Vec<Option<std::sync::Arc<PreparedMarkdown>>> =
+        Vec::with_capacity(line_counts.len());
     let mut block_heights = Vec::with_capacity(line_counts.len());
     let md_content_width = (viewport.right() - columns.text_left - BLOCK_SIDE_PAD).max(120.0);
     for (block_index, &line_count) in line_counts.iter().enumerate() {

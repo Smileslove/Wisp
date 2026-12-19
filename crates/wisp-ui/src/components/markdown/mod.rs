@@ -90,7 +90,9 @@ pub(crate) fn block_source_text(
     block.stored_text.to_owned()
 }
 
-/// Parse and lay out a Markdown block once at local `origin_y = 0.0`.
+/// Parse and lay out a Markdown block once at local `origin_y = 0.0`, backed by a bounded
+/// per-thread FIFO cache so caret blinks, scrolling, and unrelated hovers avoid re-parsing
+/// and re-measuring unchanged Markdown blocks every frame.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::components) fn prepare_markdown_block(
     frame: &mut Painter<'_, '_>,
@@ -101,7 +103,71 @@ pub(in crate::components) fn prepare_markdown_block(
     content_width: f32,
     metrics: EditorMetrics,
     state: &ShellState,
-) -> PreparedMarkdown {
+) -> std::sync::Arc<PreparedMarkdown> {
+    use std::cell::RefCell;
+    use std::collections::{HashMap, VecDeque};
+    use std::sync::Arc;
+
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    struct MdPrepareKey {
+        block_id: String,
+        revision: u64,
+        origin_x_bits: u32,
+        content_width_bits: u32,
+        font_size_bits: u32,
+        line_height_bits: u32,
+        font_revision: u64,
+        locked: bool,
+        active_caret: Option<(usize, usize)>,
+        selection: Option<((usize, usize), (usize, usize))>,
+        preedit: Option<String>,
+    }
+
+    type MdPrepareCache = (
+        HashMap<MdPrepareKey, Arc<PreparedMarkdown>>,
+        VecDeque<MdPrepareKey>,
+    );
+
+    const MAX_PREPARED_MD_CACHE: usize = 32;
+    thread_local! {
+        static MD_PREPARE_CACHE: RefCell<MdPrepareCache> =
+            RefCell::new((HashMap::new(), VecDeque::new()));
+    }
+
+    let locked = state.is_markdown_locked(block.id, block.language);
+    let active_caret = (!locked && active)
+        .then(|| editor.map(|e| (e.selection.end.line, e.selection.end.column)))
+        .flatten();
+    let selection = active
+        .then(|| {
+            editor.map(|e| {
+                let (s, end) = e.selection.range();
+                ((s.line, s.column), (end.line, end.column))
+            })
+        })
+        .flatten();
+    let preedit_owned = (!locked && active && state.editor_focused)
+        .then(|| state.preedit.as_ref().map(|p| p.text.clone()))
+        .flatten();
+
+    let key = MdPrepareKey {
+        block_id: block.id.to_owned(),
+        revision: block.revision,
+        origin_x_bits: origin_x.to_bits(),
+        content_width_bits: content_width.max(120.0).to_bits(),
+        font_size_bits: metrics.font_size.to_bits(),
+        line_height_bits: metrics.line_height.to_bits(),
+        font_revision: frame.font_revision(),
+        locked,
+        active_caret,
+        selection,
+        preedit: preedit_owned.clone(),
+    };
+
+    if let Some(hit) = MD_PREPARE_CACHE.with(|cache| cache.borrow().0.get(&key).cloned()) {
+        return hit;
+    }
+
     let source = block_source_text(block, active, editor);
     let index = LineIndex::new(&source);
     let selection_bytes = active
@@ -112,16 +178,13 @@ pub(in crate::components) fn prepare_markdown_block(
             })
         })
         .flatten();
-    let locked = state.is_markdown_locked(block.id, block.language);
     let active_caret_byte = (!locked && active)
         .then(|| editor.map(|e| index.pos_to_byte(&source, e.selection.end)))
         .flatten();
     let active_caret_line = (!locked && active)
         .then(|| editor.map(|e| e.selection.end.line))
         .flatten();
-    let preedit = (!locked && active && state.editor_focused)
-        .then(|| state.preedit.as_ref().map(|p| p.text.as_str()))
-        .flatten();
+    let preedit = preedit_owned.as_deref();
 
     let doc = parse_markdown(&source, &index, active_caret_byte, preedit);
     let md_metrics =
@@ -139,7 +202,7 @@ pub(in crate::components) fn prepare_markdown_block(
     let height = (BLOCK_TOP_PAD + laid.total_height + BLOCK_BOTTOM_PAD)
         .max(metrics.line_height + BLOCK_TOP_PAD + BLOCK_BOTTOM_PAD);
 
-    PreparedMarkdown {
+    let prepared = Arc::new(PreparedMarkdown {
         source,
         index,
         laid,
@@ -147,7 +210,21 @@ pub(in crate::components) fn prepare_markdown_block(
         active_caret_byte,
         active_caret_line,
         selection_bytes,
-    }
+    });
+
+    MD_PREPARE_CACHE.with(|cache| {
+        let mut guard = cache.borrow_mut();
+        let (map, order) = &mut *guard;
+        if map.len() >= MAX_PREPARED_MD_CACHE {
+            if let Some(oldest) = order.pop_front() {
+                map.remove(&oldest);
+            }
+        }
+        order.push_back(key.clone());
+        map.insert(key, Arc::clone(&prepared));
+    });
+
+    prepared
 }
 
 /// Draw a previously prepared Markdown live-preview block without re-parsing.

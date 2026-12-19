@@ -501,10 +501,8 @@ impl WispApp {
                         self.session.model.move_paragraph_down(true)?;
                         self.shell.request_reveal_caret();
                     }
-                    Command::Format => {
-                        if !self.is_active_block_markdown_locked() {
-                            self.start_format()?;
-                        }
+                    Command::Format if !self.is_active_block_markdown_locked() => {
+                        self.start_format()?;
                     }
                     _ => {}
                 }

@@ -1759,10 +1759,11 @@ impl ShellState {
         )
     }
 
-    /// Update the pointer and return whether hover state changed.
+    /// Update the pointer and return whether hover or drag visuals changed.
     pub fn pointer_moved(&mut self, x: f32, y: f32) -> bool {
+        let prev = self.pointer;
         let next = Some((x, y));
-        let pointer_changed = self.pointer != next;
+        let pointer_changed = prev != next;
         self.pointer = next;
 
         if self.settings.open {
@@ -1770,7 +1771,8 @@ impl ShellState {
                 | self.sidebar_drag.take().is_some()
                 | std::mem::take(&mut self.diff_splitter_dragging)
                 | std::mem::take(&mut self.diff_image_slider_dragging);
-            return pointer_changed || drag_changed;
+            let hover_changed = self.hover_visual_changed(prev, next);
+            return hover_changed || drag_changed;
         }
         if self.diff_image_slider_dragging && self.diff_image_canvas_rect.w > 20.0 {
             let next_ratio = ((x - self.diff_image_canvas_rect.x) / self.diff_image_canvas_rect.w)
@@ -1779,7 +1781,7 @@ impl ShellState {
                 self.diff_image_slider = next_ratio;
                 return true;
             }
-            return pointer_changed;
+            return false;
         }
         if self.diff_splitter_dragging && self.diff_body_rect.w > 20.0 {
             let next_ratio = ((x - self.diff_body_rect.x) / self.diff_body_rect.w).clamp(0.2, 0.8);
@@ -1787,7 +1789,7 @@ impl ShellState {
                 self.diff_split_ratio = next_ratio;
                 return true;
             }
-            return pointer_changed;
+            return false;
         }
 
         let target = self
@@ -1845,8 +1847,33 @@ impl ShellState {
         }
         if drag_changed {
             self.ensure_drag_animation_entries();
+            return true;
         }
-        pointer_changed || drag_changed
+        if !pointer_changed {
+            return false;
+        }
+        if self.color_picker.is_some() {
+            return true;
+        }
+        self.hover_visual_changed(prev, next)
+    }
+
+    fn hover_visual_changed(&self, prev: Option<(f32, f32)>, next: Option<(f32, f32)>) -> bool {
+        let resolve = |pt: Option<(f32, f32)>| -> Option<&HitTarget> {
+            let (x, y) = pt?;
+            let target = self
+                .hits
+                .iter()
+                .rev()
+                .find(|(rect, _)| rect.contains(x, y))
+                .map(|(_, action)| action)?;
+            // Moving across plain text characters does not change hover visuals.
+            match target {
+                HitTarget::EditorPosition { .. } | HitTarget::DiffPosition { .. } => None,
+                other => Some(other),
+            }
+        };
+        resolve(prev) != resolve(next)
     }
 
     /// Clear the pointer when it leaves the window.

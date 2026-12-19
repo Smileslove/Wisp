@@ -154,9 +154,7 @@ impl AppModel {
             {
                 for (block_index, block) in document.blocks.iter().enumerate() {
                     if wisp_core::is_todo_language(&block.language) {
-                        let raw = if active_id.as_deref() == Some(block.id.as_str())
-                            && self.active_unsynced
-                        {
+                        let raw = if active_id == Some(block.id.as_str()) && self.active_unsynced {
                             self.editor()?.get_content()
                         } else {
                             block.content.clone()
@@ -177,7 +175,7 @@ impl AppModel {
                         }
                         continue;
                     }
-                    if active_id.as_deref() == Some(block.id.as_str()) {
+                    if active_id == Some(block.id.as_str()) {
                         for (line, text) in self.editor()?.content.lines().enumerate() {
                             search_line(
                                 &mut results,

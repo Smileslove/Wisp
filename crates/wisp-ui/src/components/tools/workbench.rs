@@ -845,14 +845,35 @@ fn hit_column(frame: &mut Painter<'_, '_>, font_size: f32, line: &str, rel_x: f3
     if rel_x <= 0.0 || line.is_empty() {
         return 0;
     }
-    let mut prev_w = 0.0;
-    for (col, (byte_idx, ch)) in line.char_indices().enumerate() {
-        let next_end = byte_idx + ch.len_utf8();
-        let next_w = frame.measure(FontKind::Mono, font_size, &line[..next_end]);
-        if rel_x < (prev_w + next_w) * 0.5 {
-            return col;
-        }
-        prev_w = next_w;
+    let ends: Vec<usize> = line.char_indices().map(|(i, c)| i + c.len_utf8()).collect();
+    let total = ends.len();
+    if total == 0 {
+        return 0;
     }
-    line.chars().count()
+    // Binary-search the first prefix whose width reaches `rel_x` in O(log L) measurements.
+    let mut lo = 0usize;
+    let mut hi = total;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        let w = frame.measure(FontKind::Mono, font_size, &line[..ends[mid]]);
+        if w < rel_x {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    if lo >= total {
+        return total;
+    }
+    let prev_w = if lo == 0 {
+        0.0
+    } else {
+        frame.measure(FontKind::Mono, font_size, &line[..ends[lo - 1]])
+    };
+    let next_w = frame.measure(FontKind::Mono, font_size, &line[..ends[lo]]);
+    if rel_x < (prev_w + next_w) * 0.5 {
+        lo
+    } else {
+        lo + 1
+    }
 }

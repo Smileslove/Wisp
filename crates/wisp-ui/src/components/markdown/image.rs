@@ -4,7 +4,7 @@
 
 use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
@@ -16,6 +16,8 @@ const MAX_DATA_URI_BYTES: usize = 8 * 1024 * 1024;
 const MAX_IMAGE_PIXELS: usize = 4096 * 4096;
 /// Maximum number of decoded images retained in the thread-local cache.
 const MAX_CACHED_IMAGES: usize = 32;
+/// Maximum decoded RGBA heap bytes retained in the thread-local cache (64 MiB).
+const MAX_CACHED_IMAGE_BYTES: usize = 64 * 1024 * 1024;
 
 /// Decoded RGBA bitmap ready for scaled blitting in `Painter`.
 #[derive(Debug, Clone)]
@@ -33,8 +35,25 @@ pub(super) enum DataUriImage {
     Invalid,
 }
 
+impl DataUriImage {
+    fn approx_bytes(&self) -> usize {
+        match self {
+            Self::Ready(img) => img.rgba.len(),
+            Self::UnsupportedFormat(s) => s.len(),
+            Self::Invalid => 0,
+        }
+    }
+}
+
+#[derive(Default)]
+struct ImageCacheState {
+    entries: HashMap<u64, DataUriImage>,
+    order: VecDeque<u64>,
+    total_bytes: usize,
+}
+
 thread_local! {
-    static IMAGE_CACHE: RefCell<HashMap<u64, DataUriImage>> = RefCell::new(HashMap::new());
+    static IMAGE_CACHE: RefCell<ImageCacheState> = RefCell::new(ImageCacheState::default());
 }
 
 /// Return whether `url` looks like an inline `data:image/...` URI.
@@ -50,17 +69,29 @@ pub(super) fn resolve_data_uri_image(url: &str) -> DataUriImage {
     trimmed.hash(&mut hasher);
     let key = hasher.finish();
 
-    if let Some(cached) = IMAGE_CACHE.with(|cache| cache.borrow().get(&key).cloned()) {
+    if let Some(cached) = IMAGE_CACHE.with(|cache| cache.borrow().entries.get(&key).cloned()) {
         return cached;
     }
 
     let decoded = decode_data_uri_uncached(trimmed);
+    let entry_bytes = decoded.approx_bytes();
     IMAGE_CACHE.with(|cache| {
-        let mut map = cache.borrow_mut();
-        if map.len() >= MAX_CACHED_IMAGES {
-            map.clear();
+        let mut state = cache.borrow_mut();
+        while state.entries.len() >= MAX_CACHED_IMAGES
+            || (state.total_bytes.saturating_add(entry_bytes) > MAX_CACHED_IMAGE_BYTES
+                && !state.entries.is_empty())
+        {
+            if let Some(oldest) = state.order.pop_front() {
+                if let Some(removed) = state.entries.remove(&oldest) {
+                    state.total_bytes = state.total_bytes.saturating_sub(removed.approx_bytes());
+                }
+            } else {
+                break;
+            }
         }
-        map.insert(key, decoded.clone());
+        state.order.push_back(key);
+        state.total_bytes = state.total_bytes.saturating_add(entry_bytes);
+        state.entries.insert(key, decoded.clone());
     });
     decoded
 }
