@@ -126,7 +126,7 @@ Unlike traditional note-taking apps, Wisp is designed around fragmented develope
 
 ### Prebuilt Releases & Automated Packaging
 
-Pushing a semantic version tag matching `Cargo.toml` (e.g. `git tag v0.3.1 && git push origin v0.3.1`) triggers GitHub Actions [release.yml](.github/workflows/release.yml) to build and publish three-platform archives with `SHA256SUMS.txt` and `latest.json`:
+Pushing a semantic version tag matching `Cargo.toml` (e.g. `git tag v0.3.2 && git push origin v0.3.2`) triggers GitHub Actions [release.yml](.github/workflows/release.yml) to build and publish three-platform archives with `SHA256SUMS.txt` and `latest.json`:
 
 * **macOS (Apple Silicon / Intel)**: `Wisp-v<ver>-macos-arm64.dmg` / `.zip`, `Wisp-v<ver>-macos-x86_64.dmg` / `.zip`
 * **Windows (x64)**: `Wisp-v<ver>-windows-x86_64.zip` (includes `Wisp.exe`)

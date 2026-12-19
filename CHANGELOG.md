@@ -9,6 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-19
+
+### Added
+- **VS Code / GitHub Style Content Comparison (`内容对比`)**: Renamed the Diff tool to **Content Comparison (`内容对比`)**, redesigned the palette with calm row tints + crisp high-contrast rounded word-diff pills (removing bottom underlines that clashed with `_`), zero-width insertion/deletion markers, split two-column overview ruler marks (old/removed red on the left, new/added green on the right), and pill-styled pane action buttons.
+- **Full Mouse Selection & Context Menu in Diff**: Added click-and-drag character selection with edge auto-scroll, double-click word select, triple-click line select, line-gutter selection, a dedicated selection-aware Diff right-click menu (`Copy Selection`/`Copy All`, `Cut`, `Paste`, `Delete`, `Select All`, `Clear`, `Undo`/`Redo`), and safe single-line cut when no selection exists.
+- **Toggle Case Shortcut (`⌘⇧U` / `Ctrl+Shift+U`)**: Synchronized `vendor/winc` to upstream `7c660e16` (zero new dependencies) and wired `winc-core::Case::Toggle` for one-keystroke uppercase/lowercase toggling on the selection or word at caret.
+- **KaTeX / MathML / MathJax HTML Paste**: Pasting rich HTML containing math formulas from web pages or AI chats into Markdown blocks now converts `<annotation encoding="application/x-tex">` and `<script type="math/tex">` into clean `$...$` / `$$...$$` while skipping duplicate `.katex-html` spans.
+- **Background Folder Diff & Large-File Guard**: Recursive folder comparison now runs asynchronously on a background thread with generation-based stale-result cancellation, and files larger than 32 MiB use head+tail sampling to prevent blocking on huge archives/media.
+
+### Changed
+- **Markdown Editing & Preview Polish**: Drawn selection highlights underneath `⌘F` find matches so search hits stay legible inside selections, added `Tab` indentation for Markdown list items, and automatically padded short Markdown table rows on `Tab` navigation.
+- **Frame-Level Rendering & Memory Optimizations**: Added bounded FIFO cross-frame caches for prepared Markdown preview layouts and word-wrap layouts, eliminated unnecessary offscreen syntax highlighting in Diff, switched `ShellState::pointer_moved` to hover-change redraw filtering, capped Markdown image cache memory at 64 MiB with FIFO eviction, and upgraded workbench column hit-testing to O(log L) binary search.
+- **Codebase Modularization**: Split monolithic UI/model files (`diff.rs`, `settings.rs`, `state.rs`, `model/mod.rs`) into cohesive submodules for long-term maintainability.
+
+### Fixed
+- **Crash, Panic & Security Hardening**: Fixed UTF-8 char-boundary panics in Markdown preview hit regions, HTML table paste, and `strip_ansi_codes`; bounded JS/TS nested template literal lexing depth, SQL formatter output size/indent depth, `brace`/`css` lookahead scans, JSONPath node expansion, regex long-line O(N²) highlighting, and `ImageReader` decompression limits.
+- **Updater Deadlock, Restart Race & Windows Hardening**: Released the single-instance file lock before relaunching the updated binary, prevented `curl` stderr pipe deadlocks and 40s shutdown hangs, enforced HTTPS and safe single-component paths, required SHA-256 for automatic in-place installs, avoided `cmd /C start` shell injection on Windows, and added high-contrast Windows/Linux tray icon rendering.
+- **Persistence, Focus & IME Fixes**: Persisted pinned tab state (`Document.pinned`) and workspace/block timestamps, validated `workspace_id` single-component paths, preserved active indices on earlier item removal, fixed Find/Replace IME preedit argument order and double caret, routed IME preedit for Rename/Find/Todo inputs, enforced Markdown read-only lock across context menus and block actions, and synced tab/collapse session state during autosave.
+
 ## [0.3.1] - 2026-12-18
 
 ### Added
