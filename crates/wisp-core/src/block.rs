@@ -123,14 +123,14 @@ impl Block {
         self.modified_at = Utc::now();
     }
 
-    /// Get the number of lines in this block
+    /// Get the number of lines in this block (matching `Rope::len_lines()`).
     pub fn line_count(&self) -> usize {
-        self.content.lines().count().max(1)
+        self.content.bytes().filter(|&b| b == b'\n').count() + 1
     }
 
-    /// Get the number of characters in this block
+    /// Get the number of Unicode scalar characters in this block.
     pub fn char_count(&self) -> usize {
-        self.content.len()
+        self.content.chars().count()
     }
 }
 

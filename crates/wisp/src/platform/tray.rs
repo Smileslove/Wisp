@@ -145,10 +145,15 @@ fn toggle_menu_label(hotkey_display: &str) -> String {
     }
 }
 
-/// Generate a crisp 32×32 anti-aliased monochrome Wisp ribbon-"W" template icon.
+/// Generate a crisp 32×32 anti-aliased Wisp ribbon-"W" tray icon.
+///
+/// On macOS the icon is rendered as pure black alpha for `with_icon_templated` (macOS adapts it
+/// automatically to light/dark menu bars). On Windows/Linux, a warm off-white stroke with a dark
+/// halo outline ensures clear visibility on both dark and light taskbars.
 fn build_tray_icon() -> Result<Icon> {
     const SIZE: usize = 32;
     const RADIUS: f32 = 1.85;
+    const OUTLINE_RADIUS: f32 = 2.85;
     const AA: f32 = 0.85;
     const SEGMENTS: [((f32, f32), (f32, f32)); 4] = [
         ((4.8, 9.2), (10.4, 22.8)),
@@ -169,13 +174,26 @@ fn build_tray_icon() -> Result<Icon> {
                     min_dist = d;
                 }
             }
-            let cov = smoothstep(RADIUS + AA, RADIUS - AA, min_dist);
-            if cov > 0.0 {
-                let idx = (y * SIZE + x) * 4;
-                rgba[idx] = 0;
-                rgba[idx + 1] = 0;
-                rgba[idx + 2] = 0;
-                rgba[idx + 3] = (cov * 255.0).round().clamp(0.0, 255.0) as u8;
+            let idx = (y * SIZE + x) * 4;
+            if cfg!(target_os = "macos") {
+                let cov = smoothstep(RADIUS + AA, RADIUS - AA, min_dist);
+                if cov > 0.0 {
+                    rgba[idx + 3] = (cov * 255.0).round().clamp(0.0, 255.0) as u8;
+                }
+            } else {
+                let outer = smoothstep(OUTLINE_RADIUS + AA, OUTLINE_RADIUS - AA, min_dist);
+                if outer > 0.0 {
+                    let inner = smoothstep(RADIUS + AA, RADIUS - AA, min_dist);
+                    // Blend dark slate outline (#18181B) with crisp bright ivory/amber core (#F4F4F5).
+                    let r = (24.0 + (244.0 - 24.0) * inner).round().clamp(0.0, 255.0) as u8;
+                    let g = (24.0 + (244.0 - 24.0) * inner).round().clamp(0.0, 255.0) as u8;
+                    let b = (27.0 + (245.0 - 27.0) * inner).round().clamp(0.0, 255.0) as u8;
+                    let a = (outer * 255.0).round().clamp(0.0, 255.0) as u8;
+                    rgba[idx] = r;
+                    rgba[idx + 1] = g;
+                    rgba[idx + 2] = b;
+                    rgba[idx + 3] = a;
+                }
             }
         }
     }

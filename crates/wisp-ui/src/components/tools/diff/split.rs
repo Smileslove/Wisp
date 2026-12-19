@@ -5,7 +5,7 @@
 use crate::backend::{FontKind, Painter, Stroke};
 use crate::theme::Palette;
 use crate::{DiffPane, DiffPaneSelection, DiffRowKind, HitTarget, Rect, ShellState, UiModel};
-use wisp_syntax::{highlight_line, start_state, Language, LineState, MAX_LINE_CHARS};
+use wisp_syntax::{start_state, Language, LineState};
 
 use super::super::super::common::{centered_baseline, hovered, push_clipped_hit};
 use super::super::super::DrawOutput;
@@ -279,30 +279,7 @@ pub(super) fn draw_split_diff(
         .partition_point(|&top| top - scroll <= body.h)
         .min(row_count);
 
-    // Advance cross-line lexical syntax state independently for left and right sides
-    // up to the last visible row so multi-line comments and strings stay highlighted.
-    let mut left_states: Vec<LineState> = Vec::new();
-    let mut right_states: Vec<LineState> = Vec::new();
-    if let Some(lang) = syntax_lang {
-        left_states.reserve(last_visible_row);
-        right_states.reserve(last_visible_row);
-        let mut l_state = start_state(lang);
-        let mut r_state = start_state(lang);
-        for idx in 0..last_visible_row {
-            left_states.push(l_state);
-            right_states.push(r_state);
-            if let Some(row) = model.diff_row(idx) {
-                if row.kind != DiffRowKind::Collapsed {
-                    if row.left_line.is_some() && row.left_text.len() <= MAX_LINE_CHARS * 4 {
-                        l_state = highlight_line(lang, row.left_text, l_state).next_state;
-                    }
-                    if row.right_line.is_some() && row.right_text.len() <= MAX_LINE_CHARS * 4 {
-                        r_state = highlight_line(lang, row.right_text, r_state).next_state;
-                    }
-                }
-            }
-        }
-    }
+    let base_syn_state = syntax_lang.map(start_state).unwrap_or_default();
 
     let active_find_idx = if output.diff_find_match_count > 0 {
         Some(state.diff_find_match_index % output.diff_find_match_count)
@@ -370,8 +347,8 @@ pub(super) fn draw_split_diff(
                 DiffRowKind::Modified => (CellTone::Removed, CellTone::Added),
                 DiffRowKind::Collapsed => (CellTone::Equal, CellTone::Equal),
             };
-            let l_syn_state = left_states.get(idx).copied().unwrap_or_default();
-            let r_syn_state = right_states.get(idx).copied().unwrap_or_default();
+            let l_syn_state = base_syn_state;
+            let r_syn_state = base_syn_state;
             let (l_find_base, r_find_base) = row_find_offsets.get(idx).copied().unwrap_or((0, 0));
 
             painted_caret |= draw_diff_cell(

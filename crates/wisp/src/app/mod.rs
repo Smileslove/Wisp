@@ -161,6 +161,7 @@ pub fn run_desktop(data_dir: Option<PathBuf>, start_hidden: bool) -> Result<()> 
 enum AppEvent {
     SaveComplete,
     FormatComplete,
+    DiffBackgroundReady,
     UpdateEvent,
     FontsLoaded,
     GlobalHotkeyToggle,
@@ -592,7 +593,12 @@ impl WispApp {
         };
         self.last_file_drop = Some((now, pane));
 
-        match self.tools.diff.load_dropped_path(pane, path) {
+        let wake: Option<Box<dyn Fn() + Send>> = self.event_proxy.clone().map(|proxy| {
+            Box::new(move || {
+                let _ = proxy.send_event(AppEvent::DiffBackgroundReady);
+            }) as Box<dyn Fn() + Send>
+        });
+        match self.tools.diff.load_dropped_path(pane, path, wake) {
             Ok(_) => {
                 self.shell.diff_focused_pane = pane;
                 self.shell.tool_scroll_y = 0.0;
@@ -1039,6 +1045,11 @@ impl ApplicationHandler<AppEvent> for WispApp {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: AppEvent) {
         match event {
             AppEvent::FontsLoaded => self.request_redraw(),
+            AppEvent::DiffBackgroundReady => {
+                if self.tools.diff.poll_background() {
+                    self.request_redraw();
+                }
+            }
             AppEvent::UpdateEvent => self.drain_update_events(),
             AppEvent::FormatComplete => {
                 if let Err(error) = self.finish_format() {

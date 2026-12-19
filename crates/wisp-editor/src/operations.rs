@@ -69,11 +69,23 @@ impl EditOperation {
                 selection,
                 old_text,
                 new_text,
-            } => EditOperation::Replace {
-                selection: Selection::new(selection.range().0, selection.range().1),
-                old_text: new_text,
-                new_text: old_text,
-            },
+            } => {
+                let start = selection.range().0;
+                let lines: Vec<&str> = new_text.split('\n').collect();
+                let new_end = if lines.len() == 1 {
+                    (start.0, start.1 + lines[0].chars().count())
+                } else {
+                    (
+                        start.0 + lines.len() - 1,
+                        lines.last().map_or(0, |l| l.chars().count()),
+                    )
+                };
+                EditOperation::Replace {
+                    selection: Selection::new(start, new_end),
+                    old_text: new_text,
+                    new_text: old_text,
+                }
+            }
             EditOperation::Indent {
                 start_line,
                 end_line,

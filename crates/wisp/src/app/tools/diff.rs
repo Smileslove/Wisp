@@ -37,6 +37,8 @@ pub(in crate::app) struct DiffController {
     pub(in crate::app) manual_language: Option<&'static str>,
     pub(in crate::app) result: DiffResult,
     pub(in crate::app) active_hunk: Option<usize>,
+    folder_bg_gen: u64,
+    folder_bg_rx: Option<std::sync::mpsc::Receiver<(u64, Option<FolderDiffResult>)>>,
 }
 
 impl DiffController {
@@ -60,6 +62,8 @@ impl DiffController {
             manual_language: None,
             result: DiffResult::default(),
             active_hunk: None,
+            folder_bg_gen: 0,
+            folder_bg_rx: None,
         }
     }
 
@@ -297,6 +301,8 @@ impl DiffController {
                 self.right_dir = None;
             }
         }
+        self.folder_bg_gen = self.folder_bg_gen.wrapping_add(1);
+        self.folder_bg_rx = None;
         self.folder_diff = None;
         self.folder_drilldown_active = false;
         self.recompute_image_diff();
@@ -310,6 +316,8 @@ impl DiffController {
     }
 
     pub(in crate::app) fn recompute_folder_diff(&mut self) {
+        self.folder_bg_gen = self.folder_bg_gen.wrapping_add(1);
+        self.folder_bg_rx = None;
         self.folder_diff = match (self.left_dir.as_deref(), self.right_dir.as_deref()) {
             (Some(l), Some(r)) => diff::compute_folder_diff(l, r).ok(),
             _ => None,
@@ -317,6 +325,58 @@ impl DiffController {
         if self.folder_diff.is_none() {
             self.folder_drilldown_active = false;
         }
+    }
+
+    /// Recompute folder diff asynchronously on a worker thread when a wakeup callback is
+    /// available (falling back to synchronous computation in headless unit tests).
+    pub(in crate::app) fn recompute_folder_diff_with_wake(
+        &mut self,
+        wake: Option<Box<dyn Fn() + Send>>,
+    ) {
+        let (Some(left_dir), Some(right_dir)) = (self.left_dir.clone(), self.right_dir.clone())
+        else {
+            self.folder_bg_gen = self.folder_bg_gen.wrapping_add(1);
+            self.folder_bg_rx = None;
+            self.folder_diff = None;
+            self.folder_drilldown_active = false;
+            return;
+        };
+        let Some(wake) = wake else {
+            self.recompute_folder_diff();
+            return;
+        };
+        self.folder_bg_gen = self.folder_bg_gen.wrapping_add(1);
+        let gen_id = self.folder_bg_gen;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.folder_bg_rx = Some(rx);
+        std::thread::spawn(move || {
+            let result = diff::compute_folder_diff(&left_dir, &right_dir).ok();
+            let _ = tx.send((gen_id, result));
+            wake();
+        });
+    }
+
+    /// Drain completed background folder diff results, dropping stale generations.
+    pub(in crate::app) fn poll_background(&mut self) -> bool {
+        let Some(rx) = self.folder_bg_rx.as_ref() else {
+            return false;
+        };
+        let mut updated = false;
+        let mut finished = false;
+        while let Ok((gen_id, result)) = rx.try_recv() {
+            finished = true;
+            if gen_id == self.folder_bg_gen {
+                self.folder_diff = result;
+                if self.folder_diff.is_none() {
+                    self.folder_drilldown_active = false;
+                }
+                updated = true;
+            }
+        }
+        if finished {
+            self.folder_bg_rx = None;
+        }
+        updated
     }
 
     pub(in crate::app) fn open_folder_entry(&mut self, entry_index: usize) -> bool {
@@ -412,6 +472,7 @@ impl DiffController {
         &mut self,
         pane: DiffPane,
         path: &Path,
+        wake: Option<Box<dyn Fn() + Send>>,
     ) -> Result<DiffFileKind, String> {
         let loaded = diff::load_path_for_diff(path)?;
         let kind = loaded.kind;
@@ -446,7 +507,7 @@ impl DiffController {
             }
         }
         self.folder_drilldown_active = false;
-        self.recompute_folder_diff();
+        self.recompute_folder_diff_with_wake(wake);
         self.recompute_image_diff();
         if let Some(hint) = loaded.language_hint {
             if self.manual_language.is_none() {

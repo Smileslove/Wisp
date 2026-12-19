@@ -1098,7 +1098,8 @@ impl Editor {
                 new_text,
             } => {
                 let start_offset = self.pos_to_char_offset(selection.range().0);
-                let end_offset = start_offset + old_text.chars().count();
+                let end_offset =
+                    (start_offset + old_text.chars().count()).min(self.content.len_chars());
                 if start_offset < end_offset {
                     self.content.remove(start_offset..end_offset);
                 }
