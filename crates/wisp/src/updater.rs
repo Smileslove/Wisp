@@ -548,17 +548,18 @@ impl Drop for UpdateWorker {
 }
 
 fn new_background_command(program: &str) -> Command {
-    let cmd = Command::new(program);
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let mut cmd = cmd;
+        let mut cmd = Command::new(program);
         cmd.creation_flags(CREATE_NO_WINDOW);
-        return cmd;
+        cmd
     }
     #[cfg(not(target_os = "windows"))]
-    cmd
+    {
+        Command::new(program)
+    }
 }
 
 fn is_safe_single_component(name: &str) -> bool {
