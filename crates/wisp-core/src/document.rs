@@ -100,7 +100,10 @@ impl Document {
         let block = self.blocks.remove(index);
         self.modified_at = Utc::now();
 
-        // Adjust current block index if necessary
+        // Adjust current block index so removing an earlier block keeps the same active block.
+        if index < self.current_block_index {
+            self.current_block_index -= 1;
+        }
         if self.current_block_index >= self.blocks.len() && !self.blocks.is_empty() {
             self.current_block_index = self.blocks.len() - 1;
         }

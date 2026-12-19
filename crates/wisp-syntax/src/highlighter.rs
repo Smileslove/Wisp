@@ -121,8 +121,7 @@ pub fn start_state(_language: Language) -> LineState {
 /// unchanged. This avoids inventing a carried string/comment state from a
 /// truncated prefix. CSV and TSV use WinC's quote-aware column tokenizer.
 pub fn highlight_line(language: Language, content: &str, state: LineState) -> LineHighlight {
-    let chars = content.chars().take(MAX_LINE_CHARS + 1).collect::<Vec<_>>();
-    if chars.len() > MAX_LINE_CHARS {
+    if content.chars().nth(MAX_LINE_CHARS).is_some() {
         return LineHighlight {
             tokens: Vec::new(),
             next_state: state,
@@ -131,8 +130,43 @@ pub fn highlight_line(language: Language, content: &str, state: LineState) -> Li
     }
 
     let Some(rule) = language.rule() else {
+        // Fallback to `limn-hl` for extended languages not handled by `winc-syntax`.
+        let Some(grammar) = crate::limn_backend::grammar(language) else {
+            return LineHighlight {
+                tokens: Vec::new(),
+                next_state: state,
+                truncated: false,
+            };
+        };
+        let mut tokens = Vec::new();
+        let mut cur_byte = 0usize;
+        let mut cur_char = 0usize;
+        for raw in crate::limn_backend::tokenize(grammar, content) {
+            let Some(kind) = crate::limn_backend::map_token_kind(raw.kind) else {
+                continue;
+            };
+            let s = (raw.start as usize).min(content.len());
+            let e = (raw.end as usize).min(content.len());
+            if s >= e || !content.is_char_boundary(s) || !content.is_char_boundary(e) {
+                continue;
+            }
+            if s >= cur_byte {
+                cur_char += content[cur_byte..s].chars().count();
+            } else {
+                cur_char = content[..s].chars().count();
+            }
+            let start = cur_char;
+            let len = content[s..e].chars().count();
+            cur_char += len;
+            cur_byte = e;
+            tokens.push(Token {
+                start,
+                end: start + len,
+                kind,
+            });
+        }
         return LineHighlight {
-            tokens: Vec::new(),
+            tokens,
             next_state: state,
             truncated: false,
         };
@@ -141,9 +175,11 @@ pub fn highlight_line(language: Language, content: &str, state: LineState) -> Li
     let mut upstream_tokens = Vec::new();
     match language {
         Language::Csv => {
+            let chars = content.chars().collect::<Vec<_>>();
             winc_syntax::columns::column_tokens(&chars, ',', &mut upstream_tokens);
         }
         Language::Tsv => {
+            let chars = content.chars().collect::<Vec<_>>();
             winc_syntax::columns::column_tokens(&chars, '\t', &mut upstream_tokens);
         }
         _ => {

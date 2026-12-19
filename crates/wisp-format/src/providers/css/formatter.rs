@@ -329,9 +329,10 @@ impl<'a> CssFormatterState<'a> {
         }
         // Scan forward ignoring balanced `(...)` / `[...]`:
         // if `{` appears before `;` / `}`, this is a selector (`a:hover {`).
+        const MAX_COLON_LOOKAHEAD: usize = 256;
         let mut paren = 0usize;
         let mut bracket = 0usize;
-        for tok in &self.tokens[idx + 1..] {
+        for tok in self.tokens[idx + 1..].iter().take(MAX_COLON_LOOKAHEAD) {
             match tok.kind {
                 CssTokenKind::Punct('(') => paren += 1,
                 CssTokenKind::Punct(')') => paren = paren.saturating_sub(1),

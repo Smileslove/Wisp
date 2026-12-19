@@ -119,6 +119,7 @@ impl Editor {
     pub fn undo(&mut self) -> bool {
         if let Some(operation) = self.undo_stack.undo() {
             // UndoStack already returns the inverse operation.
+            self.goal_cell = None;
             self.apply_operation(&operation);
             true
         } else {
@@ -129,6 +130,7 @@ impl Editor {
     /// Redo the most recently undone edit.
     pub fn redo(&mut self) -> bool {
         if let Some(operation) = self.undo_stack.redo() {
+            self.goal_cell = None;
             self.apply_operation(&operation);
             true
         } else {

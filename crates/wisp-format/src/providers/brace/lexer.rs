@@ -353,9 +353,15 @@ fn scan_quoted_with_udl<'a>(
     scanner.slice_from(start)
 }
 
+const MAX_JS_TEMPLATE_DEPTH: usize = 64;
+
 /// Scan JS/TS template literal `` `...${...}...` `` while respecting nested
 /// `${...}` expressions, strings, comments, and nested template literals.
 fn scan_js_template<'a>(scanner: &mut Scanner<'a>) -> &'a str {
+    scan_js_template_nested(scanner, 0)
+}
+
+fn scan_js_template_nested<'a>(scanner: &mut Scanner<'a>, nesting: usize) -> &'a str {
     let start = scanner.pos();
     scanner.bump(); // opening '`'
     let mut escaped = false;
@@ -374,9 +380,9 @@ fn scan_js_template<'a>(scanner: &mut Scanner<'a>) -> &'a str {
             scanner.bump();
             break;
         }
-        if scanner.starts_with("${") {
+        if scanner.starts_with("${") && nesting < MAX_JS_TEMPLATE_DEPTH {
             scanner.advance_bytes(2);
-            skip_js_template_interpolation(scanner);
+            skip_js_template_interpolation(scanner, nesting + 1);
             continue;
         }
         scanner.bump();
@@ -384,7 +390,7 @@ fn scan_js_template<'a>(scanner: &mut Scanner<'a>) -> &'a str {
     scanner.slice_from(start)
 }
 
-fn skip_js_template_interpolation(scanner: &mut Scanner<'_>) {
+fn skip_js_template_interpolation(scanner: &mut Scanner<'_>, nesting: usize) {
     let mut depth = 1usize;
     while !scanner.is_eof() && depth > 0 {
         let Some(ch) = scanner.peek() else {
@@ -402,8 +408,8 @@ fn skip_js_template_interpolation(scanner: &mut Scanner<'_>) {
             '"' | '\'' => {
                 let _ = scan_quoted(scanner, ch, true);
             }
-            '`' => {
-                let _ = scan_js_template(scanner);
+            '`' if nesting < MAX_JS_TEMPLATE_DEPTH => {
+                let _ = scan_js_template_nested(scanner, nesting + 1);
             }
             '/' if scanner.starts_with("//") => {
                 scanner.eat_while(|c| c != '\n');

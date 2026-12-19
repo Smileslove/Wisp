@@ -81,7 +81,10 @@ impl Workspace {
         let doc = self.documents.remove(index);
         self.modified_at = Utc::now();
 
-        // Adjust current document index if necessary
+        // Adjust current document index so removing an earlier document keeps the same active one.
+        if index < self.current_document_index {
+            self.current_document_index -= 1;
+        }
         if self.current_document_index >= self.documents.len() && !self.documents.is_empty() {
             self.current_document_index = self.documents.len() - 1;
         }

@@ -33,6 +33,21 @@ struct DocumentMetadata {
     name: String,
     #[serde(default)]
     current_block_index: usize,
+    #[serde(default)]
+    pinned: bool,
+}
+
+fn validate_single_component(id: &str) -> Result<()> {
+    let path = Path::new(id);
+    let valid = !id.is_empty()
+        && id != "."
+        && id != ".."
+        && !id.contains(['/', '\\', '\0'])
+        && path.file_name().and_then(|n| n.to_str()) == Some(id);
+    if !valid {
+        return Err(Error::InvalidPath(path.to_path_buf()));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -198,6 +213,7 @@ impl Storage {
                     id: document.id.clone(),
                     name: document.name.clone(),
                     current_block_index: document.current_block_index,
+                    pinned: document.pinned,
                 })
                 .collect(),
         };
@@ -263,6 +279,7 @@ impl Storage {
     /// `blocks.json`. Atomic replacement prevents partially written individual
     /// files; this does not promise power-loss durability or a multi-file transaction.
     pub fn write_save(&self, save: &WorkspaceSave) -> Result<SaveStats> {
+        validate_single_component(&save.workspace_id)?;
         let workspace_dir = self.base_path.join("workspaces").join(&save.workspace_id);
         std::fs::create_dir_all(&workspace_dir)?;
 
@@ -314,6 +331,7 @@ impl Storage {
 
     /// Load a workspace from disk
     pub fn load_workspace(&self, workspace_id: &str) -> Result<Workspace> {
+        validate_single_component(workspace_id)?;
         let ws_dir = self.base_path.join("workspaces").join(workspace_id);
 
         if !ws_dir.exists() {
@@ -329,6 +347,18 @@ impl Storage {
             .as_str()
             .ok_or_else(|| Error::ConfigError("Invalid workspace name".to_string()))?;
         let mut workspace = Workspace::with_id(workspace_id.to_string(), name);
+        if let Some(ts) = metadata["created_at"]
+            .as_str()
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        {
+            workspace.created_at = ts.with_timezone(&chrono::Utc);
+        }
+        if let Some(ts) = metadata["modified_at"]
+            .as_str()
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        {
+            workspace.modified_at = ts.with_timezone(&chrono::Utc);
+        }
         let has_document_metadata = metadata.get("documents").is_some();
         let document_metadata = match metadata.get("documents") {
             Some(value) => serde_json::from_value::<Vec<DocumentMetadata>>(value.clone())?,
@@ -336,6 +366,7 @@ impl Storage {
                 id: format!("{}_default_doc", workspace_id),
                 name: "Default Document".to_string(),
                 current_block_index: 0,
+                pinned: false,
             }],
         };
         workspace.documents = document_metadata
@@ -343,6 +374,7 @@ impl Storage {
             .map(|metadata| {
                 let mut document = Document::with_id(metadata.id.clone(), metadata.name.clone());
                 document.current_block_index = metadata.current_block_index;
+                document.pinned = metadata.pinned;
                 document
             })
             .collect();
@@ -387,6 +419,12 @@ impl Storage {
                     block_meta.language,
                     block_meta.language_mode,
                 );
+                if let Ok(ts) = chrono::DateTime::parse_from_rfc3339(&block_meta.created_at) {
+                    block.created_at = ts.with_timezone(&chrono::Utc);
+                }
+                if let Ok(ts) = chrono::DateTime::parse_from_rfc3339(&block_meta.modified_at) {
+                    block.modified_at = ts.with_timezone(&chrono::Utc);
+                }
                 block.content = content;
                 document.add_block(block);
             }
@@ -430,6 +468,7 @@ impl Storage {
 
     /// Delete a workspace
     pub fn delete_workspace(&self, workspace_id: &str) -> Result<()> {
+        validate_single_component(workspace_id)?;
         let ws_dir = self.base_path.join("workspaces").join(workspace_id);
 
         if ws_dir.exists() {

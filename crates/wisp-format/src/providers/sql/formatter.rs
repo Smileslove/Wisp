@@ -8,7 +8,9 @@
 //!   subqueries (`(SELECT ...)`) and `CREATE TABLE (...)` definitions expand cleanly.
 
 use super::lexer::{tokenize, SqlToken, TokenKind};
-use crate::{CancellationToken, FormatError, IndentStyle};
+use crate::{CancellationToken, FormatError, IndentStyle, MAX_FORMAT_OUTPUT_BYTES};
+
+const MAX_SQL_INDENT_DEPTH: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ClauseContext {
@@ -64,6 +66,12 @@ pub(super) fn format_sql(
     while i < len {
         if i.is_multiple_of(128) {
             cancel.check()?;
+            if out.len() > MAX_FORMAT_OUTPUT_BYTES {
+                return Err(FormatError::OutputTooLarge {
+                    actual_bytes: out.len(),
+                    limit_bytes: MAX_FORMAT_OUTPUT_BYTES,
+                });
+            }
         }
 
         let tok = &tokens[i];
@@ -150,7 +158,7 @@ pub(super) fn format_sql(
                     }
                     out.push('(');
                     paren_stack.push((ParenKind::Subquery, clause, base_indent));
-                    base_indent += 1;
+                    base_indent = (base_indent + 1).min(MAX_SQL_INDENT_DEPTH);
                     clause = ClauseContext::None;
                     push_newline(&mut out, base_indent, &indent_unit);
                 }

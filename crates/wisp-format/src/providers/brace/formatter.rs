@@ -691,8 +691,10 @@ impl<'a> FormatterState<'a> {
         }
 
         // Look ahead to verify there is a balanced `>` containing only type-like tokens.
+        // Bound the scan so degenerate inputs with many unclosed `<` cannot degrade to O(N^2).
+        const MAX_GENERIC_LOOKAHEAD: usize = 256;
         let mut depth = 1usize;
-        for tok in &self.tokens[idx + 1..] {
+        for tok in self.tokens[idx + 1..].iter().take(MAX_GENERIC_LOOKAHEAD) {
             match tok.kind {
                 TokenKind::Punct('<') => depth += 1,
                 TokenKind::Punct('>') => {
