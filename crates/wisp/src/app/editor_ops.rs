@@ -454,6 +454,11 @@ impl WispApp {
                             self.session.model.delete_lines()?;
                         }
                     }
+                    Command::ToggleCase => {
+                        if !self.is_active_block_markdown_locked() {
+                            self.session.model.toggle_case()?;
+                        }
+                    }
                     Command::ToggleComment => {
                         if !self.is_active_block_markdown_locked() {
                             self.session.model.toggle_comment()?;
@@ -810,6 +815,40 @@ impl WispApp {
             wisp_syntax::Language::from_hint(lang_hint),
             wisp_syntax::Language::Markdown
         )
+    }
+
+    /// Returns true when the active block is Markdown, there is no selection, and the caret's
+    /// line starts with a Markdown unordered/ordered list marker (so Tab indents the list item
+    /// instead of inserting spaces mid-line).
+    pub(super) fn is_active_markdown_list_item_cursor(&self) -> bool {
+        if !self.is_active_block_markdown() {
+            return false;
+        }
+        let Ok(editor) = self.session.model.editor() else {
+            return false;
+        };
+        if !editor.selection.is_cursor() {
+            return false;
+        }
+        let line_idx = editor.selection.end.0;
+        if line_idx >= editor.content.len_lines() {
+            return false;
+        }
+        let raw_line = editor.content.line(line_idx).to_string();
+        let mut s = raw_line.trim_end_matches(['\r', '\n']);
+        loop {
+            s = s.trim_start_matches([' ', '\t']);
+            if let Some(rest) = s.strip_prefix('>') {
+                s = rest;
+            } else {
+                break;
+            }
+        }
+        if s.starts_with("- ") || s.starts_with("* ") || s.starts_with("+ ") {
+            return true;
+        }
+        let digits = s.bytes().take_while(|b| b.is_ascii_digit()).count();
+        digits > 0 && (s[digits..].starts_with(". ") || s[digits..].starts_with(") "))
     }
 
     fn read_markdown_clipboard(&mut self) -> Result<String> {

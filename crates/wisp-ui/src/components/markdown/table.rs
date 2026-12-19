@@ -364,6 +364,28 @@ pub fn markdown_table_step(
             }
             if col_idx + 1 < current_cells.len() {
                 select_cell(cursor.line, col_idx + 1)
+            } else if current_cells.len() < header_cols {
+                // Pad short body rows with missing empty cells so Tab reaches every column.
+                let missing = header_cols - current_cells.len();
+                let trimmed = current_line.trim_end();
+                let has_trailing_pipe = trimmed.ends_with('|');
+                let mut suffix = String::new();
+                if !has_trailing_pipe {
+                    suffix.push_str(" |");
+                }
+                let first_new_cell_offset = suffix.chars().count() + 1;
+                for _ in 0..missing {
+                    suffix.push_str("   |");
+                }
+                let trimmed_chars = trimmed.chars().count();
+                let replace_start = TextPosition::new(cursor.line, trimmed_chars);
+                let replace_end = TextPosition::new(cursor.line, current_line.chars().count());
+                let caret = TextPosition::new(cursor.line, trimmed_chars + first_new_cell_offset);
+                Some(MarkdownEditPlan {
+                    replace: Some((replace_start, replace_end, suffix)),
+                    selection_start: caret,
+                    selection_end: caret,
+                })
             } else {
                 let mut next_row = cursor.line + 1;
                 if next_row == delim {
@@ -1170,5 +1192,18 @@ mod tests {
             markdown_fenced_code_inner_range(md, TextPosition::new(5, 0)),
             None
         );
+    }
+
+    #[test]
+    fn table_tab_pads_short_body_row_to_header_columns() {
+        let md = "| A | B | C |\n|---|---|---|\n| 1 |";
+        let plan = markdown_table_step(md, TextPosition::new(2, 2), MarkdownTableStep::Next)
+            .expect("pad short row on Tab");
+        let (start, end, suffix) = plan.replace.expect("padding replacement");
+        assert_eq!(start, TextPosition::new(2, 5));
+        assert_eq!(end, TextPosition::new(2, 5));
+        assert_eq!(suffix, "   |   |");
+        assert_eq!(plan.selection_start, TextPosition::new(2, 6));
+        assert_eq!(plan.selection_end, TextPosition::new(2, 6));
     }
 }

@@ -776,7 +776,47 @@ fn paint_visual_line(
 
     ctx.draw_line_number(frame, line_idx, line_y, line.height);
 
-    // 0. In-block find match highlights behind selection & text.
+    // 0. Selection highlight behind find matches & characters (so find hits stay legible inside a selection).
+    if let Some(sel) = &ctx.selection_bytes {
+        if sel.start < sel.end {
+            let sel_color = if ctx.editor_focused {
+                ctx.palette.selection
+            } else {
+                ctx.palette.selection_inactive
+            };
+            let mut run_start: Option<f32> = None;
+            let mut run_end: f32 = 0.0;
+            for slot in &line.slots {
+                if slot.is_preedit {
+                    continue;
+                }
+                let selected = slot.source_byte >= sel.start && slot.source_byte < sel.end;
+                if selected {
+                    if run_start.is_none() {
+                        run_start = Some(slot.x);
+                    }
+                    run_end = slot.x + slot.width;
+                } else if let Some(sx) = run_start.take() {
+                    frame.rect_clipped(
+                        Rect::new(sx, line_y, (run_end - sx).max(2.0), line.height),
+                        sel_color,
+                        2.0,
+                        container_clip,
+                    );
+                }
+            }
+            if let Some(sx) = run_start {
+                frame.rect_clipped(
+                    Rect::new(sx, line_y, (run_end - sx).max(2.0), line.height),
+                    sel_color,
+                    2.0,
+                    container_clip,
+                );
+            }
+        }
+    }
+
+    // 1. In-block find match highlights above selection and behind characters.
     if !ctx.find_matches.is_empty() && !line.slots.is_empty() {
         let first_idx = ctx
             .find_matches
@@ -841,46 +881,6 @@ fn paint_visual_line(
                         border
                     },
                     3.0,
-                    container_clip,
-                );
-            }
-        }
-    }
-
-    // 1. Selection highlight behind characters.
-    if let Some(sel) = &ctx.selection_bytes {
-        if sel.start < sel.end {
-            let sel_color = if ctx.editor_focused {
-                ctx.palette.selection
-            } else {
-                ctx.palette.selection_inactive
-            };
-            let mut run_start: Option<f32> = None;
-            let mut run_end: f32 = 0.0;
-            for slot in &line.slots {
-                if slot.is_preedit {
-                    continue;
-                }
-                let selected = slot.source_byte >= sel.start && slot.source_byte < sel.end;
-                if selected {
-                    if run_start.is_none() {
-                        run_start = Some(slot.x);
-                    }
-                    run_end = slot.x + slot.width;
-                } else if let Some(sx) = run_start.take() {
-                    frame.rect_clipped(
-                        Rect::new(sx, line_y, (run_end - sx).max(2.0), line.height),
-                        sel_color,
-                        2.0,
-                        container_clip,
-                    );
-                }
-            }
-            if let Some(sx) = run_start {
-                frame.rect_clipped(
-                    Rect::new(sx, line_y, (run_end - sx).max(2.0), line.height),
-                    sel_color,
-                    2.0,
                     container_clip,
                 );
             }

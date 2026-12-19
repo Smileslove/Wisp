@@ -8,6 +8,7 @@ use ropey::Rope;
 use winc_core::edit::{self as winc_edit, EditOptions as WincEditOptions};
 use winc_core::movement as winc_movement;
 use winc_core::text::Lines as WincLines;
+use winc_core::transform::{self as winc_transform, Case as WincCase};
 use winc_core::Selection as WincSelection;
 use wisp_core::Block;
 
@@ -829,6 +830,17 @@ impl Editor {
         self.commit_winc_transaction(tx)
     }
 
+    /// Toggle case of the selection or word at the caret (uppercase if any char is lowercase,
+    /// otherwise lowercase).
+    pub fn toggle_case(&mut self) -> bool {
+        let Some(tx) =
+            winc_transform::change_case(&self.content, self.winc_selection(), WincCase::Toggle)
+        else {
+            return false;
+        };
+        self.commit_winc_transaction(tx)
+    }
+
     fn indent_unit_string(indent_spaces: u8) -> String {
         match indent_spaces {
             0 => "\t".to_owned(),
@@ -1545,6 +1557,32 @@ mod tests {
         assert_eq!(editor.selection_offsets(), CharSelection::new(1, 6));
         assert!(editor.undo());
         assert_eq!(editor.get_content(), "hello");
+    }
+
+    #[test]
+    fn toggle_case_switches_selection_and_word_at_caret_with_undo() {
+        let mut editor = Editor::new();
+        editor.insert("hello World");
+
+        // No selection: caret inside "World" -> "WORLD", then -> "world".
+        editor
+            .set_selection_offsets(CharSelection::cursor(8))
+            .unwrap();
+        assert!(editor.toggle_case());
+        assert_eq!(editor.get_content(), "hello WORLD");
+        assert!(editor.toggle_case());
+        assert_eq!(editor.get_content(), "hello world");
+
+        // Selection spanning both words -> "HELLO WORLD".
+        editor
+            .set_selection_offsets(CharSelection::new(0, 11))
+            .unwrap();
+        assert!(editor.toggle_case());
+        assert_eq!(editor.get_content(), "HELLO WORLD");
+        assert_eq!(editor.selection_offsets(), CharSelection::new(0, 11));
+
+        assert!(editor.undo());
+        assert_eq!(editor.get_content(), "hello world");
     }
 
     #[test]

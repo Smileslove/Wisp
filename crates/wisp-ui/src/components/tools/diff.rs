@@ -1598,10 +1598,15 @@ fn draw_overview_ruler(
         return;
     }
 
-    // Paint proportional colored markers for every changed row
+    // Paint proportional two-column colored markers (left = old/removed, right = new/added)
+    // so pure additions, pure deletions, and modifications are immediately distinguishable.
     let scale_y = ruler.h / row_count.max(1) as f32;
-    let marker_x = ruler.x + 2.5;
-    let marker_w = (ruler.w - 4.0).max(2.0);
+    let inner_x = ruler.x + 2.0;
+    let inner_w = (ruler.w - 3.0).max(3.0);
+    let col_gap = if inner_w >= 5.0 { 1.0 } else { 0.0 };
+    let col_w = ((inner_w - col_gap) * 0.5).max(1.5);
+    let left_x = inner_x;
+    let right_x = inner_x + col_w + col_gap;
     let mut idx = 0;
     while idx < row_count {
         let Some(row) = model.diff_row(idx) else {
@@ -1619,13 +1624,26 @@ fn draw_overview_ruler(
         }
         let y0 = ruler.y + start as f32 * scale_y;
         let h = ((idx - start) as f32 * scale_y).max(3.0);
-        let color = match kind {
-            DiffRowKind::Added => dp.add_bar,
-            DiffRowKind::Removed => dp.del_bar,
-            DiffRowKind::Modified => dp.mod_accent,
-            _ => dp.mod_accent,
-        };
-        frame.rect_clipped(Rect::new(marker_x, y0, marker_w, h), color, 1.0, ruler);
+        match kind {
+            DiffRowKind::Removed => {
+                frame.rect_clipped(Rect::new(left_x, y0, col_w, h), dp.del_bar, 1.0, ruler);
+            }
+            DiffRowKind::Added => {
+                frame.rect_clipped(Rect::new(right_x, y0, col_w, h), dp.add_bar, 1.0, ruler);
+            }
+            DiffRowKind::Modified => {
+                frame.rect_clipped(Rect::new(left_x, y0, col_w, h), dp.del_bar, 1.0, ruler);
+                frame.rect_clipped(Rect::new(right_x, y0, col_w, h), dp.add_bar, 1.0, ruler);
+            }
+            _ => {
+                frame.rect_clipped(
+                    Rect::new(inner_x, y0, inner_w, h),
+                    dp.mod_accent,
+                    1.0,
+                    ruler,
+                );
+            }
+        }
     }
 
     // Paint current viewport indicator

@@ -511,6 +511,8 @@ impl WispApp {
                     if !handled_math {
                         if shift {
                             self.session.model.outdent_selection(indent_spaces)?;
+                        } else if self.is_active_markdown_list_item_cursor() {
+                            self.session.model.indent_lines(indent_spaces)?;
                         } else {
                             self.session.model.indent_selection(indent_spaces)?;
                         }

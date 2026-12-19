@@ -1761,6 +1761,15 @@ impl AppModel {
         Ok(changed)
     }
 
+    /// Toggle case of the current selection or word at the caret.
+    pub fn toggle_case(&mut self) -> Result<bool> {
+        let changed = self.editor_mut()?.toggle_case();
+        if changed {
+            self.mark_content_changed()?;
+        }
+        Ok(changed)
+    }
+
     /// Swap the current line(s) with the line above (`down == false`) or below.
     pub fn move_lines(&mut self, down: bool) -> Result<bool> {
         let changed = self.editor_mut()?.move_lines(down);
