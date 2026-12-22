@@ -406,7 +406,7 @@ fn direction(s: &str) -> Dir {
 /// 数百个节点即可产生数万条，而排版在界面线程上进行。
 const MAX_EDGES: usize = 500;
 
-/// 解析流程图的正文；连线超过 `MAX_EDGES` 条时返回 `None`。
+/// 解析流程图的正文，画不出时返回 `None`（见 [`FlowBuilder::finish`]）。
 fn flowchart(dir: Dir, lines: &[&str]) -> Option<Flow> {
     let mut b = FlowBuilder {
         flow: Flow {
@@ -417,6 +417,7 @@ fn flowchart(dir: Dir, lines: &[&str]) -> Option<Flow> {
         },
         open: Vec::new(),
         ids: HashMap::new(),
+        subgraphs: Vec::new(),
     };
     for line in lines {
         for statement in line.split(';') {
@@ -433,12 +434,16 @@ struct FlowBuilder {
     /// 节点名到 [`Flow::nodes`] 中序号的对应关系。
     ///
     ids: HashMap<String, usize>,
+    /// `subgraph` 的名字。
+    subgraphs: Vec<String>,
 }
 
 impl FlowBuilder {
-    /// 整理子图成员并返回流程图；连线超过 `MAX_EDGES` 条时返回 `None`。
+    /// 整理子图成员并返回流程图。连线超过 `MAX_EDGES` 条，或有节点与子图同名（连线连到子图，
+    /// 布局只能连到节点）时返回 `None`。
     fn finish(mut self) -> Option<Flow> {
-        if self.flow.edges.len() > MAX_EDGES {
+        let named = |n: &Node| self.subgraphs.contains(&n.id);
+        if self.flow.edges.len() > MAX_EDGES || self.flow.nodes.iter().any(named) {
             return None;
         }
         // 子图的成员也算进外面的子图。
@@ -481,10 +486,16 @@ impl FlowBuilder {
             "subgraph" => {
                 let rest = s["subgraph".len()..].trim();
                 // `subgraph id [标题]`、`subgraph id["标题"]`、`subgraph 标题`。
-                let title = match rest.find('[') {
-                    Some(i) if rest.ends_with(']') => label(&rest[i + 1..rest.len() - 1]),
-                    _ => label(rest),
+                let (id, title) = match rest.find('[') {
+                    Some(i) if rest.ends_with(']') => {
+                        (rest[..i].trim(), &rest[i + 1..rest.len() - 1])
+                    }
+                    _ => (rest, rest),
                 };
+                if !id.is_empty() && !id.contains(char::is_whitespace) {
+                    self.subgraphs.push(id.to_owned());
+                }
+                let title = label(title);
                 self.flow.groups.push(Group {
                     title,
                     members: Vec::new(),
@@ -693,7 +704,7 @@ fn edge(s: &str) -> Option<(Edge, &str)> {
             line,
             head,
             tail,
-            span: dashes.saturating_sub(2).max(1),
+            span: dashes.saturating_sub(2).clamp(1, 16),
         },
         rest,
     ))
@@ -773,6 +784,7 @@ fn state(lines: &[&str]) -> Option<Flow> {
         },
         open: Vec::new(),
         ids: HashMap::new(),
+        subgraphs: Vec::new(),
     };
     // `[*]` 在每层框里各是一对开始、结束。
     let mut scope = String::new();
@@ -1065,4 +1077,25 @@ fn pie(args: &str, lines: &[&str]) -> Pie {
         }
     }
     pie
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_flowchart_arrows_clamp_edge_span() {
+        let arrow = format!("flowchart LR\nA {}> B", "-".repeat(500));
+        let Some(Diagram::Flow(flow)) = parse(&arrow) else {
+            panic!("expected flowchart");
+        };
+        assert_eq!(flow.edges.len(), 1);
+        assert_eq!(flow.edges[0].span, 16);
+    }
+
+    #[test]
+    fn flowchart_with_edge_to_subgraph_falls_back_to_source() {
+        let src = "flowchart TD\nsubgraph sg1[Group]\nA --> B\nend\nC --> sg1";
+        assert!(parse(src).is_none());
+    }
 }
