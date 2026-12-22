@@ -71,7 +71,7 @@ pub(crate) fn token_kind(kind: winc_syntax::TokenKind) -> TokenKind {
         winc_syntax::TokenKind::Escape | winc_syntax::TokenKind::Interpolation => TokenKind::Escape,
         winc_syntax::TokenKind::Number | winc_syntax::TokenKind::Constant => TokenKind::Number,
         winc_syntax::TokenKind::Comment => TokenKind::Comment,
-        winc_syntax::TokenKind::Function => TokenKind::Function,
+        winc_syntax::TokenKind::Function | winc_syntax::TokenKind::Macro => TokenKind::Function,
         winc_syntax::TokenKind::Decorator => TokenKind::Decorator,
         winc_syntax::TokenKind::Property => TokenKind::Property,
         winc_syntax::TokenKind::Variable | winc_syntax::TokenKind::Parameter => TokenKind::Variable,

@@ -35,7 +35,7 @@ pulldown-cmark = { version = "0.13", default-features = false }
 # GUI
 winit = "0.30"
 cpui-render = "0.3.0"
-limn-hl = { version = "0.9.0", default-features = false, features = [
+limn-hl = { version = "0.10.1", default-features = false, features = [
     "lang-app",
     "lang-data",
     "lang-functional",
