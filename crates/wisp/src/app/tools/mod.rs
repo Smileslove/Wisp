@@ -343,7 +343,7 @@ pub(super) fn handle_single_editor_key(
             mutated = if shift {
                 editor.outdent_selection(ctx.indent_spaces)
             } else {
-                editor.indent_selection(ctx.indent_spaces)
+                editor.indent_selection(ctx.indent_spaces, wisp_editor::IndentRules::default())
             };
             outcome.reset_caret = true;
         }

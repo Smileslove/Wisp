@@ -18,7 +18,7 @@ pub mod transaction;
 pub mod undo;
 mod word;
 
-pub use editor::Editor;
+pub use editor::{Editor, IndentRules};
 pub use operations::EditOperation;
 pub use selection::Selection;
 pub use transaction::{CharSelection, EditBatch, EditError, TextEdit};

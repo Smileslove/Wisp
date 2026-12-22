@@ -277,6 +277,77 @@ impl Language {
             _ => CommentSyntax::NONE,
         }
     }
+
+    /// Returns the language-specific auto-indentation rules used by smart newline and Tab.
+    ///
+    /// Plain text, Markdown, and other prose/data formats return empty `indent_after` so
+    /// punctuation such as `:` or unclosed brackets never trigger code-style indentation.
+    pub fn indent_syntax(self) -> IndentSyntax {
+        if let Some(rule) = self.rule() {
+            return IndentSyntax {
+                indent_after: rule.indent_after,
+                tag_indent: rule.tag_indent,
+                line_comment: rule.comment_prefix(),
+                single_quote_string: rule.single_quote_string,
+            };
+        }
+        match self {
+            Self::Nginx
+            | Self::Caddy
+            | Self::Prisma
+            | Self::Cue
+            | Self::Jq
+            | Self::Kdl
+            | Self::Solidity
+            | Self::Cangjie
+            | Self::Glsl => IndentSyntax {
+                indent_after: &['{', '(', '['],
+                tag_indent: false,
+                line_comment: self.comment_syntax().line,
+                single_quote_string: false,
+            },
+            Self::Just => IndentSyntax {
+                indent_after: &[':'],
+                tag_indent: false,
+                line_comment: Some("# "),
+                single_quote_string: false,
+            },
+            _ => IndentSyntax::NONE,
+        }
+    }
+}
+
+/// Language-specific indentation triggers used by smart newline and contextual Tab.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct IndentSyntax {
+    /// Characters immediately before the caret that open an indented block on Enter.
+    /// Empty for plain text and Markdown so prose punctuation never auto-indents.
+    pub indent_after: &'static [char],
+    /// Whether an unclosed HTML/XML opening tag opens an indented block on Enter.
+    pub tag_indent: bool,
+    /// Line comment prefix so unclosed brackets inside comments are ignored.
+    pub line_comment: Option<&'static str>,
+    /// Whether single quotes delimit strings when scanning for unclosed brackets.
+    pub single_quote_string: bool,
+}
+
+impl IndentSyntax {
+    /// Empty indentation rules (plain text / prose): preserve existing indent only.
+    pub const NONE: Self = Self {
+        indent_after: &[],
+        tag_indent: false,
+        line_comment: None,
+        single_quote_string: false,
+    };
+}
+
+/// Resolve indentation rules for a persisted or effective block language hint.
+pub fn indent_syntax_for_hint(hint: &str) -> IndentSyntax {
+    let trimmed = hint.trim();
+    if trimmed.eq_ignore_ascii_case("math") {
+        return IndentSyntax::NONE;
+    }
+    Language::from_hint(trimmed).indent_syntax()
 }
 
 /// Comment delimiters used by editor comment-toggling commands.
@@ -489,5 +560,19 @@ mod tests {
         assert_eq!(comment_syntax_for_hint("math").line, Some("# "));
         assert_eq!(comment_syntax_for_hint("py").line, Some("# "));
         assert_eq!(comment_syntax_for_hint("sql").line, Some("-- "));
+    }
+
+    #[test]
+    fn indent_syntax_disables_block_triggers_for_prose_and_keeps_code_rules() {
+        assert_eq!(indent_syntax_for_hint("text"), IndentSyntax::NONE);
+        assert_eq!(indent_syntax_for_hint("unknown"), IndentSyntax::NONE);
+        assert_eq!(indent_syntax_for_hint("markdown").indent_after, &[]);
+        assert_eq!(indent_syntax_for_hint("math"), IndentSyntax::NONE);
+
+        assert!(indent_syntax_for_hint("python").indent_after.contains(&':'));
+        assert!(indent_syntax_for_hint("yaml").indent_after.contains(&':'));
+        assert!(indent_syntax_for_hint("rust").indent_after.contains(&'{'));
+        assert!(!indent_syntax_for_hint("rust").indent_after.contains(&':'));
+        assert!(indent_syntax_for_hint("html").tag_indent);
     }
 }

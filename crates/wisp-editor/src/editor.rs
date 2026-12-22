@@ -12,6 +12,20 @@ use winc_core::transform::{self as winc_transform, Case as WincCase};
 use winc_core::Selection as WincSelection;
 use wisp_core::Block;
 
+/// Language-specific indentation rules passed into smart newline and Tab indentation.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct IndentRules<'a> {
+    /// Characters before the caret that trigger an extra indent level on Enter.
+    /// When empty (e.g. plain text / Markdown), only existing line indentation is preserved.
+    pub indent_after: &'a [char],
+    /// Whether an unclosed HTML/XML opening tag triggers an extra indent level on Enter.
+    pub tag_indent: bool,
+    /// Line comment prefix so unclosed brackets inside comments are ignored.
+    pub line_comment: Option<&'a str>,
+    /// Whether single quotes delimit strings when scanning for unclosed brackets.
+    pub single_quote_string: bool,
+}
+
 /// Main editor state and interface.
 ///
 /// Cursor columns and operation positions count Unicode scalar values, matching Ropey's
@@ -612,10 +626,17 @@ impl Editor {
         self.commit_winc_transaction(tx)
     }
 
-    /// Insert a newline preserving the current line's indentation.
-    pub fn insert_smart_newline(&mut self, line_ending: &str, indent_spaces: u8) -> bool {
+    /// Insert a newline preserving the current line's indentation, optionally expanding one level
+    /// when `rules` indicate the line opens a syntactic block.
+    pub fn insert_smart_newline(
+        &mut self,
+        line_ending: &str,
+        indent_spaces: u8,
+        rules: IndentRules<'_>,
+    ) -> bool {
         let indent_unit = Self::indent_unit_string(indent_spaces);
-        let opts = Self::winc_edit_options(&indent_unit, line_ending, indent_spaces);
+        let opts =
+            Self::winc_edit_options_with_rules(&indent_unit, line_ending, indent_spaces, rules);
         let tx = winc_edit::newline(&self.content, self.winc_selection(), &opts);
         self.commit_winc_transaction(tx)
     }
@@ -625,10 +646,12 @@ impl Editor {
     /// When the cursor is on leading whitespace of a line without a selection,
     /// align directly to the contextual block indent of the nearest preceding
     /// non-blank line if that target indent is deeper than the cursor column.
-    pub fn indent_selection(&mut self, indent_spaces: u8) -> bool {
+    pub fn indent_selection(&mut self, indent_spaces: u8, rules: IndentRules<'_>) -> bool {
         let indent_unit = Self::indent_unit_string(indent_spaces);
         if self.selection.is_cursor() {
-            if let Some(target_indent) = self.contextual_line_start_indent(&indent_unit) {
+            if let Some(target_indent) =
+                self.contextual_line_start_indent(&indent_unit, rules.indent_after)
+            {
                 let (line_idx, col) = self.selection.start;
                 let line_start = self.content.line_to_char(line_idx);
                 let cursor_offset = line_start + col;
@@ -640,12 +663,16 @@ impl Editor {
                 }
             }
         }
-        let opts = Self::winc_edit_options(&indent_unit, "\n", indent_spaces);
+        let opts = Self::winc_edit_options_with_rules(&indent_unit, "\n", indent_spaces, rules);
         let tx = winc_edit::indent(&self.content, self.winc_selection(), &opts);
         self.commit_winc_transaction(tx)
     }
 
-    fn contextual_line_start_indent(&self, indent_unit: &str) -> Option<String> {
+    fn contextual_line_start_indent(
+        &self,
+        indent_unit: &str,
+        indent_after: &[char],
+    ) -> Option<String> {
         let (line_idx, col) = self.selection.start;
         if line_idx == 0 || line_idx >= self.content.len_lines() {
             return None;
@@ -666,10 +693,11 @@ impl Editor {
                 .chars()
                 .take_while(|&c| c == ' ' || c == '\t')
                 .collect();
-            let opens_block = trimmed_end
-                .chars()
-                .last()
-                .is_some_and(|c| matches!(c, '{' | '[' | '(' | ':'));
+            let opens_block = !indent_after.is_empty()
+                && trimmed_end
+                    .chars()
+                    .last()
+                    .is_some_and(|c| indent_after.contains(&c));
             let mut target = leading;
             if opens_block {
                 target.push_str(indent_unit);
@@ -855,6 +883,20 @@ impl Editor {
         line_ending: &'a str,
         indent_spaces: u8,
     ) -> WincEditOptions<'a> {
+        Self::winc_edit_options_with_rules(
+            indent_unit,
+            line_ending,
+            indent_spaces,
+            IndentRules::default(),
+        )
+    }
+
+    fn winc_edit_options_with_rules<'a>(
+        indent_unit: &'a str,
+        line_ending: &'a str,
+        indent_spaces: u8,
+        rules: IndentRules<'a>,
+    ) -> WincEditOptions<'a> {
         WincEditOptions {
             tab_width: if indent_spaces == 0 {
                 4
@@ -863,11 +905,11 @@ impl Editor {
             },
             indent_unit,
             line_ending,
-            indent_after: &['{', '[', '(', ':'],
-            tag_indent: false,
-            line_comment: None,
+            indent_after: rules.indent_after,
+            tag_indent: rules.tag_indent,
+            line_comment: rules.line_comment,
             block_comment: None,
-            single_quote_string: false,
+            single_quote_string: rules.single_quote_string,
         }
     }
 
@@ -1487,7 +1529,7 @@ mod tests {
         editor
             .set_selection_offsets(CharSelection::new(2, 20))
             .unwrap();
-        assert!(editor.indent_selection(2));
+        assert!(editor.indent_selection(2, IndentRules::default()));
         assert_eq!(
             editor.get_content(),
             "    first line\n    second line\nthird"
@@ -1526,10 +1568,27 @@ mod tests {
     fn smart_newline_preserves_indentation() {
         let mut editor = Editor::new();
         editor.insert("    hello");
-        assert!(editor.insert_smart_newline("\n", 2));
+        assert!(editor.insert_smart_newline("\n", 2, IndentRules::default()));
         assert_eq!(editor.get_content(), "    hello\n    ");
         assert!(editor.undo());
         assert_eq!(editor.get_content(), "    hello");
+    }
+
+    #[test]
+    fn smart_newline_does_not_auto_indent_after_colon_in_plain_text() {
+        let mut plain = Editor::new();
+        plain.insert("可能需要风控的地方:");
+        assert!(plain.insert_smart_newline("\n", 4, IndentRules::default()));
+        assert_eq!(plain.get_content(), "可能需要风控的地方:\n");
+
+        let mut python = Editor::new();
+        python.insert("def check():");
+        let py_rules = IndentRules {
+            indent_after: &[':', '(', '[', '{'],
+            ..IndentRules::default()
+        };
+        assert!(python.insert_smart_newline("\n", 4, py_rules));
+        assert_eq!(python.get_content(), "def check():\n    ");
     }
 
     #[test]
@@ -1763,14 +1822,18 @@ mod tests {
         let mut editor = Editor::new();
         editor.insert("    if ready {\n\n}");
         editor.move_cursor_to((1, 0));
+        let rust_rules = IndentRules {
+            indent_after: &['{', '(', '['],
+            ..IndentRules::default()
+        };
 
-        assert!(editor.indent_selection(2));
+        assert!(editor.indent_selection(2, rust_rules));
         // Previous non-blank line has 4 spaces and ends with `{`, so target is 6 spaces.
         assert_eq!(editor.get_content(), "    if ready {\n      \n}");
         assert_eq!(editor.selection.end, (1, 6));
 
         // Pressing Tab again once aligned indents by one normal unit.
-        assert!(editor.indent_selection(2));
+        assert!(editor.indent_selection(2, rust_rules));
         assert_eq!(editor.get_content(), "    if ready {\n        \n}");
     }
 

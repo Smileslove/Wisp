@@ -24,4 +24,6 @@ pub use document::{
 pub use highlighter::{
     highlight_line, start_state, LineHighlight, LineState, Token, TokenKind, MAX_LINE_CHARS,
 };
-pub use languages::{comment_syntax_for_hint, CommentSyntax, Language};
+pub use languages::{
+    comment_syntax_for_hint, indent_syntax_for_hint, CommentSyntax, IndentSyntax, Language,
+};

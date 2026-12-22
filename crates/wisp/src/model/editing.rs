@@ -514,15 +514,31 @@ impl AppModel {
         Ok(changed)
     }
 
-    /// Insert a newline that preserves/expands indentation according to the active line.
+    fn active_indent_rules(&self) -> Result<wisp_editor::IndentRules<'static>> {
+        let block = self
+            .workspace
+            .current_document()
+            .and_then(|doc| doc.current_block())
+            .ok_or_else(|| anyhow::anyhow!("no active block"))?;
+        let syntax = wisp_syntax::indent_syntax_for_hint(self.effective_language(block));
+        Ok(wisp_editor::IndentRules {
+            indent_after: syntax.indent_after,
+            tag_indent: syntax.tag_indent,
+            line_comment: syntax.line_comment,
+            single_quote_string: syntax.single_quote_string,
+        })
+    }
+
+    /// Insert a newline that preserves/expands indentation according to the active block's language.
     pub fn insert_smart_newline(&mut self, indent_spaces: u8) -> Result<bool> {
         let line_ending = match self.line_ending() {
             LineEnding::Lf => "\n",
             LineEnding::CrLf => "\r\n",
         };
+        let rules = self.active_indent_rules()?;
         let changed = self
             .editor_mut()?
-            .insert_smart_newline(line_ending, indent_spaces);
+            .insert_smart_newline(line_ending, indent_spaces, rules);
         if changed {
             self.mark_content_changed()?;
         }
@@ -531,7 +547,8 @@ impl AppModel {
 
     /// Indent the cursor or all lines touched by a multi-line selection.
     pub fn indent_selection(&mut self, indent_spaces: u8) -> Result<bool> {
-        let changed = self.editor_mut()?.indent_selection(indent_spaces);
+        let rules = self.active_indent_rules()?;
+        let changed = self.editor_mut()?.indent_selection(indent_spaces, rules);
         if changed {
             self.mark_content_changed()?;
         }
