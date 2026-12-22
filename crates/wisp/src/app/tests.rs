@@ -2529,7 +2529,52 @@ fn structured_todo_block_end_to_end_workflow() -> Result<()> {
         block_index: todo_block_index,
         item_index: open_idx,
     }))?;
+    // Active edit field must remain hittable so clicking inside it keeps edit mode open.
+    assert!(
+        painted_action_count(
+            &mut app,
+            UiAction::Todo(wisp_ui::TodoAction::StartEditItem {
+                block_index: todo_block_index,
+                item_index: open_idx,
+            }),
+        )? > 0
+    );
     app.handle_ime_commit("（已验证）".to_owned())?;
+    // Clicking the same active edit field again preserves unsaved draft text.
+    app.apply_ui_action(UiAction::Todo(wisp_ui::TodoAction::StartEditItem {
+        block_index: todo_block_index,
+        item_index: open_idx,
+    }))?;
+    assert!(app.shell.todo_input_is_active());
+    // Move cursor to start, step right 2 chars, delete 1 char, insert replacement in the middle.
+    app.handle_key_input(
+        &Key::Named(NamedKey::Home),
+        PhysicalKey::Code(KeyCode::Home),
+        None,
+    )?;
+    for _ in 0..2 {
+        app.handle_key_input(
+            &Key::Named(NamedKey::ArrowRight),
+            PhysicalKey::Code(KeyCode::ArrowRight),
+            None,
+        )?;
+    }
+    app.handle_key_input(
+        &Key::Named(NamedKey::Delete),
+        PhysicalKey::Code(KeyCode::Delete),
+        None,
+    )?;
+    app.handle_ime_commit("待".to_owned())?;
+    assert_eq!(
+        app.shell.todo_input_state().expect("editing").text,
+        "修复待题交互（已验证）"
+    );
+    app.handle_key_input(
+        &Key::Named(NamedKey::Backspace),
+        PhysicalKey::Code(KeyCode::Backspace),
+        None,
+    )?;
+    app.handle_ime_commit("主".to_owned())?;
     app.handle_key_input(
         &Key::Named(NamedKey::Enter),
         PhysicalKey::Code(KeyCode::Enter),

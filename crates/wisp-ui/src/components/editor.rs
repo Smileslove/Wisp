@@ -811,6 +811,7 @@ pub(super) fn draw_blocks(
                         state,
                         &mut output.hits,
                         &mut output.caret_rect,
+                        &mut output.todo_input_char_edges,
                     );
                 } else if let Some(prepared) = prepared_md {
                     push_clipped_hit(

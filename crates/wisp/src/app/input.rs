@@ -1151,10 +1151,44 @@ impl WispApp {
                 }
             }
         }
-        if shortcuts::primary_pressed(self.modifiers) || self.shell.preedit.is_some() {
+        if self.shell.preedit.is_some() {
             return Ok(());
         }
+        let primary = shortcuts::primary_pressed(self.modifiers);
         match logical_key {
+            Key::Named(NamedKey::ArrowLeft) => {
+                if primary {
+                    self.shell.todo_input_move_home();
+                } else {
+                    self.shell.todo_input_move_left();
+                }
+            }
+            Key::Named(NamedKey::ArrowRight) => {
+                if primary {
+                    self.shell.todo_input_move_end();
+                } else {
+                    self.shell.todo_input_move_right();
+                }
+            }
+            Key::Named(NamedKey::Home) => {
+                self.shell.todo_input_move_home();
+            }
+            Key::Named(NamedKey::End) => {
+                self.shell.todo_input_move_end();
+            }
+            Key::Named(NamedKey::Backspace) => {
+                if primary {
+                    self.shell.todo_input_delete_to_start();
+                } else {
+                    self.shell.todo_input_backspace();
+                }
+            }
+            Key::Named(NamedKey::Delete) => {
+                self.shell.todo_input_delete();
+            }
+            _ if primary => {
+                return Ok(());
+            }
             Key::Named(NamedKey::Enter) => {
                 if let Some(input) = self.shell.todo_input_state().cloned() {
                     match input.target {
@@ -1172,9 +1206,6 @@ impl WispApp {
                         }
                     }
                 }
-            }
-            Key::Named(NamedKey::Backspace) => {
-                self.shell.todo_input_backspace();
             }
             Key::Named(NamedKey::Space) => {
                 self.shell.todo_input_insert(" ");

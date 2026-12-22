@@ -129,6 +129,7 @@ pub(super) fn draw_todo_block(
     state: &ShellState,
     hits: &mut Vec<HitRegion>,
     caret_rect: &mut Option<Rect>,
+    todo_input_char_edges: &mut Vec<f32>,
 ) {
     let heights = todo_row_heights(metrics);
     let filter = state.todo_filter(block.id);
@@ -177,6 +178,7 @@ pub(super) fn draw_todo_block(
         state,
         hits,
         caret_rect,
+        todo_input_char_edges,
     );
     y += heights.input + heights.input_gap;
 
@@ -248,6 +250,7 @@ pub(super) fn draw_todo_block(
                         state,
                         hits,
                         caret_rect,
+                        todo_input_char_edges,
                     );
                 }
                 y += heights.item;
@@ -465,6 +468,7 @@ fn draw_todo_add_input(
     state: &ShellState,
     hits: &mut Vec<HitRegion>,
     caret_rect: &mut Option<Rect>,
+    todo_input_char_edges: &mut Vec<f32>,
 ) {
     let focused_input = state.todo_input.as_ref().filter(|input| {
         matches!(
@@ -557,6 +561,7 @@ fn draw_todo_add_input(
         draw_inline_editable_text(
             frame,
             &input.text,
+            input.cursor,
             input.all_selected,
             text_x,
             baseline,
@@ -567,6 +572,7 @@ fn draw_todo_add_input(
             text_clip,
             state,
             caret_rect,
+            todo_input_char_edges,
         );
     } else {
         draw_elided(
@@ -693,6 +699,7 @@ fn draw_todo_item_row(
     state: &ShellState,
     hits: &mut Vec<HitRegion>,
     caret_rect: &mut Option<Rect>,
+    todo_input_char_edges: &mut Vec<f32>,
 ) {
     let editing_input = state.todo_input.as_ref().filter(|input| {
         matches!(
@@ -934,6 +941,7 @@ fn draw_todo_item_row(
         draw_inline_editable_text(
             frame,
             &input.text,
+            input.cursor,
             input.all_selected,
             text_rect.x + 6.0,
             baseline,
@@ -944,6 +952,7 @@ fn draw_todo_item_row(
             edit_clip,
             state,
             caret_rect,
+            todo_input_char_edges,
         );
     } else {
         let text_color = if item.done {
@@ -980,16 +989,16 @@ fn draw_todo_item_row(
                 text_clip,
             );
         }
-        push_clipped_hit(
-            hits,
-            Rect::new(text_rect.x, row.y, text_rect.w, row.h),
-            viewport,
-            HitTarget::Todo(TodoAction::StartEditItem {
-                block_index,
-                item_index: item.item_index,
-            }),
-        );
     }
+    push_clipped_hit(
+        hits,
+        Rect::new(text_rect.x, row.y, text_rect.w, row.h),
+        viewport,
+        HitTarget::Todo(TodoAction::StartEditItem {
+            block_index,
+            item_index: item.item_index,
+        }),
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1054,6 +1063,7 @@ fn draw_delete_confirm_pair(
 fn draw_inline_editable_text(
     frame: &mut Painter<'_, '_>,
     text: &str,
+    cursor: usize,
     all_selected: bool,
     x: f32,
     baseline: f32,
@@ -1064,22 +1074,47 @@ fn draw_inline_editable_text(
     clip: Rect,
     state: &ShellState,
     caret_rect: &mut Option<Rect>,
+    char_edges: &mut Vec<f32>,
 ) {
-    let text_width = frame.measure(FontKind::Ui, font_size, text);
+    let split_byte = text
+        .char_indices()
+        .nth(cursor)
+        .map_or(text.len(), |(byte_idx, _)| byte_idx);
+    let before = &text[..split_byte];
+    let after = &text[split_byte..];
+
+    let before_width = frame.measure(FontKind::Ui, font_size, before);
     let preedit_width = state
         .preedit
         .as_ref()
         .map_or(0.0, |p| frame.measure(FontKind::Ui, font_size, &p.text));
-    let total_width = text_width + preedit_width;
-    let scroll_x = (total_width - (clip.w - 4.0)).max(0.0);
+    let after_width = frame.measure(FontKind::Ui, font_size, after);
+    let total_width = before_width + preedit_width + after_width;
+    let caret_offset = before_width + preedit_width;
+    let max_visible = (clip.w - 4.0).max(1.0);
+    let scroll_x = if total_width <= max_visible {
+        0.0
+    } else if caret_offset > max_visible {
+        (caret_offset - max_visible).min(total_width - max_visible)
+    } else {
+        0.0
+    };
     let draw_x = x - scroll_x;
+
+    // Record each character boundary for click-to-position cursor hit testing.
+    char_edges.clear();
+    char_edges.push(draw_x);
+    for (byte_idx, ch) in text.char_indices() {
+        let prefix = &text[..byte_idx + ch.len_utf8()];
+        char_edges.push(draw_x + frame.measure(FontKind::Ui, font_size, prefix));
+    }
 
     if all_selected && !text.is_empty() {
         frame.rect_clipped(
             Rect::new(
                 draw_x,
                 field_rect.y + 3.0,
-                text_width.max(2.0),
+                (before_width + after_width).max(2.0),
                 (field_rect.h - 6.0).max(1.0),
             ),
             palette.selection,
@@ -1089,15 +1124,28 @@ fn draw_inline_editable_text(
     }
 
     if !text.is_empty() {
-        frame.text(
-            FontKind::Ui,
-            font_size,
-            draw_x,
-            baseline,
-            text,
-            palette.text,
-            clip,
-        );
+        if !before.is_empty() {
+            frame.text(
+                FontKind::Ui,
+                font_size,
+                draw_x,
+                baseline,
+                before,
+                palette.text,
+                clip,
+            );
+        }
+        if !after.is_empty() {
+            frame.text(
+                FontKind::Ui,
+                font_size,
+                draw_x + before_width + preedit_width,
+                baseline,
+                after,
+                palette.text,
+                clip,
+            );
+        }
     } else if state.preedit.is_none() && !placeholder.is_empty() {
         draw_elided(
             frame,
@@ -1116,7 +1164,7 @@ fn draw_inline_editable_text(
         let caret_x = draw_inline_preedit(
             frame,
             preedit,
-            draw_x + text_width,
+            draw_x + before_width,
             baseline,
             field_rect,
             FontKind::Ui,
@@ -1131,7 +1179,7 @@ fn draw_inline_editable_text(
             (field_rect.h - 8.0).max(1.0),
         ));
     } else if state.caret_visible {
-        let caret_x = (draw_x + text_width).min(clip.right() - 2.0).max(clip.x);
+        let caret_x = (draw_x + before_width).min(clip.right() - 2.0).max(clip.x);
         let rect = Rect::new(
             caret_x,
             field_rect.y + 4.0,

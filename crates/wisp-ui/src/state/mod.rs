@@ -103,6 +103,8 @@ pub struct TodoInputState {
     pub target: TodoInputTarget,
     /// Current draft text.
     pub text: String,
+    /// Caret position as a Unicode scalar (character) offset within `text`.
+    pub cursor: usize,
     /// Whether the entire draft text is selected.
     pub all_selected: bool,
 }
@@ -287,6 +289,7 @@ pub struct ShellState {
     todo_filters: HashMap<String, TodoFilter>,
     todo_bucket_overrides: HashMap<(String, TodoBucket), bool>,
     pub(crate) todo_input: Option<TodoInputState>,
+    todo_input_char_edges: Vec<f32>,
     pub(crate) pending_todo_delete: Option<PendingTodoDelete>,
     pub(crate) color_picker: Option<crate::components::color_picker::ColorPickerState>,
     search_history: Vec<String>,
@@ -393,6 +396,7 @@ impl ShellState {
             todo_filters: HashMap::new(),
             todo_bucket_overrides: HashMap::new(),
             todo_input: None,
+            todo_input_char_edges: Vec::new(),
             pending_todo_delete: None,
             color_picker: None,
             search_history: Vec::new(),
@@ -2498,8 +2502,10 @@ impl ShellState {
                 block_index,
             },
             text: String::new(),
+            cursor: 0,
             all_selected: false,
         });
+        self.todo_input_char_edges.clear();
         self.search_focused = false;
         self.find.focused = false;
         self.clear_preedit();
@@ -2513,21 +2519,32 @@ impl ShellState {
         item_index: usize,
         initial_text: impl Into<String>,
     ) {
+        let text = initial_text.into();
+        let cursor = text.chars().count();
         self.todo_input = Some(TodoInputState {
             target: TodoInputTarget::Edit {
                 block_id: block_id.into(),
                 block_index,
                 item_index,
             },
-            text: initial_text.into(),
+            text,
+            cursor,
             all_selected: false,
         });
+        self.todo_input_char_edges.clear();
         self.search_focused = false;
         self.find.focused = false;
         self.clear_preedit();
     }
 
-    /// Insert text into the active todo input field.
+    /// Convert a character index in `text` to a valid UTF-8 byte offset.
+    fn todo_char_to_byte(text: &str, char_idx: usize) -> usize {
+        text.char_indices()
+            .nth(char_idx)
+            .map_or(text.len(), |(byte_idx, _)| byte_idx)
+    }
+
+    /// Insert text at the current cursor position in the active todo input field.
     pub fn todo_input_insert(&mut self, text: &str) -> bool {
         let Some(input) = &mut self.todo_input else {
             return false;
@@ -2541,23 +2558,170 @@ impl ShellState {
         }
         if input.all_selected {
             input.text.clear();
+            input.cursor = 0;
             input.all_selected = false;
         }
-        input.text.push_str(&sanitized);
+        let char_len = input.text.chars().count();
+        let cursor = input.cursor.min(char_len);
+        let byte_idx = Self::todo_char_to_byte(&input.text, cursor);
+        input.text.insert_str(byte_idx, &sanitized);
+        input.cursor = cursor + sanitized.chars().count();
         true
     }
 
-    /// Delete one character (or the full selection) from the active todo input field.
+    /// Delete one character before the cursor (or the full selection) in the active todo input field.
     pub fn todo_input_backspace(&mut self) -> bool {
         let Some(input) = &mut self.todo_input else {
             return false;
         };
         if input.all_selected {
             input.text.clear();
+            input.cursor = 0;
             input.all_selected = false;
             return true;
         }
-        input.text.pop().is_some()
+        let char_len = input.text.chars().count();
+        let cursor = input.cursor.min(char_len);
+        if cursor == 0 {
+            return false;
+        }
+        let start = Self::todo_char_to_byte(&input.text, cursor - 1);
+        let end = Self::todo_char_to_byte(&input.text, cursor);
+        input.text.replace_range(start..end, "");
+        input.cursor = cursor - 1;
+        true
+    }
+
+    /// Delete one character after the cursor (or the full selection) in the active todo input field.
+    pub fn todo_input_delete(&mut self) -> bool {
+        let Some(input) = &mut self.todo_input else {
+            return false;
+        };
+        if input.all_selected {
+            input.text.clear();
+            input.cursor = 0;
+            input.all_selected = false;
+            return true;
+        }
+        let char_len = input.text.chars().count();
+        let cursor = input.cursor.min(char_len);
+        if cursor >= char_len {
+            return false;
+        }
+        let start = Self::todo_char_to_byte(&input.text, cursor);
+        let end = Self::todo_char_to_byte(&input.text, cursor + 1);
+        input.text.replace_range(start..end, "");
+        true
+    }
+
+    /// Delete from the start of the active todo input up to the cursor (e.g. `Cmd+Backspace`).
+    pub fn todo_input_delete_to_start(&mut self) -> bool {
+        let Some(input) = &mut self.todo_input else {
+            return false;
+        };
+        if input.all_selected {
+            input.text.clear();
+            input.cursor = 0;
+            input.all_selected = false;
+            return true;
+        }
+        let char_len = input.text.chars().count();
+        let cursor = input.cursor.min(char_len);
+        if cursor == 0 {
+            return false;
+        }
+        let end = Self::todo_char_to_byte(&input.text, cursor);
+        input.text.replace_range(0..end, "");
+        input.cursor = 0;
+        true
+    }
+
+    /// Move the active todo input cursor one character left.
+    pub fn todo_input_move_left(&mut self) -> bool {
+        let Some(input) = &mut self.todo_input else {
+            return false;
+        };
+        if input.all_selected {
+            input.all_selected = false;
+            input.cursor = 0;
+            return true;
+        }
+        if input.cursor > 0 {
+            input.cursor -= 1;
+            return true;
+        }
+        false
+    }
+
+    /// Move the active todo input cursor one character right.
+    pub fn todo_input_move_right(&mut self) -> bool {
+        let Some(input) = &mut self.todo_input else {
+            return false;
+        };
+        let char_len = input.text.chars().count();
+        if input.all_selected {
+            input.all_selected = false;
+            input.cursor = char_len;
+            return true;
+        }
+        if input.cursor < char_len {
+            input.cursor += 1;
+            return true;
+        }
+        false
+    }
+
+    /// Move the active todo input cursor to the start of the line.
+    pub fn todo_input_move_home(&mut self) -> bool {
+        let Some(input) = &mut self.todo_input else {
+            return false;
+        };
+        let changed = input.cursor != 0 || input.all_selected;
+        input.cursor = 0;
+        input.all_selected = false;
+        changed
+    }
+
+    /// Move the active todo input cursor to the end of the line.
+    pub fn todo_input_move_end(&mut self) -> bool {
+        let Some(input) = &mut self.todo_input else {
+            return false;
+        };
+        let end = input.text.chars().count();
+        let changed = input.cursor != end || input.all_selected;
+        input.cursor = end;
+        input.all_selected = false;
+        changed
+    }
+
+    /// Move the active todo input cursor to an explicit character offset.
+    pub fn todo_input_set_cursor(&mut self, cursor: usize) -> bool {
+        let Some(input) = &mut self.todo_input else {
+            return false;
+        };
+        let clamped = cursor.min(input.text.chars().count());
+        let changed = input.cursor != clamped || input.all_selected;
+        input.cursor = clamped;
+        input.all_selected = false;
+        changed
+    }
+
+    /// Resolve a logical X coordinate to the nearest character offset in the active todo input.
+    pub fn todo_input_cursor_for_x(&self, x: f32) -> Option<usize> {
+        let edges = &self.todo_input_char_edges;
+        if edges.is_empty() {
+            return None;
+        }
+        if x <= edges[0] {
+            return Some(0);
+        }
+        for i in 0..edges.len().saturating_sub(1) {
+            let mid = (edges[i] + edges[i + 1]) * 0.5;
+            if x < mid {
+                return Some(i);
+            }
+        }
+        Some(edges.len().saturating_sub(1))
     }
 
     /// Select all text in the active todo input field.
@@ -2569,12 +2733,14 @@ impl ShellState {
             return false;
         }
         input.all_selected = true;
+        input.cursor = input.text.chars().count();
         true
     }
 
     /// Cancel and clear the active todo input focus.
     pub fn todo_input_cancel(&mut self) -> bool {
         let had = self.todo_input.take().is_some();
+        self.todo_input_char_edges.clear();
         if had {
             self.clear_preedit();
         }
@@ -2585,6 +2751,7 @@ impl ShellState {
     pub fn todo_input_clear_text(&mut self) {
         if let Some(input) = &mut self.todo_input {
             input.text.clear();
+            input.cursor = 0;
             input.all_selected = false;
         }
     }
@@ -3500,6 +3667,7 @@ impl ShellState {
                 );
             }
             self.caret_rect = result.caret_rect;
+            self.todo_input_char_edges = result.todo_input_char_edges;
             self.overlay_hit_start = result.overlay_hit_start;
             self.sidebar_scroll_y = self.sidebar_scroll_y.clamp(0.0, self.max_sidebar_scroll_y);
             if self.sidebar_view == SidebarView::Tools {

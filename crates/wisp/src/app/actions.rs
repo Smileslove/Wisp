@@ -1357,11 +1357,28 @@ impl WispApp {
         }
         match action {
             TodoAction::FocusInput { block_index } => {
-                self.commit_active_todo_edit()?;
-                self.cancel_ime_composition();
-                self.session.model.select_block(block_index)?;
-                if let Some(block_id) = self.current_doc_block_id(block_index) {
-                    self.shell.todo_input_focus_add(block_id, block_index);
+                let already_focused = self.current_doc_block_id(block_index).is_some_and(|id| {
+                    self.shell.todo_input_state().is_some_and(|input| {
+                        matches!(
+                            &input.target,
+                            TodoInputTarget::Add { block_id, .. } if *block_id == id
+                        )
+                    })
+                });
+                if already_focused {
+                    self.cancel_ime_composition();
+                    if let Some((px, _)) = self.pointer {
+                        if let Some(col) = self.shell.todo_input_cursor_for_x(px) {
+                            self.shell.todo_input_set_cursor(col);
+                        }
+                    }
+                } else {
+                    self.commit_active_todo_edit()?;
+                    self.cancel_ime_composition();
+                    self.session.model.select_block(block_index)?;
+                    if let Some(block_id) = self.current_doc_block_id(block_index) {
+                        self.shell.todo_input_focus_add(block_id, block_index);
+                    }
                 }
             }
             TodoAction::SetFilter {
@@ -1406,23 +1423,44 @@ impl WispApp {
                 block_index,
                 item_index,
             } => {
-                self.commit_active_todo_edit()?;
-                self.cancel_ime_composition();
-                self.session.model.select_block(block_index)?;
-                let doc_index = self.session.model.workspace().current_document_index;
-                if let (Some(block_id), Some(initial_text)) = (
-                    self.current_doc_block_id(block_index),
-                    self.session
-                        .model
-                        .todo_list_for_block(doc_index, block_index)
-                        .and_then(|list| list.items.get(item_index).map(|i| i.text.clone())),
-                ) {
-                    self.shell.todo_input_start_edit(
-                        block_id,
-                        block_index,
-                        item_index,
-                        initial_text,
-                    );
+                let already_editing = self.current_doc_block_id(block_index).is_some_and(|id| {
+                    self.shell.todo_input_state().is_some_and(|input| {
+                        matches!(
+                            &input.target,
+                            TodoInputTarget::Edit {
+                                block_id,
+                                item_index: active_item,
+                                ..
+                            } if *block_id == id && *active_item == item_index
+                        )
+                    })
+                });
+                if already_editing {
+                    self.cancel_ime_composition();
+                    if let Some((px, _)) = self.pointer {
+                        if let Some(col) = self.shell.todo_input_cursor_for_x(px) {
+                            self.shell.todo_input_set_cursor(col);
+                        }
+                    }
+                } else {
+                    self.commit_active_todo_edit()?;
+                    self.cancel_ime_composition();
+                    self.session.model.select_block(block_index)?;
+                    let doc_index = self.session.model.workspace().current_document_index;
+                    if let (Some(block_id), Some(initial_text)) = (
+                        self.current_doc_block_id(block_index),
+                        self.session
+                            .model
+                            .todo_list_for_block(doc_index, block_index)
+                            .and_then(|list| list.items.get(item_index).map(|i| i.text.clone())),
+                    ) {
+                        self.shell.todo_input_start_edit(
+                            block_id,
+                            block_index,
+                            item_index,
+                            initial_text,
+                        );
+                    }
                 }
             }
             TodoAction::RequestDeleteItem {

@@ -58,6 +58,7 @@ pub(crate) struct DrawOutput {
     pub(crate) max_update_scroll_y: f32,
     pub(crate) update_modal_open: bool,
     pub(crate) caret_rect: Option<Rect>,
+    pub(crate) todo_input_char_edges: Vec<f32>,
     pub(crate) text_clip: Rect,
     pub(crate) active_caret_x: Option<f32>,
     pub(crate) active_caret_content_y: Option<(f32, f32)>,
