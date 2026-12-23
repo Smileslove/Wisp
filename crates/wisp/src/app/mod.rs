@@ -366,6 +366,41 @@ impl WispApp {
         event_loop.exit();
     }
 
+    fn can_zoom_editor_font(&self) -> bool {
+        !self.shell.settings_is_open() && !self.update_modal_open
+    }
+
+    fn handle_mouse_wheel_event(&mut self, delta: MouseScrollDelta, scale: f32) -> Result<bool> {
+        if self.can_zoom_editor_font() && shortcuts::primary_pressed(self.modifiers) {
+            return Ok(self.handle_wheel_zoom(delta, scale));
+        }
+        let (logical_x, logical_y) = match delta {
+            MouseScrollDelta::LineDelta(x, y) => (x * SCROLL_LINES, y * SCROLL_LINES),
+            MouseScrollDelta::PixelDelta(position) => {
+                (position.x as f32 / scale, position.y as f32 / scale)
+            }
+        };
+        if self.shell.pointer_in_top_bar() {
+            return self.handle_top_bar_wheel(logical_x, logical_y);
+        }
+        let mut changed = false;
+        if self.modifiers.shift_key() && logical_x.abs() <= f32::EPSILON {
+            changed |= self.shell.scroll_horizontal(logical_y);
+        } else {
+            if logical_y.abs() > f32::EPSILON {
+                changed |= self.shell.wheel(logical_y);
+            }
+            if logical_x.abs() > f32::EPSILON {
+                changed |= self.shell.scroll_horizontal(logical_x);
+            }
+        }
+        Ok(changed)
+    }
+
+    fn handle_pinch_gesture_event(&mut self, delta: f64, phase: TouchPhase) -> bool {
+        self.can_zoom_editor_font() && self.handle_pinch_zoom(delta, phase)
+    }
+
     fn handle_wheel_zoom(&mut self, delta: MouseScrollDelta, scale: f32) -> bool {
         let step_delta = match delta {
             MouseScrollDelta::LineDelta(_, y) => y * WHEEL_ZOOM_STEP,
@@ -1435,54 +1470,17 @@ impl ApplicationHandler<AppEvent> for WispApp {
                     .as_ref()
                     .map(|window| window.inner().scale_factor() as f32)
                     .unwrap_or(1.0);
-                if !self.shell.settings_is_open()
-                    && self.shell.sidebar_view == SidebarView::Notes
-                    && shortcuts::primary_pressed(self.modifiers)
-                {
-                    if self.handle_wheel_zoom(delta, scale) {
+                match self.handle_mouse_wheel_event(delta, scale) {
+                    Ok(true) => {
                         self.request_redraw();
-                    }
-                    Ok(())
-                } else {
-                    let (logical_x, logical_y) = match delta {
-                        MouseScrollDelta::LineDelta(x, y) => (x * SCROLL_LINES, y * SCROLL_LINES),
-                        MouseScrollDelta::PixelDelta(position) => {
-                            (position.x as f32 / scale, position.y as f32 / scale)
-                        }
-                    };
-                    if self.shell.pointer_in_top_bar() {
-                        match self.handle_top_bar_wheel(logical_x, logical_y) {
-                            Ok(true) => {
-                                self.request_redraw();
-                                Ok(())
-                            }
-                            Ok(false) => Ok(()),
-                            Err(err) => Err(err),
-                        }
-                    } else {
-                        let mut changed = false;
-                        if self.modifiers.shift_key() && logical_x.abs() <= f32::EPSILON {
-                            changed |= self.shell.scroll_horizontal(logical_y);
-                        } else {
-                            if logical_y.abs() > f32::EPSILON {
-                                changed |= self.shell.wheel(logical_y);
-                            }
-                            if logical_x.abs() > f32::EPSILON {
-                                changed |= self.shell.scroll_horizontal(logical_x);
-                            }
-                        }
-                        if changed {
-                            self.request_redraw();
-                        }
                         Ok(())
                     }
+                    Ok(false) => Ok(()),
+                    Err(err) => Err(err),
                 }
             }
             WindowEvent::PinchGesture { delta, phase, .. } => {
-                if !self.shell.settings_is_open()
-                    && self.shell.sidebar_view == SidebarView::Notes
-                    && self.handle_pinch_zoom(delta, phase)
-                {
+                if self.handle_pinch_gesture_event(delta, phase) {
                     self.request_redraw();
                 }
                 Ok(())

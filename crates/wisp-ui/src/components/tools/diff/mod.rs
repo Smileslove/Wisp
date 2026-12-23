@@ -382,13 +382,17 @@ pub(super) fn draw_diff_tool(
 
     let row_count = model.diff_row_count();
     let options = model.options();
-    let mono_font = options.font_size.clamp(10, 22) as f32;
+    let mono_font = options.clamped_font_size() as f32;
     let line_h = (mono_font * options.line_height_ratio())
         .round()
         .max(metrics.scale(DIFF_ROW_HEIGHT));
     let word_wrap = state.diff_word_wrap;
-    let gutter_w = metrics.scale(GUTTER_WIDTH);
-    let sign_w = metrics.scale(SIGN_COL_WIDTH);
+    let gutter_w = metrics
+        .scale(GUTTER_WIDTH)
+        .max((GUTTER_WIDTH * mono_font / 14.0).round());
+    let sign_w = metrics
+        .scale(SIGN_COL_WIDTH)
+        .max((SIGN_COL_WIDTH * mono_font / 14.0).round());
     let left_sel = model.diff_pane_selection(DiffPane::Left);
     let right_sel = model.diff_pane_selection(DiffPane::Right);
     let can_show_caret = !state.settings_is_open()

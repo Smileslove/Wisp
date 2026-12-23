@@ -327,9 +327,14 @@ pub(super) fn draw_dual_pane_body(
         (right_pane.h - header_h).max(0.0),
     );
 
-    let row_h = metrics.scale(ROW_HEIGHT);
-    let mono_font = model.options().font_size.clamp(10, 22) as f32;
-    let gutter_w = metrics.scale(GUTTER_WIDTH);
+    let options = model.options();
+    let mono_font = options.clamped_font_size() as f32;
+    let row_h = (mono_font * options.line_height_ratio())
+        .round()
+        .max(metrics.scale(ROW_HEIGHT));
+    let gutter_w = metrics
+        .scale(GUTTER_WIDTH)
+        .max((GUTTER_WIDTH * mono_font / 14.0).round());
     let left_count = params.left_lines.map_or(1, TextLines::line_count).max(1);
     let right_count = params.right_output_count.max(1);
     let total_rows = left_count.max(right_count);

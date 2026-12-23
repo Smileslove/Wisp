@@ -2170,6 +2170,41 @@ fn keyboard_zooms_entire_interface_while_wheel_and_pinch_zoom_editor_only() -> R
     assert_eq!(app.session.config.font_size, 16);
     assert_eq!(app.session.config.ui_font_size, 14);
     assert!(!app.handle_pinch_zoom(0.0, TouchPhase::Ended));
+
+    // 4. Wheel and pinch zoom also work inside Tools (e.g., Text Diff), and remain blocked
+    //    when settings modal is open.
+    app.apply_ui_action(UiAction::SelectTool(ToolKind::Diff))?;
+    assert_eq!(app.shell.sidebar_view, SidebarView::Tools);
+    assert_eq!(app.shell.active_tool, ToolKind::Diff);
+
+    app.modifiers = if cfg!(target_os = "macos") {
+        ModifiersState::SUPER
+    } else {
+        ModifiersState::CONTROL
+    };
+    assert!(app.handle_mouse_wheel_event(MouseScrollDelta::LineDelta(0.0, 1.0), 2.0)?);
+    assert_eq!(app.session.config.font_size, 17);
+    assert_eq!(app.session.config.ui_font_size, 14);
+
+    assert!(app.handle_pinch_gesture_event(0.10, TouchPhase::Moved));
+    assert_eq!(app.session.config.font_size, 18);
+    assert_eq!(app.session.config.ui_font_size, 14);
+
+    // Without Cmd/Ctrl modifier, mouse wheel does not zoom font size.
+    app.modifiers = ModifiersState::empty();
+    let _ = app.handle_mouse_wheel_event(MouseScrollDelta::LineDelta(0.0, 1.0), 2.0)?;
+    assert_eq!(app.session.config.font_size, 18);
+
+    // Settings overlay blocks wheel & pinch zoom.
+    app.apply_ui_action(UiAction::ToggleSettingsMenu)?;
+    app.modifiers = if cfg!(target_os = "macos") {
+        ModifiersState::SUPER
+    } else {
+        ModifiersState::CONTROL
+    };
+    assert!(!app.handle_mouse_wheel_event(MouseScrollDelta::LineDelta(0.0, 1.0), 2.0)?);
+    assert!(!app.handle_pinch_gesture_event(0.10, TouchPhase::Moved));
+    assert_eq!(app.session.config.font_size, 18);
     Ok(())
 }
 
