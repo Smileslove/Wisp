@@ -874,7 +874,6 @@ pub(super) fn draw_blocks(
                         options,
                         metrics,
                         columns,
-                        block_background,
                         palette,
                         viewport,
                         text_clip,
@@ -1419,7 +1418,6 @@ fn draw_block_lines(
     options: EditorOptions,
     metrics: EditorMetrics,
     columns: EditorColumns,
-    block_background: Color,
     palette: &Palette,
     clip: Rect,
     text_clip: Rect,
@@ -1598,8 +1596,30 @@ fn draw_block_lines(
             }
         }
         let positions = &visual.positions;
+        let current = active && line_index == caret_line;
+        let caret_col = editor
+            .map(|editor| editor.selection.end.column)
+            .unwrap_or(0)
+            .min(positions.len().saturating_sub(1));
+        let preedit_layout = if current && state.editor_focused && !state.all_blocks_selected {
+            state
+                .preedit
+                .as_ref()
+                .filter(|value| !value.text.is_empty())
+                .map(|preedit| {
+                    let text = preedit.text.replace(['\n', '\r'], " ");
+                    let preedit_positions =
+                        line_positions(frame, &text, options.indent, metrics.font_size);
+                    let width = *preedit_positions.last().unwrap_or(&0.0);
+                    (preedit, text, preedit_positions, width)
+                })
+        } else {
+            None
+        };
         if !options.word_wrap {
-            *max_line_width = max_line_width.max(*positions.last().unwrap_or(&0.0));
+            let preedit_extra = preedit_layout.as_ref().map_or(0.0, |(_, _, _, w)| *w);
+            *max_line_width =
+                max_line_width.max(*positions.last().unwrap_or(&0.0) + preedit_extra);
         }
 
         let bracket_colors = if rainbow_enabled {
@@ -1632,11 +1652,6 @@ fn draw_block_lines(
             .as_ref()
             .and_then(|offsets| offsets.get(line_index).copied())
             .unwrap_or(line_index);
-        let current = active && line_index == caret_line;
-        let caret_col = editor
-            .map(|editor| editor.selection.end.column)
-            .unwrap_or(0)
-            .min(positions.len().saturating_sub(1));
         let active_seg_index = if current {
             Some(caret_segment_index(&segments, caret_col))
         } else {
@@ -1658,6 +1673,15 @@ fn draw_block_lines(
                 frame.rect_clipped(row, palette.current_line, 0.0, clip);
             }
 
+            let seg_preedit_gap = if active_seg_index == Some(seg_index) {
+                preedit_layout.as_ref().map(|(_, _, _, width)| PreeditGap {
+                    col: caret_col,
+                    width: *width,
+                })
+            } else {
+                None
+            };
+
             if !line_occurrences.is_empty() {
                 draw_line_occurrences(
                     frame,
@@ -1666,6 +1690,7 @@ fn draw_block_lines(
                     positions,
                     segment,
                     &line_occurrences,
+                    seg_preedit_gap,
                     palette,
                     text_clip,
                 );
@@ -1679,6 +1704,7 @@ fn draw_block_lines(
                     segment,
                     line_index,
                     pair,
+                    seg_preedit_gap,
                     palette,
                     text_clip,
                 );
@@ -1735,6 +1761,7 @@ fn draw_block_lines(
                     segment,
                     text_origin,
                     row,
+                    seg_preedit_gap,
                     palette,
                     text_clip,
                 );
@@ -1748,6 +1775,7 @@ fn draw_block_lines(
                     text_origin,
                     row,
                     metrics.font_size,
+                    seg_preedit_gap,
                     palette,
                     text_clip,
                 );
@@ -1762,6 +1790,7 @@ fn draw_block_lines(
                 segment,
                 baseline,
                 metrics.font_size,
+                seg_preedit_gap,
                 palette,
                 text_clip,
             );
@@ -1790,6 +1819,7 @@ fn draw_block_lines(
                     row,
                     block_index,
                     line_index,
+                    seg_preedit_gap,
                     palette,
                     text_clip,
                     hits,
@@ -1798,7 +1828,9 @@ fn draw_block_lines(
 
             if seg_index + 1 == segments.len() {
                 if let Some(annotation) = model.block_line_annotation(block_index, line_index) {
-                    let line_end_x = text_origin + (positions[segment.char_end] - segment.start_x);
+                    let preedit_shift = seg_preedit_gap.map_or(0.0, |gap| gap.width);
+                    let line_end_x =
+                        text_origin + (positions[segment.char_end] - segment.start_x) + preedit_shift;
                     let pad_x = 6.0_f32;
                     let gap_x = if annotation.starts_with('=') {
                         16.0
@@ -1857,28 +1889,29 @@ fn draw_block_lines(
                 if caret_x >= text_clip.x - 1.0 && caret_x <= text_clip.right() + 1.0 {
                     *caret_rect =
                         Some(Rect::new(caret_x, row.y + 2.0, 1.5, (row.h - 4.0).max(1.0)));
-                    if let Some(preedit) = state
-                        .preedit
-                        .as_ref()
-                        .filter(|value| !value.text.is_empty())
+                    if let Some((preedit, preedit_text, preedit_positions, preedit_width)) =
+                        preedit_layout.as_ref()
                     {
-                        let current_background = mix(
-                            palette.current_line,
-                            block_background,
-                            palette.current_line.a,
-                        );
-                        draw_preedit(
+                        if let Some(ime_caret_x) = draw_preedit(
                             frame,
                             preedit,
+                            preedit_text,
+                            preedit_positions,
+                            *preedit_width,
                             caret_x,
                             baseline,
                             row,
-                            options.indent,
                             metrics.font_size,
-                            current_background,
                             palette,
                             text_clip,
-                        );
+                        ) {
+                            *caret_rect = Some(Rect::new(
+                                ime_caret_x,
+                                row.y + 2.0,
+                                1.5,
+                                (row.h - 4.0).max(1.0),
+                            ));
+                        }
                     } else if state.caret_visible || !options.caret_blink {
                         frame.rect_clipped(
                             Rect::new(caret_x, row.y + 2.0, 1.5, (row.h - 4.0).max(1.0)),
@@ -1909,6 +1942,43 @@ fn control_character_label(ch: char) -> Option<&'static str> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PreeditGap {
+    col: usize,
+    width: f32,
+}
+
+impl PreeditGap {
+    fn offset_for_char(self, char_idx: usize) -> f32 {
+        if char_idx >= self.col {
+            self.width
+        } else {
+            0.0
+        }
+    }
+
+    fn offset_for_end(self, end_col: usize) -> f32 {
+        if end_col > self.col {
+            self.width
+        } else {
+            0.0
+        }
+    }
+
+    fn split_range(self, start: usize, end: usize) -> [(usize, usize, f32); 2] {
+        if start >= end {
+            return [(0, 0, 0.0), (0, 0, 0.0)];
+        }
+        if start < self.col && self.col < end {
+            [(start, self.col, 0.0), (self.col, end, self.width)]
+        } else if start >= self.col {
+            [(start, end, self.width), (0, 0, 0.0)]
+        } else {
+            [(start, end, 0.0), (0, 0, 0.0)]
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_control_characters(
     frame: &mut Painter<'_, '_>,
@@ -1918,6 +1988,7 @@ fn draw_control_characters(
     text_origin: f32,
     row: Rect,
     font_size: f32,
+    preedit_gap: Option<PreeditGap>,
     palette: &Palette,
     text_clip: Rect,
 ) {
@@ -1943,7 +2014,8 @@ fn draw_control_characters(
         let Some(&x0) = positions.get(char_idx) else {
             continue;
         };
-        let x = text_origin + x0 - segment.start_x;
+        let dx = preedit_gap.map_or(0.0, |gap| gap.offset_for_char(char_idx));
+        let x = text_origin + x0 - segment.start_x + dx;
         if x > text_clip.right() {
             break;
         }
@@ -1968,6 +2040,7 @@ fn draw_control_characters(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_boundary_whitespace(
     frame: &mut Painter<'_, '_>,
     line: &str,
@@ -1975,6 +2048,7 @@ fn draw_boundary_whitespace(
     segment: WrapSegment,
     text_origin: f32,
     row: Rect,
+    preedit_gap: Option<PreeditGap>,
     palette: &Palette,
     text_clip: Rect,
 ) {
@@ -2010,8 +2084,9 @@ fn draw_boundary_whitespace(
         let Some(&x1) = positions.get(idx + 1) else {
             break;
         };
-        let left = text_origin + (x0 - segment.start_x);
-        let right = text_origin + (x1 - segment.start_x);
+        let dx = preedit_gap.map_or(0.0, |gap| gap.offset_for_char(idx));
+        let left = text_origin + (x0 - segment.start_x) + dx;
+        let right = text_origin + (x1 - segment.start_x) + dx;
         if right < text_clip.x || left > text_clip.right() {
             continue;
         }
@@ -2051,6 +2126,7 @@ fn draw_color_swatches(
     row: Rect,
     block_index: usize,
     line_index: usize,
+    preedit_gap: Option<PreeditGap>,
     palette: &Palette,
     text_clip: Rect,
     hits: &mut Vec<HitRegion>,
@@ -2075,8 +2151,10 @@ fn draw_color_swatches(
         let Some(&x1) = positions.get(end) else {
             continue;
         };
-        let left = text_origin + (x0 - segment.start_x);
-        let width = (x1 - x0).max(4.0);
+        let left_dx = preedit_gap.map_or(0.0, |gap| gap.offset_for_char(start));
+        let right_dx = preedit_gap.map_or(0.0, |gap| gap.offset_for_end(end));
+        let left = text_origin + (x0 - segment.start_x) + left_dx;
+        let width = ((x1 + right_dx) - (x0 + left_dx)).max(4.0);
         if left + width < text_clip.x || left > text_clip.right() {
             continue;
         }
@@ -2445,6 +2523,7 @@ fn draw_line_occurrences(
     positions: &[f32],
     segment: WrapSegment,
     occurrences: &[(usize, usize)],
+    preedit_gap: Option<PreeditGap>,
     palette: &Palette,
     text_clip: Rect,
 ) {
@@ -2460,8 +2539,10 @@ fn draw_line_occurrences(
         if draw_start >= draw_end {
             continue;
         }
-        let left = text_origin + (positions[draw_start] - segment.start_x);
-        let right = text_origin + (positions[draw_end] - segment.start_x);
+        let left_dx = preedit_gap.map_or(0.0, |gap| gap.offset_for_char(draw_start));
+        let right_dx = preedit_gap.map_or(0.0, |gap| gap.offset_for_end(draw_end));
+        let left = text_origin + (positions[draw_start] - segment.start_x) + left_dx;
+        let right = text_origin + (positions[draw_end] - segment.start_x) + right_dx;
         let rect = Rect::new(
             left,
             row.y + 1.0,
@@ -2482,6 +2563,7 @@ fn draw_matching_brackets(
     segment: WrapSegment,
     line_index: usize,
     pair: (TextPosition, TextPosition),
+    preedit_gap: Option<PreeditGap>,
     palette: &Palette,
     text_clip: Rect,
 ) {
@@ -2496,8 +2578,9 @@ fn draw_matching_brackets(
         {
             continue;
         }
-        let left = text_origin + (positions[pos.column] - segment.start_x);
-        let right = text_origin + (positions[pos.column + 1] - segment.start_x);
+        let dx = preedit_gap.map_or(0.0, |gap| gap.offset_for_char(pos.column));
+        let left = text_origin + (positions[pos.column] - segment.start_x) + dx;
+        let right = text_origin + (positions[pos.column + 1] - segment.start_x) + dx;
         let rect = Rect::new(
             left,
             row.y + 1.0,
@@ -2519,6 +2602,7 @@ fn draw_syntax_line(
     segment: WrapSegment,
     baseline: f32,
     font_size: f32,
+    preedit_gap: Option<PreeditGap>,
     palette: &Palette,
     text_clip: Rect,
 ) {
@@ -2526,121 +2610,125 @@ fn draw_syntax_line(
         if run.char_end <= segment.char_start || run.char_start >= segment.char_end {
             continue;
         }
-        let sub_start = run.char_start.max(segment.char_start);
-        let sub_end = run.char_end.min(segment.char_end);
+        let run_sub_start = run.char_start.max(segment.char_start);
+        let run_sub_end = run.char_end.min(segment.char_end);
         let base_color = palette.token_color(run.kind);
+        let pieces = match preedit_gap {
+            Some(gap) => gap.split_range(run_sub_start, run_sub_end),
+            None => [(run_sub_start, run_sub_end, 0.0), (0, 0, 0.0)],
+        };
 
-        let first_override = bracket_colors.partition_point(|&(idx, _)| idx < sub_start);
-        let has_override = bracket_colors
-            .get(first_override)
-            .is_some_and(|&(idx, _)| idx < sub_end);
-        if !has_override {
-            let text = if sub_start == run.char_start && sub_end == run.char_end {
-                &line[run.byte_start..run.byte_end]
-            } else {
-                slice_chars(
-                    &line[run.byte_start..run.byte_end],
-                    sub_start - run.char_start,
-                    sub_end - run.char_start,
-                )
-            };
-            if text.is_empty() {
+        for (sub_start, sub_end, dx) in pieces {
+            if sub_start >= sub_end {
                 continue;
             }
-            frame.text(
-                FontKind::Mono,
-                font_size,
-                text_origin + (visual.positions[sub_start] - segment.start_x),
-                baseline,
-                text,
-                base_color,
-                text_clip,
-            );
-            continue;
-        }
-
-        let run_text = &line[run.byte_start..run.byte_end];
-        let mut cursor = sub_start;
-        for &(char_idx, bracket_color) in &bracket_colors[first_override..] {
-            if char_idx >= sub_end {
-                break;
+            let first_override = bracket_colors.partition_point(|&(idx, _)| idx < sub_start);
+            let has_override = bracket_colors
+                .get(first_override)
+                .is_some_and(|&(idx, _)| idx < sub_end);
+            if !has_override {
+                let text = if sub_start == run.char_start && sub_end == run.char_end {
+                    &line[run.byte_start..run.byte_end]
+                } else {
+                    slice_chars(
+                        &line[run.byte_start..run.byte_end],
+                        sub_start - run.char_start,
+                        sub_end - run.char_start,
+                    )
+                };
+                if text.is_empty() {
+                    continue;
+                }
+                frame.text(
+                    FontKind::Mono,
+                    font_size,
+                    text_origin + (visual.positions[sub_start] - segment.start_x) + dx,
+                    baseline,
+                    text,
+                    base_color,
+                    text_clip,
+                );
+                continue;
             }
-            if char_idx > cursor {
-                let prefix =
-                    slice_chars(run_text, cursor - run.char_start, char_idx - run.char_start);
-                if !prefix.is_empty() {
+
+            let run_text = &line[run.byte_start..run.byte_end];
+            let mut cursor = sub_start;
+            for &(char_idx, bracket_color) in &bracket_colors[first_override..] {
+                if char_idx >= sub_end {
+                    break;
+                }
+                if char_idx > cursor {
+                    let prefix = slice_chars(
+                        run_text,
+                        cursor - run.char_start,
+                        char_idx - run.char_start,
+                    );
+                    if !prefix.is_empty() {
+                        frame.text(
+                            FontKind::Mono,
+                            font_size,
+                            text_origin + (visual.positions[cursor] - segment.start_x) + dx,
+                            baseline,
+                            prefix,
+                            base_color,
+                            text_clip,
+                        );
+                    }
+                }
+                let glyph = slice_chars(
+                    run_text,
+                    char_idx - run.char_start,
+                    char_idx + 1 - run.char_start,
+                );
+                if !glyph.is_empty() {
                     frame.text(
                         FontKind::Mono,
                         font_size,
-                        text_origin + (visual.positions[cursor] - segment.start_x),
+                        text_origin + (visual.positions[char_idx] - segment.start_x) + dx,
                         baseline,
-                        prefix,
+                        glyph,
+                        bracket_color,
+                        text_clip,
+                    );
+                }
+                cursor = char_idx + 1;
+            }
+            if cursor < sub_end {
+                let tail =
+                    slice_chars(run_text, cursor - run.char_start, sub_end - run.char_start);
+                if !tail.is_empty() {
+                    frame.text(
+                        FontKind::Mono,
+                        font_size,
+                        text_origin + (visual.positions[cursor] - segment.start_x) + dx,
+                        baseline,
+                        tail,
                         base_color,
                         text_clip,
                     );
                 }
             }
-            let glyph = slice_chars(
-                run_text,
-                char_idx - run.char_start,
-                char_idx + 1 - run.char_start,
-            );
-            if !glyph.is_empty() {
-                frame.text(
-                    FontKind::Mono,
-                    font_size,
-                    text_origin + (visual.positions[char_idx] - segment.start_x),
-                    baseline,
-                    glyph,
-                    bracket_color,
-                    text_clip,
-                );
-            }
-            cursor = char_idx + 1;
-        }
-        if cursor < sub_end {
-            let tail = slice_chars(run_text, cursor - run.char_start, sub_end - run.char_start);
-            if !tail.is_empty() {
-                frame.text(
-                    FontKind::Mono,
-                    font_size,
-                    text_origin + (visual.positions[cursor] - segment.start_x),
-                    baseline,
-                    tail,
-                    base_color,
-                    text_clip,
-                );
-            }
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_preedit(
     frame: &mut Painter<'_, '_>,
     preedit: &Preedit,
+    text: &str,
+    positions: &[f32],
+    width: f32,
     x: f32,
     baseline: f32,
     row: Rect,
-    indent: IndentStyle,
     font_size: f32,
-    background: Color,
     palette: &Palette,
     clip: Rect,
-) {
-    let text = preedit.text.replace(['\n', '\r'], " ");
-    let positions = line_positions(frame, &text, indent, font_size);
-    let width = *positions.last().unwrap_or(&0.0);
-    // Composition is an insertion preview. Clear the same span first so the
-    // uncommitted glyphs never overprint the original text after the caret.
-    frame.rect_clipped(
-        Rect::new(x, row.y, width.max(2.0), row.h),
-        background,
-        0.0,
-        clip,
-    );
+) -> Option<f32> {
     if let Some((start, end)) = preedit.cursor {
-        let start = byte_to_char_index(&text, start).min(positions.len().saturating_sub(1));
-        let end = byte_to_char_index(&text, end).min(positions.len().saturating_sub(1));
+        let start = byte_to_char_index(text, start).min(positions.len().saturating_sub(1));
+        let end = byte_to_char_index(text, end).min(positions.len().saturating_sub(1));
         let (start, end) = if start <= end {
             (start, end)
         } else {
@@ -2665,7 +2753,7 @@ fn draw_preedit(
         font_size,
         x,
         baseline,
-        &text,
+        text,
         palette.text,
         clip,
     );
@@ -2677,18 +2765,17 @@ fn draw_preedit(
     );
     // Winit uses `None` to explicitly request a hidden composition cursor.
     if let Some((_, cursor_byte)) = preedit.cursor {
-        let cursor = byte_to_char_index(&text, cursor_byte).min(positions.len().saturating_sub(1));
+        let cursor = byte_to_char_index(text, cursor_byte).min(positions.len().saturating_sub(1));
+        let cursor_x = x + positions[cursor];
         frame.rect_clipped(
-            Rect::new(
-                x + positions[cursor],
-                row.y + 2.0,
-                1.5,
-                (row.h - 4.0).max(1.0),
-            ),
+            Rect::new(cursor_x, row.y + 2.0, 1.5, (row.h - 4.0).max(1.0)),
             palette.caret,
             0.75,
             clip,
         );
+        Some(cursor_x)
+    } else {
+        None
     }
 }
 
@@ -3247,5 +3334,28 @@ mod tests {
             find_line_occurrences("a.b + xa.by", &literal, 0),
             vec![(7, 10)]
         );
+    }
+
+    #[test]
+    fn preedit_gap_splits_runs_and_shifts_trailing_content_only() {
+        let gap = PreeditGap {
+            col: 3,
+            width: 14.0,
+        };
+        // Characters before the caret stay put; characters at/after the caret shift right.
+        assert_eq!(gap.offset_for_char(0), 0.0);
+        assert_eq!(gap.offset_for_char(2), 0.0);
+        assert_eq!(gap.offset_for_char(3), 14.0);
+        assert_eq!(gap.offset_for_char(4), 14.0);
+        // Right edge of char 2 (end=3) is not shifted so char 2 keeps its exact width.
+        assert_eq!(gap.offset_for_end(3), 0.0);
+        assert_eq!(gap.offset_for_end(4), 14.0);
+
+        // Run straddling the caret splits into unshifted prefix and shifted suffix.
+        assert_eq!(gap.split_range(0, 5), [(0, 3, 0.0), (3, 5, 14.0)]);
+        // Run wholly before the caret stays unshifted.
+        assert_eq!(gap.split_range(0, 3), [(0, 3, 0.0), (0, 0, 0.0)]);
+        // Run wholly at/after the caret shifts right.
+        assert_eq!(gap.split_range(3, 5), [(3, 5, 14.0), (0, 0, 0.0)]);
     }
 }

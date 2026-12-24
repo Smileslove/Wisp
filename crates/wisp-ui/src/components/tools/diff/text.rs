@@ -830,6 +830,20 @@ pub(super) fn draw_diff_text_body(
             }
         }
 
+        let caret_in_seg = is_caret_line
+            && !painted_caret
+            && caret_col >= seg.char_start
+            && (caret_col < seg.char_end || seg_idx == last_seg_idx);
+        let seg_preedit_gap = if caret_in_seg {
+            state
+                .preedit
+                .as_ref()
+                .filter(|p| !p.text.is_empty())
+                .map(|p| (caret_col, frame.measure(FontKind::Mono, mono_font, &p.text)))
+        } else {
+            None
+        };
+
         if seg.char_start < seg.char_end {
             draw_diff_segment_text(
                 frame,
@@ -842,16 +856,13 @@ pub(super) fn draw_diff_text_body(
                 mono_font,
                 syntax_tokens.as_deref(),
                 highlights,
+                seg_preedit_gap,
                 palette,
                 seg_clip,
             );
         }
 
-        if is_caret_line
-            && !painted_caret
-            && caret_col >= seg.char_start
-            && (caret_col < seg.char_end || seg_idx == last_seg_idx)
-        {
+        if caret_in_seg {
             let caret_x = col_x(caret_col);
             draw_diff_caret_and_preedit(
                 frame, caret_x, seg_row, mono_font, state, palette, seg_clip, output,
@@ -941,8 +952,6 @@ fn draw_diff_caret_and_preedit(
     if let Some(preedit) = state.preedit.as_ref().filter(|p| !p.text.is_empty()) {
         let base_y = centered_baseline(frame, FontKind::Mono, mono_font, row);
         let pre_w = frame.measure(FontKind::Mono, mono_font, &preedit.text);
-        let pre_rect = Rect::new(caret_x, row.y + 1.0, pre_w.max(2.0), (row.h - 2.0).max(4.0));
-        frame.rect_clipped(pre_rect, palette.group_bg, 2.0, text_clip);
         frame.text(
             FontKind::Mono,
             mono_font,
@@ -1002,20 +1011,37 @@ fn draw_diff_segment_text(
     mono_font: f32,
     tokens: Option<&[wisp_syntax::Token]>,
     highlights: &[(usize, usize)],
+    preedit_gap: Option<(usize, f32)>,
     palette: &Palette,
     text_clip: Rect,
 ) {
-    let seg_slice = &text[char_to_byte[seg.char_start]..char_to_byte[seg.char_end]];
+    let draw_piece = |frame: &mut Painter<'_, '_>, s: usize, e: usize, fg: Color| {
+        if s >= e {
+            return;
+        }
+        let parts = match preedit_gap {
+            Some((col, w)) if s < col && col < e => [(s, col, 0.0), (col, e, w)],
+            Some((col, w)) if s >= col => [(s, e, w), (0, 0, 0.0)],
+            _ => [(s, e, 0.0), (0, 0, 0.0)],
+        };
+        for (ps, pe, dx) in parts {
+            if ps >= pe {
+                continue;
+            }
+            frame.text(
+                FontKind::Mono,
+                mono_font,
+                seg_origin_x + positions[ps] + dx,
+                base_y,
+                &text[char_to_byte[ps]..char_to_byte[pe]],
+                fg,
+                text_clip,
+            );
+        }
+    };
+
     let Some(tokens) = tokens else {
-        frame.text(
-            FontKind::Mono,
-            mono_font,
-            seg_origin_x + positions[seg.char_start],
-            base_y,
-            seg_slice,
-            palette.text,
-            text_clip,
-        );
+        draw_piece(frame, seg.char_start, seg.char_end, palette.text);
         return;
     };
 
@@ -1030,58 +1056,31 @@ fn draw_diff_segment_text(
         let start = token.start.max(seg.char_start).min(seg.char_end);
         let end = token.end.max(seg.char_start).min(seg.char_end);
         if start > cursor_char {
-            let plain = &text[char_to_byte[cursor_char]..char_to_byte[start]];
             let fg = if overlaps_highlight(cursor_char, start, highlights) {
                 boost_highlighted_fg(palette.text, palette)
             } else {
                 palette.text
             };
-            frame.text(
-                FontKind::Mono,
-                mono_font,
-                seg_origin_x + positions[cursor_char],
-                base_y,
-                plain,
-                fg,
-                text_clip,
-            );
+            draw_piece(frame, cursor_char, start, fg);
         }
         if end > start {
-            let slice = &text[char_to_byte[start]..char_to_byte[end]];
             let base_fg = palette.token_color(token.kind);
             let fg = if overlaps_highlight(start, end, highlights) {
                 boost_highlighted_fg(base_fg, palette)
             } else {
                 base_fg
             };
-            frame.text(
-                FontKind::Mono,
-                mono_font,
-                seg_origin_x + positions[start],
-                base_y,
-                slice,
-                fg,
-                text_clip,
-            );
+            draw_piece(frame, start, end, fg);
             cursor_char = end;
         }
     }
     if cursor_char < seg.char_end {
-        let tail = &text[char_to_byte[cursor_char]..char_to_byte[seg.char_end]];
         let fg = if overlaps_highlight(cursor_char, seg.char_end, highlights) {
             boost_highlighted_fg(palette.text, palette)
         } else {
             palette.text
         };
-        frame.text(
-            FontKind::Mono,
-            mono_font,
-            seg_origin_x + positions[cursor_char],
-            base_y,
-            tail,
-            fg,
-            text_clip,
-        );
+        draw_piece(frame, cursor_char, seg.char_end, fg);
     }
 }
 
