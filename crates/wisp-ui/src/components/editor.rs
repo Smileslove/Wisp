@@ -1618,8 +1618,7 @@ fn draw_block_lines(
         };
         if !options.word_wrap {
             let preedit_extra = preedit_layout.as_ref().map_or(0.0, |(_, _, _, w)| *w);
-            *max_line_width =
-                max_line_width.max(*positions.last().unwrap_or(&0.0) + preedit_extra);
+            *max_line_width = max_line_width.max(*positions.last().unwrap_or(&0.0) + preedit_extra);
         }
 
         let bracket_colors = if rainbow_enabled {
@@ -1829,8 +1828,9 @@ fn draw_block_lines(
             if seg_index + 1 == segments.len() {
                 if let Some(annotation) = model.block_line_annotation(block_index, line_index) {
                     let preedit_shift = seg_preedit_gap.map_or(0.0, |gap| gap.width);
-                    let line_end_x =
-                        text_origin + (positions[segment.char_end] - segment.start_x) + preedit_shift;
+                    let line_end_x = text_origin
+                        + (positions[segment.char_end] - segment.start_x)
+                        + preedit_shift;
                     let pad_x = 6.0_f32;
                     let gap_x = if annotation.starts_with('=') {
                         16.0
@@ -2658,11 +2658,8 @@ fn draw_syntax_line(
                     break;
                 }
                 if char_idx > cursor {
-                    let prefix = slice_chars(
-                        run_text,
-                        cursor - run.char_start,
-                        char_idx - run.char_start,
-                    );
+                    let prefix =
+                        slice_chars(run_text, cursor - run.char_start, char_idx - run.char_start);
                     if !prefix.is_empty() {
                         frame.text(
                             FontKind::Mono,
@@ -2694,8 +2691,7 @@ fn draw_syntax_line(
                 cursor = char_idx + 1;
             }
             if cursor < sub_end {
-                let tail =
-                    slice_chars(run_text, cursor - run.char_start, sub_end - run.char_start);
+                let tail = slice_chars(run_text, cursor - run.char_start, sub_end - run.char_start);
                 if !tail.is_empty() {
                     frame.text(
                         FontKind::Mono,

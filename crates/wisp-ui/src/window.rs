@@ -398,6 +398,7 @@ pub fn take_pending_direct_ime_insert() -> Option<String> {
 ///
 /// Ordinary ASCII keystrokes are excluded so `winit`'s `KeyboardInput` path
 /// continues to own shortcuts, auto-pairing, and raw key handling.
+#[cfg(any(target_os = "macos", test))]
 fn should_capture_direct_ime_insert(text: &str) -> bool {
     !text.is_empty() && !text.is_ascii() && !text.chars().all(char::is_control)
 }
@@ -424,8 +425,7 @@ mod macos {
     use std::time::{Duration, Instant};
     use winit::window::Window as WinitWindow;
 
-    type InsertTextImp =
-        unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject, NSRange);
+    type InsertTextImp = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject, NSRange);
 
     static INSTALL_INSERT_HOOK: Once = Once::new();
     static ORIG_INSERT_TEXT: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
@@ -517,7 +517,8 @@ mod macos {
 
     unsafe fn extract_ns_text(string_obj: *mut AnyObject) -> Option<String> {
         use objc2::ClassType;
-        let is_attr: Bool = unsafe { msg_send![string_obj, isKindOfClass: NSAttributedString::class()] };
+        let is_attr: Bool =
+            unsafe { msg_send![string_obj, isKindOfClass: NSAttributedString::class()] };
         if is_attr.as_bool() {
             let attr = unsafe { &*(string_obj as *const NSAttributedString) };
             Some(attr.string().to_string())
@@ -791,11 +792,19 @@ mod tests {
 
     #[test]
     fn direct_ime_insert_filter_captures_chinese_punctuation_and_skips_ascii() {
-        for text in ["。", "，", "、", "；", "：", "？", "！", "……", "——", "《", "》", "“", "😀"] {
-            assert!(should_capture_direct_ime_insert(text), "should capture {text}");
+        for text in [
+            "。", "，", "、", "；", "：", "？", "！", "……", "——", "《", "》", "“", "😀",
+        ] {
+            assert!(
+                should_capture_direct_ime_insert(text),
+                "should capture {text}"
+            );
         }
         for text in ["", ".", ",", "a", " ", "(", "\n", "\t", "\u{001b}"] {
-            assert!(!should_capture_direct_ime_insert(text), "should skip {text:?}");
+            assert!(
+                !should_capture_direct_ime_insert(text),
+                "should skip {text:?}"
+            );
         }
     }
 }
