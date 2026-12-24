@@ -109,6 +109,11 @@ impl WispApp {
         if event.state != ElementState::Pressed {
             return Ok(());
         }
+        if !shortcuts::primary_pressed(self.modifiers) && !self.shell.is_recording_hotkey() {
+            if let Some(text) = wisp_ui::take_pending_direct_ime_insert_for_key() {
+                return self.handle_ime_commit(text);
+            }
+        }
         self.handle_key_input(
             &event.logical_key,
             event.physical_key,

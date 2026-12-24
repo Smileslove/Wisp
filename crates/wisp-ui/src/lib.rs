@@ -53,4 +53,8 @@ pub use view::{
     ShortcutView, SyntaxLine, TextLines, TextPosition, TextToolView, TimeToolView, TodoBlockView,
     TodoItemView, TypographyOptions, UiModel, UpdateView, UrlToolView, WindowOptions,
 };
-pub use window::{configure_accessory_app, set_app_icon_style, set_dock_icon_visible, Window};
+pub use window::{
+    configure_accessory_app, set_app_icon_style, set_direct_ime_insert_notifier,
+    set_dock_icon_visible, take_pending_direct_ime_insert, take_pending_direct_ime_insert_for_key,
+    Window,
+};

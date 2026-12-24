@@ -166,6 +166,7 @@ enum AppEvent {
     FontsLoaded,
     GlobalHotkeyToggle,
     ActivateInstance,
+    DirectImeInsert,
     Tray(TrayAction),
 }
 
@@ -1110,6 +1111,15 @@ impl ApplicationHandler<AppEvent> for WispApp {
             AppEvent::ActivateInstance => {
                 self.show_window();
             }
+            AppEvent::DirectImeInsert => {
+                if let Some(text) = wisp_ui::take_pending_direct_ime_insert() {
+                    if let Err(error) = self.handle_ime_commit(text) {
+                        tracing::error!(%error, "Direct IME insert failed");
+                        self.action_error = Some(concise_error(&error));
+                    }
+                    self.request_redraw();
+                }
+            }
             AppEvent::Tray(action) => self.handle_tray_action(event_loop, action),
         }
     }
@@ -1146,6 +1156,11 @@ impl ApplicationHandler<AppEvent> for WispApp {
             }
         };
         window.inner().set_ime_allowed(true);
+        if let Some(proxy) = self.event_proxy.clone() {
+            wisp_ui::set_direct_ime_insert_notifier(move || {
+                let _ = proxy.send_event(AppEvent::DirectImeInsert);
+            });
+        }
         window.set_always_on_top(self.session.config.always_on_top);
         if let Some(os_theme) = window.inner().theme() {
             self.system_dark = matches!(os_theme, winit::window::Theme::Dark);

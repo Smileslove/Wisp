@@ -213,6 +213,7 @@ impl Window {
         {
             macos::configure_unified_toolbar(&window);
             macos::keep_title_bar_drags(&window);
+            macos::install_direct_ime_insert_hook(&window);
         }
 
         if let Some((x, y)) = position {
@@ -354,22 +355,182 @@ impl Window {
     }
 }
 
+/// Register a wakeup callback invoked on macOS when the system IME commits
+/// non-ASCII text directly via `insertText:replacementRange:` without marked
+/// preedit text (for example Chinese punctuation such as `。`, `，`, `、` or
+/// the macOS Emoji picker).
+pub fn set_direct_ime_insert_notifier(notifier: impl Fn() + Send + Sync + 'static) {
+    #[cfg(target_os = "macos")]
+    macos::set_direct_ime_insert_notifier(notifier);
+    #[cfg(not(target_os = "macos"))]
+    let _ = notifier;
+}
+
+/// Take any pending direct IME text captured on macOS during the current
+/// `keyDown:` dispatch (within 50ms), so the matching `KeyboardInput` event
+/// can commit the IME text instead of the raw ASCII keystroke.
+pub fn take_pending_direct_ime_insert_for_key() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::take_pending_direct_ime_insert(Some(std::time::Duration::from_millis(50)))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+/// Take any remaining pending direct IME text captured on macOS outside a
+/// `keyDown:` event (such as the Emoji picker or dictation).
+pub fn take_pending_direct_ime_insert() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::take_pending_direct_ime_insert(None)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+/// Returns `true` when text delivered to macOS `insertText:replacementRange:`
+/// without active marked preedit should be captured as a direct IME commit.
+///
+/// Ordinary ASCII keystrokes are excluded so `winit`'s `KeyboardInput` path
+/// continues to own shortcuts, auto-pairing, and raw key handling.
+fn should_capture_direct_ime_insert(text: &str) -> bool {
+    !text.is_empty() && !text.is_ascii() && !text.chars().all(char::is_control)
+}
+
 #[cfg(target_os = "macos")]
 mod macos {
-    use super::{project_window_to_screen, ScreenRect};
-    use objc2::ffi::class_addMethod;
+    use super::{project_window_to_screen, should_capture_direct_ime_insert, ScreenRect};
+    use objc2::ffi::{class_addMethod, class_getInstanceMethod, method_setImplementation};
     use objc2::rc::Retained;
     use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
-    use objc2::{sel, Encode, MainThreadMarker};
+    use objc2::{msg_send, sel, Encode, MainThreadMarker};
     use objc2_app_kit::{
         NSApplication, NSApplicationActivationPolicy, NSEvent, NSFloatingWindowLevel, NSImage,
         NSNormalWindowLevel, NSScreen, NSTitlebarSeparatorStyle, NSToolbar, NSView, NSWindow,
         NSWindowCollectionBehavior, NSWindowToolbarStyle,
     };
-    use objc2_foundation::{ns_string, NSData, NSPoint, NSRect, NSSize};
+    use objc2_foundation::{
+        ns_string, NSAttributedString, NSData, NSPoint, NSRange, NSRect, NSSize, NSString,
+    };
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use std::ffi::CString;
+    use std::ffi::{c_void, CString};
+    use std::sync::atomic::{AtomicPtr, Ordering};
+    use std::sync::{Mutex, Once};
+    use std::time::{Duration, Instant};
     use winit::window::Window as WinitWindow;
+
+    type InsertTextImp =
+        unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject, NSRange);
+
+    static INSTALL_INSERT_HOOK: Once = Once::new();
+    static ORIG_INSERT_TEXT: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+    static PENDING_DIRECT_INSERT: Mutex<Option<(Instant, String)>> = Mutex::new(None);
+    static DIRECT_INSERT_NOTIFIER: Mutex<Option<Box<dyn Fn() + Send + Sync>>> = Mutex::new(None);
+
+    pub(super) fn set_direct_ime_insert_notifier(notifier: impl Fn() + Send + Sync + 'static) {
+        if let Ok(mut slot) = DIRECT_INSERT_NOTIFIER.lock() {
+            *slot = Some(Box::new(notifier));
+        }
+    }
+
+    pub(super) fn take_pending_direct_ime_insert(max_age: Option<Duration>) -> Option<String> {
+        let mut slot = PENDING_DIRECT_INSERT.lock().ok()?;
+        let (timestamp, _) = slot.as_ref()?;
+        if let Some(limit) = max_age {
+            if timestamp.elapsed() > limit {
+                return None;
+            }
+        }
+        slot.take().map(|(_, text)| text)
+    }
+
+    fn record_direct_ime_insert(text: String) {
+        if let Ok(mut slot) = PENDING_DIRECT_INSERT.lock() {
+            let now = Instant::now();
+            match slot.as_mut() {
+                Some((ts, existing)) => {
+                    *ts = now;
+                    existing.push_str(&text);
+                }
+                None => {
+                    *slot = Some((now, text));
+                }
+            }
+        }
+        if let Ok(notifier) = DIRECT_INSERT_NOTIFIER.lock() {
+            if let Some(callback) = notifier.as_ref() {
+                callback();
+            }
+        }
+    }
+
+    /// Work around winit 0.30's macOS `insertText:replacementRange:` guard that
+    /// drops direct commits whenever `hasMarkedText` is `NO` (e.g. Chinese
+    /// punctuation like `。`, `，`, `、`, `《》`, `……`, or the Emoji picker).
+    pub(super) fn install_direct_ime_insert_hook(window: &WinitWindow) {
+        let Some(view) = ns_view_for(window) else {
+            return;
+        };
+        let class = view.class() as *const AnyClass as *mut AnyClass;
+        INSTALL_INSERT_HOOK.call_once(|| {
+            // SAFETY: `WinitView` implements `NSTextInputClient`'s
+            // `insertText:replacementRange:` with signature `(id, NSRange) -> void`.
+            unsafe {
+                let method = class_getInstanceMethod(class, sel!(insertText:replacementRange:));
+                if method.is_null() {
+                    return;
+                }
+                let new_imp = std::mem::transmute::<InsertTextImp, Imp>(swizzled_insert_text);
+                if let Some(orig_imp) = method_setImplementation(method, new_imp) {
+                    ORIG_INSERT_TEXT.store(orig_imp as *mut c_void, Ordering::Release);
+                }
+            }
+        });
+    }
+
+    unsafe extern "C-unwind" fn swizzled_insert_text(
+        this: *mut AnyObject,
+        cmd: Sel,
+        string_obj: *mut AnyObject,
+        replacement_range: NSRange,
+    ) {
+        // SAFETY: `this` is a valid `WinitView` instance on the main thread.
+        let has_marked: Bool = unsafe { msg_send![this, hasMarkedText] };
+        if !has_marked.as_bool() && !string_obj.is_null() {
+            let extracted = unsafe { extract_ns_text(string_obj) };
+            if let Some(text) = extracted.filter(|t| should_capture_direct_ime_insert(t)) {
+                record_direct_ime_insert(text);
+            }
+        }
+        let orig = ORIG_INSERT_TEXT.load(Ordering::Acquire);
+        if !orig.is_null() {
+            // SAFETY: `orig` is the original `insertText:replacementRange:` IMP.
+            let orig_fn: InsertTextImp = unsafe { std::mem::transmute(orig) };
+            unsafe { orig_fn(this, cmd, string_obj, replacement_range) };
+        }
+    }
+
+    unsafe fn extract_ns_text(string_obj: *mut AnyObject) -> Option<String> {
+        use objc2::ClassType;
+        let is_attr: Bool = unsafe { msg_send![string_obj, isKindOfClass: NSAttributedString::class()] };
+        if is_attr.as_bool() {
+            let attr = unsafe { &*(string_obj as *const NSAttributedString) };
+            Some(attr.string().to_string())
+        } else {
+            let is_str: Bool = unsafe { msg_send![string_obj, isKindOfClass: NSString::class()] };
+            if is_str.as_bool() {
+                let ns = unsafe { &*(string_obj as *const NSString) };
+                Some(ns.to_string())
+            } else {
+                None
+            }
+        }
+    }
 
     pub(super) fn set_dock_icon_visible(visible: bool) {
         let Some(mtm) = MainThreadMarker::new() else {
@@ -626,5 +787,15 @@ mod tests {
         let small = ScreenRect::new(1440.0, 0.0, 700.0, 500.0);
         let clamped = project_window_to_screen(win, Some(screen), small);
         assert_eq!(clamped, ScreenRect::new(1440.0, 0.0, 700.0, 500.0));
+    }
+
+    #[test]
+    fn direct_ime_insert_filter_captures_chinese_punctuation_and_skips_ascii() {
+        for text in ["。", "，", "、", "；", "：", "？", "！", "……", "——", "《", "》", "“", "😀"] {
+            assert!(should_capture_direct_ime_insert(text), "should capture {text}");
+        }
+        for text in ["", ".", ",", "a", " ", "(", "\n", "\t", "\u{001b}"] {
+            assert!(!should_capture_direct_ime_insert(text), "should skip {text:?}");
+        }
     }
 }
