@@ -126,7 +126,7 @@
 
 ### 预编译发包与自动化发布
 
-推送符合 `Cargo.toml` 版本号的语义化标签（如 `git tag v0.3.2 && git push origin v0.3.2`）会自动触发 GitHub Actions [release.yml](.github/workflows/release.yml)，构建并发布以下三端产物、`SHA256SUMS.txt` 与 `latest.json`：
+推送符合 `Cargo.toml` 版本号的语义化标签（如 `git tag v0.3.3 && git push origin v0.3.3`）会自动触发 GitHub Actions [release.yml](.github/workflows/release.yml)，构建并发布以下三端产物、`SHA256SUMS.txt` 与 `latest.json`：
 
 * **macOS (Apple Silicon / Intel)**：`Wisp-v<ver>-macos-arm64.dmg` / `.zip`、`Wisp-v<ver>-macos-x86_64.dmg` / `.zip`
 * **Windows (x64)**：`Wisp-v<ver>-windows-x86_64.zip`（含 `Wisp.exe`）

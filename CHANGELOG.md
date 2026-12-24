@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-24
+
+### Changed
+- **WinC & Syntax Engine Sync**: Synchronized vendored WinC crates (`winc-core`, `winc-syntax`, `winc-emoji`) to upstream `f0e1e855` and upgraded `limn-hl` to `0.10.1` (mapping `Macro` tokens to `Function`).
+
+### Fixed
+- **macOS Chinese Punctuation & Direct IME Commits**: Hooked macOS `WinitView::insertText:replacementRange:` so non-ASCII direct commits without marked preedit text (such as Chinese `。`, `，`, `、`, `……`, `——`, `《》`, and the macOS Emoji picker) are no longer dropped by `winit 0.30`.
+- **IME Preedit Overlap**: Shifted trailing characters, syntax runs, bracket highlights, whitespace/control markers, color swatches, and line annotations to the right during active IME composition in both the main editor and Content Comparison (`内容对比`) instead of overprinting behind a cover rectangle.
+- **Language-Aware Auto-Indent**: Scoped smart Enter / Tab indentation rules to each block's effective language so plain text, Markdown, and math blocks no longer auto-indent after colons or code punctuation.
+- **Inline TODO Editing**: Enabled direct click-to-position cursor editing inside active structured TODO items without exiting edit mode, plus full `ArrowLeft`/`ArrowRight`/`Home`/`End`/`Delete`/`Backspace` and `⌘` navigation/deletion support.
+- **Content Comparison & Tools Font Zoom**: Allowed `⌘/Ctrl + Mouse Wheel` and trackpad pinch gestures to zoom editor font size across Content Comparison (`内容对比`) and all developer tools, aligned the font size ceiling with the main editor (`10..=32`), and scaled line-number gutters proportionally.
+- **Mermaid & Cross-Platform Hardening**: Clamped Mermaid flowchart arrow spans (`1..=16`), fell back to source when a flowchart edge targets a subgraph id, and fixed a Windows-only `clippy` warning in the updater.
+
 ## [0.3.2] - 2026-12-19
 
 ### Added
