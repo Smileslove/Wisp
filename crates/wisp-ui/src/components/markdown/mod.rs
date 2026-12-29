@@ -1013,7 +1013,23 @@ fn paint_visual_line(
             } else {
                 base_color
             };
-            frame.text_faux(kind, faux, size, x, baseline, text, color, container_clip);
+            let draw_baseline = if style.superscript {
+                baseline - (line.font_size * 0.28).round()
+            } else if style.subscript {
+                baseline + (line.font_size * 0.18).round()
+            } else {
+                baseline
+            };
+            frame.text_faux(
+                kind,
+                faux,
+                size,
+                x,
+                draw_baseline,
+                text,
+                color,
+                container_clip,
+            );
             if style.strike {
                 let strike_y = (line_y + line.height * 0.52).round();
                 frame.rect_clipped(Rect::new(x, strike_y, w, 1.0), color, 0.0, container_clip);

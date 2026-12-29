@@ -648,24 +648,16 @@ pub(crate) fn style_font(
     base_size: f32,
     force_bold: bool,
 ) -> (FontKind, f32, Faux) {
+    let faux = Faux {
+        bold: force_bold || style.bold,
+        italic: style.italic,
+    };
     if style.code {
-        (
-            FontKind::Mono,
-            (base_size * 0.90).round().max(10.0),
-            Faux {
-                bold: force_bold || style.bold,
-                italic: style.italic,
-            },
-        )
+        (FontKind::Mono, (base_size * 0.90).round().max(10.0), faux)
+    } else if style.subscript || style.superscript {
+        (FontKind::Ui, (base_size * 0.78).round().max(9.0), faux)
     } else {
-        (
-            FontKind::Ui,
-            base_size,
-            Faux {
-                bold: force_bold || style.bold,
-                italic: style.italic,
-            },
-        )
+        (FontKind::Ui, base_size, faux)
     }
 }
 

@@ -189,6 +189,8 @@ pub(crate) struct MdStyle {
     pub(crate) bold: bool,
     pub(crate) italic: bool,
     pub(crate) strike: bool,
+    pub(crate) subscript: bool,
+    pub(crate) superscript: bool,
     pub(crate) code: bool,
     pub(crate) link: bool,
     /// Muted syntax delimiter revealed while the caret touches an inline element.
@@ -203,6 +205,8 @@ impl MdStyle {
             bold: false,
             italic: false,
             strike: false,
+            subscript: false,
+            superscript: false,
             code: false,
             link: false,
             syntax_marker: true,
@@ -251,6 +255,56 @@ impl MdInline {
             self.map.push_point(text_start, self.map.fallback_source);
         }
         self.push_run(text_start, text_end, style);
+    }
+
+    /// Push ordinary Markdown text while recognizing intraword `~sub~` and `^sup^` spans
+    /// (such as `H~2~O` or `x^2^`) without interfering with `~~strikethrough~~` or whitespace.
+    fn push_text_with_scripts(&mut self, slice: &str, style: MdStyle, source_start: Option<usize>) {
+        if style.code
+            || style.syntax_marker
+            || style.preedit
+            || (!slice.contains('~') && !slice.contains('^'))
+        {
+            self.push_str(slice, style, source_start);
+            return;
+        }
+        let bytes = slice.as_bytes();
+        let mut cursor = 0usize;
+        let mut i = 0usize;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if b == b'~' || b == b'^' {
+                // Skip doubled delimiters (`~~` strikethrough, `^^`).
+                if i + 1 < bytes.len() && bytes[i + 1] == b {
+                    i += 2;
+                    continue;
+                }
+                let inner_start = i + 1;
+                if let Some(close) = find_script_close(slice, inner_start, b) {
+                    if i > cursor {
+                        self.push_str(&slice[cursor..i], style, source_start.map(|s| s + cursor));
+                    }
+                    let mut script_style = style;
+                    if b == b'~' {
+                        script_style.subscript = true;
+                    } else {
+                        script_style.superscript = true;
+                    }
+                    self.push_str(
+                        &slice[inner_start..close],
+                        script_style,
+                        source_start.map(|s| s + inner_start),
+                    );
+                    cursor = close + 1;
+                    i = cursor;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+        if cursor < slice.len() {
+            self.push_str(&slice[cursor..], style, source_start.map(|s| s + cursor));
+        }
     }
 
     fn push_synthetic_at(&mut self, slice: &str, style: MdStyle, source_byte: usize) {
@@ -570,6 +624,8 @@ struct StyleDepth {
     bold: u16,
     italic: u16,
     strike: u16,
+    subscript: u16,
+    superscript: u16,
     link: u16,
 }
 
@@ -579,6 +635,8 @@ impl StyleDepth {
             bold: self.bold > 0,
             italic: self.italic > 0,
             strike: self.strike > 0,
+            subscript: self.subscript > 0,
+            superscript: self.superscript > 0,
             code: false,
             link: self.link > 0,
             syntax_marker: false,
@@ -965,6 +1023,20 @@ impl<'a> DocBuilder<'a> {
             Event::End(TagEnd::Strikethrough) => {
                 self.depth.strike = self.depth.strike.saturating_sub(1);
             }
+            Event::Start(Tag::Subscript) => {
+                self.extend_list_item_inline_range(&range);
+                self.depth.subscript = self.depth.subscript.saturating_add(1);
+            }
+            Event::End(TagEnd::Subscript) => {
+                self.depth.subscript = self.depth.subscript.saturating_sub(1);
+            }
+            Event::Start(Tag::Superscript) => {
+                self.extend_list_item_inline_range(&range);
+                self.depth.superscript = self.depth.superscript.saturating_add(1);
+            }
+            Event::End(TagEnd::Superscript) => {
+                self.depth.superscript = self.depth.superscript.saturating_sub(1);
+            }
             Event::Start(Tag::Link { .. } | Tag::Image { .. }) => {
                 self.extend_list_item_inline_range(&range);
                 self.depth.link = self.depth.link.saturating_add(1);
@@ -1007,13 +1079,13 @@ impl<'a> DocBuilder<'a> {
                             {
                                 let abs_start = src + rel_start;
                                 if text.get(rel_start..rel_end) == Some(piece) {
-                                    inline.push_str(piece, style, Some(abs_start));
+                                    inline.push_text_with_scripts(piece, style, Some(abs_start));
                                 } else {
                                     inline.push_synthetic_at(piece, style, abs_start);
                                 }
                             }
                         } else {
-                            inline.push_str(text.as_ref(), style, Some(src));
+                            inline.push_text_with_scripts(text.as_ref(), style, Some(src));
                         }
                     } else {
                         inline.push_synthetic_at(text.as_ref(), style, range.start);
@@ -1198,6 +1270,14 @@ pub(crate) fn parse_inline_slice(source: &str, range: Range<usize>) -> MdInline 
             Event::End(TagEnd::Emphasis) => depth.italic = depth.italic.saturating_sub(1),
             Event::Start(Tag::Strikethrough) => depth.strike = depth.strike.saturating_add(1),
             Event::End(TagEnd::Strikethrough) => depth.strike = depth.strike.saturating_sub(1),
+            Event::Start(Tag::Subscript) => depth.subscript = depth.subscript.saturating_add(1),
+            Event::End(TagEnd::Subscript) => depth.subscript = depth.subscript.saturating_sub(1),
+            Event::Start(Tag::Superscript) => {
+                depth.superscript = depth.superscript.saturating_add(1);
+            }
+            Event::End(TagEnd::Superscript) => {
+                depth.superscript = depth.superscript.saturating_sub(1);
+            }
             Event::Start(Tag::Link { .. } | Tag::Image { .. }) => {
                 depth.link = depth.link.saturating_add(1);
             }
@@ -1231,13 +1311,13 @@ pub(crate) fn parse_inline_slice(source: &str, range: Range<usize>) -> MdInline 
                         {
                             let piece_start = abs.start + rel_start;
                             if text.get(rel_start..rel_end) == Some(piece) {
-                                inline.push_str(piece, style, Some(piece_start));
+                                inline.push_text_with_scripts(piece, style, Some(piece_start));
                             } else {
                                 inline.push_synthetic_at(piece, style, piece_start);
                             }
                         }
                     } else {
-                        inline.push_str(text.as_ref(), style, Some(abs.start));
+                        inline.push_text_with_scripts(text.as_ref(), style, Some(abs.start));
                     }
                 } else {
                     inline.push_synthetic_at(text.as_ref(), style, abs.start);
@@ -1371,6 +1451,30 @@ pub(crate) fn reveal_inline(
             }
             Event::End(TagEnd::Strikethrough) => {
                 depth.strike = depth.strike.saturating_sub(1);
+                if let Some(start) = open_stack.pop() {
+                    spans.push(InlineElementSpan {
+                        outer: start..rel.end,
+                    });
+                }
+            }
+            Event::Start(Tag::Subscript) => {
+                depth.subscript = depth.subscript.saturating_add(1);
+                open_stack.push(rel.start);
+            }
+            Event::End(TagEnd::Subscript) => {
+                depth.subscript = depth.subscript.saturating_sub(1);
+                if let Some(start) = open_stack.pop() {
+                    spans.push(InlineElementSpan {
+                        outer: start..rel.end,
+                    });
+                }
+            }
+            Event::Start(Tag::Superscript) => {
+                depth.superscript = depth.superscript.saturating_add(1);
+                open_stack.push(rel.start);
+            }
+            Event::End(TagEnd::Superscript) => {
+                depth.superscript = depth.superscript.saturating_sub(1);
                 if let Some(start) = open_stack.pop() {
                     spans.push(InlineElementSpan {
                         outer: start..rel.end,
@@ -1549,6 +1653,35 @@ pub(crate) fn reveal_inline(
     Some(out)
 }
 
+fn find_script_close(slice: &str, inner_start: usize, delim: u8) -> Option<usize> {
+    let bytes = slice.as_bytes();
+    if inner_start >= bytes.len() {
+        return None;
+    }
+    let mut j = inner_start;
+    while j < bytes.len() {
+        let ch = bytes[j];
+        if ch.is_ascii_whitespace() {
+            return None;
+        }
+        if ch == delim {
+            if j == inner_start {
+                return None;
+            }
+            if j + 1 < bytes.len() && bytes[j + 1] == delim {
+                return None;
+            }
+            let inner = &slice[inner_start..j];
+            if inner.chars().any(char::is_whitespace) {
+                return None;
+            }
+            return Some(j);
+        }
+        j += 1;
+    }
+    None
+}
+
 fn detect_heading_prefix_len(slice: &str) -> usize {
     let lead = slice.bytes().take_while(|&b| b == b' ').count().min(3);
     let rest = &slice[lead..];
@@ -1574,6 +1707,25 @@ fn detect_heading_prefix_len(slice: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_intraword_subscripts_and_superscripts() {
+        let src = "Water is H~2~O and area is x^2^.";
+        let idx = LineIndex::new(src);
+        let doc = parse_markdown(src, &idx, None, None);
+        let MdBlock::Paragraph { inline, .. } = &doc.blocks[0] else {
+            panic!("expected paragraph");
+        };
+        assert_eq!(inline.text, "Water is H2O and area is x2.");
+        assert!(inline
+            .runs
+            .iter()
+            .any(|run| run.style.subscript && &inline.text[run.range.clone()] == "2"));
+        assert!(inline
+            .runs
+            .iter()
+            .any(|run| run.style.superscript && &inline.text[run.range.clone()] == "2"));
+    }
 
     #[test]
     fn line_index_roundtrips_multibyte_positions() {

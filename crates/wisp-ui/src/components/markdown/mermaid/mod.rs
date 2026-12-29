@@ -357,8 +357,10 @@ fn paint_flow(
         }
     }
 
-    // Draw edges with arrowheads and labels.
+    // Pass 1: Draw all edges and arrowheads before edge labels so crossing edges never
+    // strike through another edge's label pill.
     let edge_color = palette.text_muted;
+    let mut edge_labels: Vec<(f32, f32, f32, f32, String)> = Vec::new();
     for edge in &flow.edges {
         if edge.line == Line::Hidden || edge.from >= n || edge.to >= n {
             continue;
@@ -379,20 +381,26 @@ fn paint_flow(
             draw_arrow_head(frame, x1, y1, x0, y0, edge_color, clip);
         }
         if !edge.label.is_empty() {
-            let lbl_font = (font - 1.5).max(9.0);
-            let lbl = node_display_label(&edge.label);
-            let tw = frame.measure(FontKind::Ui, lbl_font, &lbl);
-            let mx = (x0 + x1) * 0.5;
-            let my = (y0 + y1) * 0.5;
-            let pill = Rect::new(
-                mx - tw * 0.5 - 4.0,
-                my - lbl_font * 0.65,
-                tw + 8.0,
-                lbl_font * 1.3,
-            );
-            frame.rect_clipped(pill, palette.editor_bg, 3.0, clip);
-            draw_centered_text(frame, &lbl, pill, lbl_font, palette.text_muted, clip);
+            edge_labels.push((x0, y0, x1, y1, node_display_label(&edge.label)));
         }
+    }
+
+    // Pass 2: Place and draw edge labels with collision avoidance against already-placed
+    // labels and node boxes.
+    let lbl_font = (font - 1.5).max(9.0);
+    let mut placed_labels: Vec<Rect> = Vec::with_capacity(edge_labels.len());
+    for (x0, y0, x1, y1, lbl) in edge_labels {
+        let tw = frame.measure(FontKind::Ui, lbl_font, &lbl);
+        let pill = place_edge_label_pill(
+            (x0, y0, x1, y1),
+            tw + 8.0,
+            lbl_font * 1.3,
+            &placed_labels,
+            &rects,
+        );
+        placed_labels.push(pill);
+        frame.rect_clipped(pill, palette.editor_bg, 3.0, clip);
+        draw_centered_text(frame, &lbl, pill, lbl_font, palette.text_muted, clip);
     }
 
     // Draw nodes.
@@ -1169,9 +1177,84 @@ fn draw_text_left(
     frame.text(FontKind::Ui, size, x, y + m.ascent, text, color, clip);
 }
 
+fn rects_overlap_padded(a: Rect, b: Rect, pad: f32) -> bool {
+    a.x - pad < b.right()
+        && a.right() + pad > b.x
+        && a.y - pad < b.bottom()
+        && a.bottom() + pad > b.y
+}
+
+/// Choose a pill rectangle along edge `(x0, y0) -> (x1, y1)` that avoids colliding with
+/// already-placed edge labels and node boxes whenever possible.
+fn place_edge_label_pill(
+    (x0, y0, x1, y1): (f32, f32, f32, f32),
+    w: f32,
+    h: f32,
+    placed_labels: &[Rect],
+    node_rects: &[Rect],
+) -> Rect {
+    let dx = x1 - x0;
+    let dy = y1 - y0;
+    let len = (dx * dx + dy * dy).sqrt().max(1.0);
+    // Unit normal perpendicular to the edge for lateral nudging when midpoints coincide.
+    let nx = -dy / len;
+    let ny = dx / len;
+    let nudge = h + 4.0;
+
+    let candidates: [(f32, f32); 11] = [
+        (0.50, 0.0),
+        (0.36, 0.0),
+        (0.64, 0.0),
+        (0.50, nudge),
+        (0.50, -nudge),
+        (0.28, 0.0),
+        (0.72, 0.0),
+        (0.36, nudge),
+        (0.36, -nudge),
+        (0.64, nudge),
+        (0.64, -nudge),
+    ];
+
+    let mut best = Rect::new((x0 + x1) * 0.5 - w * 0.5, (y0 + y1) * 0.5 - h * 0.5, w, h);
+    let mut best_score = usize::MAX;
+
+    for (t, perp) in candidates {
+        let cx = x0 + dx * t + nx * perp;
+        let cy = y0 + dy * t + ny * perp;
+        let candidate = Rect::new(cx - w * 0.5, cy - h * 0.5, w, h);
+        let label_hits = placed_labels
+            .iter()
+            .filter(|&&r| rects_overlap_padded(candidate, r, 3.0))
+            .count();
+        let node_hits = node_rects
+            .iter()
+            .filter(|&&r| rects_overlap_padded(candidate, r, 2.0))
+            .count();
+        let score = label_hits * 10 + node_hits;
+        if score < best_score {
+            best_score = score;
+            best = candidate;
+            if score == 0 {
+                break;
+            }
+        }
+    }
+    best
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edge_label_placement_avoids_overlapping_existing_labels() {
+        let first = place_edge_label_pill((0.0, 0.0, 200.0, 0.0), 40.0, 16.0, &[], &[]);
+        let second = place_edge_label_pill((0.0, 0.0, 200.0, 0.0), 40.0, 16.0, &[first], &[]);
+        assert!(
+            !rects_overlap_padded(first, second, 2.0),
+            "second edge label should shift away from first: {first:?} vs {second:?}"
+        );
+    }
 
     #[test]
     fn prepares_all_supported_mermaid_diagram_families() {

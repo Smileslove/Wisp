@@ -528,7 +528,9 @@ fn render_inline_markdown_html(md: &str, out: &mut String) {
     use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
     let mut opts = Options::empty();
-    opts.insert(Options::ENABLE_STRIKETHROUGH);
+    opts.insert(
+        Options::ENABLE_STRIKETHROUGH | Options::ENABLE_SUBSCRIPT | Options::ENABLE_SUPERSCRIPT,
+    );
     for event in Parser::new_ext(md, opts) {
         match event {
             Event::Start(Tag::Strong) => out.push_str("<strong>"),
@@ -537,6 +539,10 @@ fn render_inline_markdown_html(md: &str, out: &mut String) {
             Event::End(TagEnd::Emphasis) => out.push_str("</em>"),
             Event::Start(Tag::Strikethrough) => out.push_str("<del>"),
             Event::End(TagEnd::Strikethrough) => out.push_str("</del>"),
+            Event::Start(Tag::Subscript) => out.push_str("<sub>"),
+            Event::End(TagEnd::Subscript) => out.push_str("</sub>"),
+            Event::Start(Tag::Superscript) => out.push_str("<sup>"),
+            Event::End(TagEnd::Superscript) => out.push_str("</sup>"),
             Event::Start(Tag::Link { dest_url, .. }) => {
                 out.push_str("<a href=\"");
                 push_escaped_html(out, &dest_url);
@@ -562,7 +568,9 @@ fn inline_markdown_to_plain(md: &str) -> String {
     use pulldown_cmark::{Event, Options, Parser};
 
     let mut opts = Options::empty();
-    opts.insert(Options::ENABLE_STRIKETHROUGH);
+    opts.insert(
+        Options::ENABLE_STRIKETHROUGH | Options::ENABLE_SUBSCRIPT | Options::ENABLE_SUPERSCRIPT,
+    );
     let mut out = String::new();
     for event in Parser::new_ext(md, opts) {
         match event {
