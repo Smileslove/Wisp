@@ -102,7 +102,8 @@ pub fn run_regex_tool(
                 );
             }
         }
-        let replaced = regex.replace_all(input, replacement).into_owned();
+        let normalized = normalize_numbered_capture_refs(replacement);
+        let replaced = regex.replace_all(input, normalized.as_ref()).into_owned();
         let output_lines = if replaced.is_empty() {
             vec![String::new()]
         } else {
@@ -287,7 +288,8 @@ fn run_fancy_regex(
                 );
             }
         }
-        let replaced = regex.replace_all(input, replacement).into_owned();
+        let normalized = normalize_numbered_capture_refs(replacement);
+        let replaced = regex.replace_all(input, normalized.as_ref()).into_owned();
         let output_lines = if replaced.is_empty() {
             vec![String::new()]
         } else {
@@ -526,6 +528,54 @@ fn push_match_highlights_at(
     }
 }
 
+/// Rewrites numbered capture references followed immediately by identifier characters
+/// (such as `$1px` or `$2_foo`) into braced form (`${1}px`, `${2}_foo`) so Rust's
+/// `regex`/`fancy-regex` expander does not misread `1px` as a missing named group.
+fn normalize_numbered_capture_refs(replacement: &str) -> std::borrow::Cow<'_, str> {
+    let bytes = replacement.as_bytes();
+    let mut i = 0usize;
+    let mut out: Option<String> = None;
+    let mut last_copied = 0usize;
+
+    while i < bytes.len() {
+        if bytes[i] != b'$' {
+            i += 1;
+            continue;
+        }
+        if i + 1 < bytes.len() && bytes[i + 1] == b'$' {
+            i += 2;
+            continue;
+        }
+        let digit_start = i + 1;
+        let mut digit_end = digit_start;
+        while digit_end < bytes.len() && bytes[digit_end].is_ascii_digit() {
+            digit_end += 1;
+        }
+        if digit_end > digit_start
+            && digit_end < bytes.len()
+            && (bytes[digit_end].is_ascii_alphabetic() || bytes[digit_end] == b'_')
+        {
+            let buf = out.get_or_insert_with(|| String::with_capacity(replacement.len() + 8));
+            buf.push_str(&replacement[last_copied..i]);
+            buf.push_str("${");
+            buf.push_str(&replacement[digit_start..digit_end]);
+            buf.push('}');
+            last_copied = digit_end;
+            i = digit_end;
+        } else {
+            i = digit_end.max(i + 1);
+        }
+    }
+
+    match out {
+        Some(mut buf) => {
+            buf.push_str(&replacement[last_copied..]);
+            std::borrow::Cow::Owned(buf)
+        }
+        None => std::borrow::Cow::Borrowed(replacement),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -587,6 +637,29 @@ mod tests {
         assert!(backref.error.is_none());
         assert_eq!(backref.match_count, 2);
         assert_eq!(backref.output, "hello world rust");
+    }
+
+    #[test]
+    fn preserves_numbered_capture_ref_followed_by_letters() {
+        let res = run_regex_tool(
+            r"(\d+)",
+            "$1px / $$1px / ${1}em",
+            "12 24",
+            RegexFlags::default(),
+            RegexMode::Replace,
+        );
+        assert!(res.error.is_none());
+        assert_eq!(res.output, "12px / $1px / 12em 24px / $1px / 24em");
+
+        let fancy = run_regex_tool(
+            r"(?<=#)(\d+)",
+            "$1_ok",
+            "#7 #8",
+            RegexFlags::default(),
+            RegexMode::Replace,
+        );
+        assert!(fancy.error.is_none());
+        assert_eq!(fancy.output, "#7_ok #8_ok");
     }
 
     #[test]

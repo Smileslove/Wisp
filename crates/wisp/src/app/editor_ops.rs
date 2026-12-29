@@ -180,11 +180,15 @@ impl WispApp {
     }
 
     pub(super) fn open_find_bar(&mut self, show_replace: bool) -> Result<()> {
-        let seed = self
-            .session
-            .model
-            .selected_text()?
-            .filter(|s| !s.is_empty() && !s.contains('\n') && !s.contains('\r'));
+        const MAX_FIND_SEED_CHARS: usize = 5000;
+        let seed = match self.session.model.selected_text()? {
+            Some(selected) => (!selected.is_empty()
+                && !selected.contains('\n')
+                && !selected.contains('\r')
+                && selected.chars().count() <= MAX_FIND_SEED_CHARS)
+                .then_some(selected),
+            None => self.session.model.word_under_cursor()?,
+        };
         self.shell.open_find(show_replace, seed.as_deref());
         self.refresh_find_matches()?;
         Ok(())

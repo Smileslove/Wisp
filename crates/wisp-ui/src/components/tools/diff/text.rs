@@ -819,13 +819,13 @@ pub(super) fn draw_diff_text_body(
                 let sw = (col_x(e) - sx).max(4.0);
                 let mr = Rect::new(sx, seg_row.y + 1.5, sw, (seg_row.h - 3.0).max(4.0));
                 let bg = if is_active {
-                    mix(Color::hex(0xF59E0B), palette.editor_bg, 0.55)
+                    palette.find_current_bg()
                 } else {
-                    mix(Color::hex(0xF59E0B), palette.editor_bg, 0.28)
+                    palette.find_match_bg()
                 };
                 frame.rect_clipped(mr, bg, 3.0, seg_clip);
                 if is_active {
-                    draw_outline(frame, mr, Color::hex(0xF59E0B), 3.0, seg_clip);
+                    draw_outline(frame, mr, palette.find_current_border(), 3.0, seg_clip);
                 }
             }
         }

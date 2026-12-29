@@ -1644,6 +1644,22 @@ fn draw_block_lines(
             .as_ref()
             .map(|needle| find_line_occurrences(line.as_ref(), needle, line_index))
             .unwrap_or_default();
+        let line_find_matches = if active && state.find_is_open() && !state.find_query().is_empty()
+        {
+            let active_selection = editor.filter(|_| !state.all_blocks_selected).map(|ed| {
+                let (start, end) = ed.selection.range();
+                ((start.line, start.column), (end.line, end.column))
+            });
+            find_line_matches(
+                line.as_ref(),
+                state.find_query(),
+                state.find_case_sensitive(),
+                line_index,
+                active_selection,
+            )
+        } else {
+            Vec::new()
+        };
 
         let segments = wrap_line_segments(positions, wrap_width, options.word_wrap);
         let base_visual_row = wrap_layout
@@ -1681,6 +1697,19 @@ fn draw_block_lines(
                 None
             };
 
+            if !line_find_matches.is_empty() {
+                draw_line_find_matches(
+                    frame,
+                    row,
+                    text_origin,
+                    positions,
+                    segment,
+                    &line_find_matches,
+                    seg_preedit_gap,
+                    palette,
+                    text_clip,
+                );
+            }
             if !line_occurrences.is_empty() {
                 draw_line_occurrences(
                     frame,
@@ -2551,6 +2580,100 @@ fn draw_line_occurrences(
         );
         frame.rect_clipped(rect, fill, 3.0, text_clip);
         draw_outline(frame, rect, border, 3.0, text_clip);
+    }
+}
+
+fn find_line_matches(
+    line: &str,
+    query: &str,
+    case_sensitive: bool,
+    line_index: usize,
+    selection: Option<((usize, usize), (usize, usize))>,
+) -> Vec<(usize, usize, bool)> {
+    const MAX_MATCHES_PER_LINE: usize = 128;
+    if query.is_empty() || query.contains('\n') || query.contains('\r') || line.is_empty() {
+        return Vec::new();
+    }
+    let current_range = selection.and_then(|(start, end)| {
+        (start.0 == line_index && end.0 == line_index && start.1 < end.1)
+            .then_some((start.1, end.1))
+    });
+    let mut matches = Vec::new();
+    if case_sensitive {
+        let query_chars = query.chars().count();
+        for (byte_start, _) in line.match_indices(query) {
+            if matches.len() >= MAX_MATCHES_PER_LINE {
+                break;
+            }
+            let char_start = byte_to_char_index(line, byte_start);
+            let char_end = char_start + query_chars;
+            let is_current = current_range == Some((char_start, char_end));
+            matches.push((char_start, char_end, is_current));
+        }
+    } else {
+        let lower_line = line.to_lowercase();
+        let lower_query = query.to_lowercase();
+        if lower_query.is_empty() {
+            return Vec::new();
+        }
+        let query_chars = lower_query.chars().count();
+        for (byte_start, _) in lower_line.match_indices(&lower_query) {
+            if matches.len() >= MAX_MATCHES_PER_LINE {
+                break;
+            }
+            let char_start = byte_to_char_index(&lower_line, byte_start);
+            let char_end = char_start + query_chars;
+            let is_current = current_range == Some((char_start, char_end));
+            matches.push((char_start, char_end, is_current));
+        }
+    }
+    matches
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_line_find_matches(
+    frame: &mut Painter<'_, '_>,
+    row: Rect,
+    text_origin: f32,
+    positions: &[f32],
+    segment: WrapSegment,
+    matches: &[(usize, usize, bool)],
+    preedit_gap: Option<PreeditGap>,
+    palette: &Palette,
+    text_clip: Rect,
+) {
+    let max_col = positions.len().saturating_sub(1);
+    let fill = palette.find_match_bg();
+    let current_fill = palette.find_current_bg();
+    let current_border = palette.find_current_border();
+    for &(start, end, is_current) in matches {
+        if end <= segment.char_start || start >= segment.char_end {
+            continue;
+        }
+        let draw_start = start.max(segment.char_start).min(max_col);
+        let draw_end = end.min(segment.char_end).min(max_col);
+        if draw_start >= draw_end {
+            continue;
+        }
+        let left_dx = preedit_gap.map_or(0.0, |gap| gap.offset_for_char(draw_start));
+        let right_dx = preedit_gap.map_or(0.0, |gap| gap.offset_for_end(draw_end));
+        let left = text_origin + (positions[draw_start] - segment.start_x) + left_dx;
+        let right = text_origin + (positions[draw_end] - segment.start_x) + right_dx;
+        let rect = Rect::new(
+            left,
+            row.y + 1.0,
+            (right - left).max(4.0),
+            (row.h - 2.0).max(2.0),
+        );
+        frame.rect_clipped(
+            rect,
+            if is_current { current_fill } else { fill },
+            3.0,
+            text_clip,
+        );
+        if is_current {
+            draw_outline(frame, rect, current_border, 3.0, text_clip);
+        }
     }
 }
 

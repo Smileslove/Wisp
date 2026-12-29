@@ -898,8 +898,9 @@ fn paint_visual_line(
         let first_idx = ctx
             .find_matches
             .partition_point(|m| m.end <= line.start_source_byte);
-        let fill = ctx.palette.occurrence_bg();
-        let border = ctx.palette.occurrence_border();
+        let fill = ctx.palette.find_match_bg();
+        let current_fill = ctx.palette.find_current_bg();
+        let current_border = ctx.palette.find_current_border();
         for m in &ctx.find_matches[first_idx..] {
             if m.start >= line.end_source_byte {
                 break;
@@ -927,18 +928,15 @@ fn paint_visual_line(
                         (run_end - sx).max(3.0),
                         (line.height - 2.0).max(2.0),
                     );
-                    frame.rect_clipped(rect, fill, 3.0, container_clip);
-                    draw_outline(
-                        frame,
+                    frame.rect_clipped(
                         rect,
-                        if is_current {
-                            ctx.palette.accent
-                        } else {
-                            border
-                        },
+                        if is_current { current_fill } else { fill },
                         3.0,
                         container_clip,
                     );
+                    if is_current {
+                        draw_outline(frame, rect, current_border, 3.0, container_clip);
+                    }
                 }
             }
             if let Some(sx) = run_start {
@@ -948,18 +946,15 @@ fn paint_visual_line(
                     (run_end - sx).max(3.0),
                     (line.height - 2.0).max(2.0),
                 );
-                frame.rect_clipped(rect, fill, 3.0, container_clip);
-                draw_outline(
-                    frame,
+                frame.rect_clipped(
                     rect,
-                    if is_current {
-                        ctx.palette.accent
-                    } else {
-                        border
-                    },
+                    if is_current { current_fill } else { fill },
                     3.0,
                     container_clip,
                 );
+                if is_current {
+                    draw_outline(frame, rect, current_border, 3.0, container_clip);
+                }
             }
         }
     }
@@ -1290,8 +1285,9 @@ fn paint_code_block(
             let first_idx = ctx
                 .find_matches
                 .partition_point(|m| m.end <= line_range.start);
-            let fill = ctx.palette.occurrence_bg();
-            let border = ctx.palette.occurrence_border();
+            let fill = ctx.palette.find_match_bg();
+            let current_fill = ctx.palette.find_current_bg();
+            let current_border = ctx.palette.find_current_border();
             for m in &ctx.find_matches[first_idx..] {
                 if m.start >= line_range.end {
                     break;
@@ -1321,18 +1317,15 @@ fn paint_code_block(
                         (x1 - x0).max(4.0),
                         (code_line_height - 2.0).max(2.0),
                     );
-                    frame.rect_clipped(hl, fill, 3.0, inner_clip);
-                    draw_outline(
-                        frame,
+                    frame.rect_clipped(
                         hl,
-                        if is_current {
-                            ctx.palette.accent
-                        } else {
-                            border
-                        },
+                        if is_current { current_fill } else { fill },
                         3.0,
                         inner_clip,
                     );
+                    if is_current {
+                        draw_outline(frame, hl, current_border, 3.0, inner_clip);
+                    }
                 }
             }
         }

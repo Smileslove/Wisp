@@ -283,6 +283,33 @@ impl Palette {
             self.accent.alpha(0.26)
         }
     }
+
+    /// Layered amber background for non-current in-editor find matches.
+    pub(crate) const fn find_match_bg(&self) -> Color {
+        if self.dark {
+            Color::hex(0xF59E0B).alpha(0.24)
+        } else {
+            Color::hex(0xF59E0B).alpha(0.22)
+        }
+    }
+
+    /// Stronger amber background for the active/current find match.
+    pub(crate) const fn find_current_bg(&self) -> Color {
+        if self.dark {
+            Color::hex(0xF59E0B).alpha(0.46)
+        } else {
+            Color::hex(0xF59E0B).alpha(0.42)
+        }
+    }
+
+    /// High-contrast outline stroke for the active/current find match.
+    pub(crate) const fn find_current_border(&self) -> Color {
+        if self.dark {
+            Color::hex(0xFBBF24).alpha(0.92)
+        } else {
+            Color::hex(0xD97706).alpha(0.92)
+        }
+    }
 }
 
 /// High-level appearance mode controlling how Wisp picks light vs dark themes.

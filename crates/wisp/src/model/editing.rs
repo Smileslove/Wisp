@@ -725,6 +725,25 @@ impl AppModel {
         Ok((start < end).then(|| editor.content.slice(start..end).to_string()))
     }
 
+    /// Return the word under the current caret when no text is selected, or `None` if the caret
+    /// is on whitespace or punctuation.
+    pub fn word_under_cursor(&self) -> Result<Option<String>> {
+        let editor = self.editor()?;
+        if !editor.selection.is_cursor() {
+            return Ok(None);
+        }
+        let pos = editor.selection.end;
+        let (start, end) = editor.word_range_at(pos);
+        if start >= end {
+            return Ok(None);
+        }
+        let word = editor.content.slice(start..end).to_string();
+        let has_word_char = word
+            .chars()
+            .any(|ch| ch.is_alphanumeric() || ch == '_' || !ch.is_ascii());
+        Ok((has_word_char && !word.contains('\n') && !word.contains('\r')).then_some(word))
+    }
+
     /// Remove and return the selected text.
     pub fn cut_selection(&mut self) -> Result<Option<String>> {
         let selected = self.selected_text()?;
