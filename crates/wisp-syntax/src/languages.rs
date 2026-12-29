@@ -126,6 +126,8 @@ language_catalog! {
     Codeowners => "codeowners",
     Cangjie => "cangjie",
     Glsl => "glsl",
+    Jsonc => "jsonc",
+    AutoHotkey => "autohotkey",
 }
 
 /// Published Wisp compatibility hints grouped by their target language.
@@ -141,7 +143,7 @@ const HINT_ALIASES: &[(Language, &[&str])] = &[
     (Language::Rust, &["rs"]),
     (Language::C, &["h"]),
     (Language::Cpp, &["cc", "cxx"]),
-    (Language::Json, &["jsonl", "jsonc"]),
+    (Language::Json, &["jsonl"]),
     (Language::Yaml, &["yml"]),
     (Language::Html, &["htm"]),
     (Language::Bash, &["bash", "sh"]),
@@ -151,6 +153,7 @@ const HINT_ALIASES: &[(Language, &[&str])] = &[
     (Language::Just, &["justfile"]),
     (Language::Solidity, &["sol"]),
     (Language::Cangjie, &["cj"]),
+    (Language::AutoHotkey, &["ahk"]),
     (Language::Text, &["txt"]),
 ];
 
@@ -411,8 +414,8 @@ mod tests {
             .collect::<Vec<_>>();
 
         assert!(upstream_ids.len() >= 71);
-        assert_eq!(host_ids.len(), 83);
-        assert_eq!(host_ids.iter().copied().collect::<HashSet<_>>().len(), 83);
+        assert_eq!(host_ids.len(), 85);
+        assert_eq!(host_ids.iter().copied().collect::<HashSet<_>>().len(), 85);
         let upstream_set: HashSet<&str> = upstream_ids.into_iter().collect();
         for &id in &host_ids[..71] {
             assert!(

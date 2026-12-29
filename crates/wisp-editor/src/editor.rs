@@ -910,6 +910,7 @@ impl Editor {
             line_comment: rules.line_comment,
             block_comment: None,
             single_quote_string: rules.single_quote_string,
+            brackets: None,
         }
     }
 

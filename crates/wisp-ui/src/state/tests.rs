@@ -31,7 +31,7 @@ static MANY_SHORTCUTS: [ShortcutView<'static>; 20] = [TEST_SHORTCUT; 20];
 fn language_choices_cover_all_supported_languages_after_auto_and_text() {
     let choices = language_choices();
     let expected_languages = Language::supported().len();
-    assert_eq!(expected_languages, 83);
+    assert_eq!(expected_languages, 85);
     assert_eq!(choices.len(), expected_languages + 4);
     assert_eq!(choices[0].hint, AUTO_LANGUAGE_HINT);
     assert_eq!(choices[1].hint, Language::Text.canonical_id());

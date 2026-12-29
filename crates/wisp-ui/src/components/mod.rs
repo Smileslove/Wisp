@@ -1063,7 +1063,7 @@ mod tests {
                     _ => None,
                 })
                 .collect::<Vec<_>>(),
-            vec!["auto"]
+            vec!["auto", "autohotkey"]
         );
     }
 

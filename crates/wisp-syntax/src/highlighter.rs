@@ -69,7 +69,9 @@ pub(crate) fn token_kind(kind: winc_syntax::TokenKind) -> TokenKind {
         winc_syntax::TokenKind::Type | winc_syntax::TokenKind::Namespace => TokenKind::Type,
         winc_syntax::TokenKind::String => TokenKind::String,
         winc_syntax::TokenKind::Escape | winc_syntax::TokenKind::Interpolation => TokenKind::Escape,
-        winc_syntax::TokenKind::Number | winc_syntax::TokenKind::Constant => TokenKind::Number,
+        winc_syntax::TokenKind::Number
+        | winc_syntax::TokenKind::Constant
+        | winc_syntax::TokenKind::Variant => TokenKind::Number,
         winc_syntax::TokenKind::Comment => TokenKind::Comment,
         winc_syntax::TokenKind::Function | winc_syntax::TokenKind::Macro => TokenKind::Function,
         winc_syntax::TokenKind::Decorator => TokenKind::Decorator,
@@ -176,11 +178,11 @@ pub fn highlight_line(language: Language, content: &str, state: LineState) -> Li
     match language {
         Language::Csv => {
             let chars = content.chars().collect::<Vec<_>>();
-            winc_syntax::columns::column_tokens(&chars, ',', &mut upstream_tokens);
+            winc_syntax::columns::column_tokens(&chars, ',', None, &mut upstream_tokens);
         }
         Language::Tsv => {
             let chars = content.chars().collect::<Vec<_>>();
-            winc_syntax::columns::column_tokens(&chars, '\t', &mut upstream_tokens);
+            winc_syntax::columns::column_tokens(&chars, '\t', None, &mut upstream_tokens);
         }
         _ => {
             if let Some(first_line) = winc_syntax::highlight_block(rule, content)

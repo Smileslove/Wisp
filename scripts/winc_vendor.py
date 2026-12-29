@@ -22,7 +22,7 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_VENDOR = ROOT / "vendor/winc"
 REPOSITORY = "https://github.com/DEEIX-AI/Winc"
-REVIEWED_REVISION = "f0e1e8558492a3c50eb7578c64d56eadef87e405"
+REVIEWED_REVISION = "aed4f076ab7b693f69b98ad9671db58abb72cc77"
 REVIEWED_LICENSE = "GPL-3.0-or-later"
 LEGACY_REVISION = "d970d730568255b6fa55ad4e987540fe317bf66d"
 LEGACY_LICENSE = "Apache-2.0"
