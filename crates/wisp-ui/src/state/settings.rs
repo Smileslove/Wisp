@@ -302,6 +302,58 @@ pub(crate) struct FontChoiceItem {
     pub(crate) is_default: bool,
 }
 
+/// Known Chinese localized aliases for common system and CJK font families.
+pub(crate) fn chinese_font_alias(name: &str) -> Option<&'static str> {
+    match name {
+        "PingFang SC" => Some("苹方-简"),
+        "PingFang TC" => Some("苹方-繁"),
+        "PingFang HK" => Some("苹方-港"),
+        "Hiragino Sans GB" => Some("冬青黑体简体中文"),
+        "Heiti SC" => Some("黑体-简"),
+        "Heiti TC" => Some("黑体-繁"),
+        "Songti SC" => Some("宋体-简"),
+        "Songti TC" => Some("宋体-繁"),
+        "Kaiti SC" => Some("楷体-简"),
+        "Kaiti TC" => Some("楷体-繁"),
+        "STSong" => Some("华文宋体"),
+        "STHeiti" => Some("华文黑体"),
+        "STKaiti" => Some("华文楷体"),
+        "STFangsong" => Some("华文仿宋"),
+        "STZhongsong" => Some("华文中宋"),
+        "STXingkai" => Some("华文行楷"),
+        "STXinwei" => Some("华文新魏"),
+        "STLiti" => Some("华文隶书"),
+        "Yuanti SC" => Some("圆体-简"),
+        "Microsoft YaHei" | "Microsoft YaHei UI" => Some("微软雅黑"),
+        "Microsoft JhengHei" | "Microsoft JhengHei UI" => Some("微软正黑体"),
+        "SimSun" => Some("宋体"),
+        "NSimSun" => Some("新宋体"),
+        "SimHei" => Some("黑体"),
+        "KaiTi" => Some("楷体"),
+        "FangSong" => Some("仿宋"),
+        "DengXian" => Some("等线"),
+        "Noto Sans CJK SC" | "Noto Sans SC" => Some("思源黑体 简体"),
+        "Noto Sans CJK TC" | "Noto Sans TC" => Some("思源黑体 繁体"),
+        "Noto Serif CJK SC" | "Noto Serif SC" => Some("思源宋体 简体"),
+        "Noto Serif CJK TC" | "Noto Serif TC" => Some("思源宋体 繁体"),
+        "Source Han Sans SC" | "Source Han Sans CN" => Some("思源黑体"),
+        "Source Han Serif SC" | "Source Han Serif CN" => Some("思源宋体"),
+        "LXGW WenKai" | "LXGW WenKai Mono" => Some("霞鹜文楷"),
+        "Sarasa Mono SC" | "Sarasa Gothic SC" => Some("更纱黑体"),
+        "WenQuanYi Micro Hei" => Some("文泉驿微米黑"),
+        "WenQuanYi Zen Hei" => Some("文泉驿正黑"),
+        _ => None,
+    }
+}
+
+/// Format a font family name alongside its Chinese alias when available.
+pub(crate) fn format_font_display_name(name: &str) -> std::borrow::Cow<'_, str> {
+    match chinese_font_alias(name) {
+        Some(alias) => std::borrow::Cow::Owned(format!("{alias} ({name})")),
+        None => std::borrow::Cow::Borrowed(name),
+    }
+}
+
 fn font_name_matches(choice: SettingsChoice, item: FontChoiceItem, query: &str) -> bool {
     if query.trim().is_empty() {
         return true;
@@ -313,10 +365,13 @@ fn font_name_matches(choice: SettingsChoice, item: FontChoiceItem, query: &str) 
     };
     if item.is_default {
         text_matches_settings_query(query, &[default_label])
-    } else if item.monospace {
-        text_matches_settings_query(query, &[item.name, "等宽 monospace"])
     } else {
-        text_matches_settings_query(query, &[item.name])
+        let alias = chinese_font_alias(item.name).unwrap_or("");
+        if item.monospace {
+            text_matches_settings_query(query, &[item.name, alias, "等宽 monospace"])
+        } else {
+            text_matches_settings_query(query, &[item.name, alias])
+        }
     }
 }
 

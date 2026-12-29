@@ -196,6 +196,23 @@ impl DiffController {
         let _ = editor.set_selection_offsets(EditorCharSelection::new(anchor, head));
     }
 
+    /// Read the active selection, or the current logical line when there is no selection,
+    /// without mutating the pane. Used to write to the clipboard before deleting on Cut.
+    pub(in crate::app) fn peek_selection_or_line(&self, pane: DiffPane) -> Option<String> {
+        let editor = self.editor(pane);
+        if editor.content.len_chars() == 0 {
+            return None;
+        }
+        let range = editor.selection_offsets().range();
+        if !range.is_empty() {
+            Some(editor.content.slice(range).to_string())
+        } else {
+            let line = editor.selection.end.0;
+            let (start, end) = editor.line_span_offsets(line);
+            (start < end).then(|| editor.content.slice(start..end).to_string())
+        }
+    }
+
     /// Cut the active selection, or the current logical line when there is no selection.
     pub(in crate::app) fn cut_selection_or_line(&mut self, pane: DiffPane) -> Option<String> {
         let editor = self.editor_mut(pane);

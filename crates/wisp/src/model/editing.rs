@@ -462,7 +462,15 @@ impl AppModel {
 
     /// Insert user-typed text with auto-pairing, selection wrapping, and closing-delimiter skip.
     pub fn insert_typed(&mut self, text: &str) -> Result<bool> {
-        let changed = self.editor_mut()?.insert_typed(text);
+        let (pair_single_quote, pair_backtick) = self
+            .workspace
+            .current_document()
+            .and_then(|doc| doc.current_block())
+            .map(|block| wisp_syntax::auto_pair_rules_for_hint(self.effective_language(block)))
+            .unwrap_or((true, true));
+        let changed =
+            self.editor_mut()?
+                .insert_typed_with_rules(text, pair_single_quote, pair_backtick);
         if changed {
             self.mark_content_changed()?;
         }

@@ -456,6 +456,16 @@ impl Editor {
     /// Insert user-typed text with auto-pairing, selection wrapping, and closing-delimiter
     /// skip-over semantics. Programmatic inserts and clipboard pastes should use [`Self::insert`].
     pub fn insert_typed(&mut self, text: &str) -> bool {
+        self.insert_typed_with_rules(text, true, true)
+    }
+
+    /// Insert user-typed text with language-aware single-quote and backtick auto-pairing rules.
+    pub fn insert_typed_with_rules(
+        &mut self,
+        text: &str,
+        auto_pair_single_quote: bool,
+        auto_pair_backtick: bool,
+    ) -> bool {
         if text.is_empty() {
             return false;
         }
@@ -510,14 +520,21 @@ impl Editor {
 
         // Auto-insert matching closing delimiter when followed by whitespace/delimiter/EOF.
         if let Some((open, close)) = pair {
+            let allowed_by_language = match open {
+                '\'' => auto_pair_single_quote,
+                '`' => auto_pair_backtick,
+                _ => true,
+            };
             let right_ok = next_char.is_none_or(|c| {
                 c.is_whitespace() || matches!(c, ')' | ']' | '}' | ',' | ';' | ':' | '.')
             });
             let is_quote = open == close;
             let left_ok = !is_quote
-                || prev_char.is_none_or(|c| !c.is_alphanumeric() && c != '_')
-                || (matches!(open, '"' | '\'') && is_string_literal_prefix(&self.content, offset));
-            if right_ok && left_ok {
+                || (prev_char != Some(open)
+                    && (prev_char.is_none_or(|c| !c.is_alphanumeric() && c != '_')
+                        || (matches!(open, '"' | '\'')
+                            && is_string_literal_prefix(&self.content, offset))));
+            if allowed_by_language && right_ok && left_ok {
                 let mut inserted = String::with_capacity(2);
                 inserted.push(open);
                 inserted.push(close);

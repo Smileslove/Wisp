@@ -998,9 +998,14 @@ impl WispApp {
             UiAction::DiffCutPane(pane) => {
                 self.shell.close_popup_menu();
                 self.shell.diff_focused_pane = pane;
-                if let Some(cut) = self.tools.diff.cut_selection_or_line(pane) {
-                    if let Ok(clipboard) = self.clipboard_mut() {
-                        let _ = clipboard.set_text(cut);
+                if let Some(cut) = self.tools.diff.peek_selection_or_line(pane) {
+                    // Clipboard write must succeed before deleting user text.
+                    if self
+                        .clipboard_mut()
+                        .and_then(|cb| cb.set_text(cut).context("clipboard rejected cut text"))
+                        .is_ok()
+                    {
+                        self.tools.diff.delete_selection_or_line(pane);
                     }
                 }
                 self.reset_caret();

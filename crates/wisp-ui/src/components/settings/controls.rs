@@ -602,14 +602,14 @@ pub(super) fn draw_font_choices(
             } else if hovered(state, row) {
                 frame.rect_clipped(row, palette.hover, metrics.radius(), list);
             }
-            let label = if item.is_default {
-                if choice == SettingsChoice::EditorFont {
+            let label: std::borrow::Cow<'_, str> = if item.is_default {
+                std::borrow::Cow::Borrowed(if choice == SettingsChoice::EditorFont {
                     "默认等宽字体"
                 } else {
                     "默认界面字体"
-                }
+                })
             } else {
-                item.name
+                crate::state::format_font_display_name(item.name)
             };
             let active = effective_current == Some(item.name);
             let badge = if !item.is_default && item.monospace {
@@ -629,7 +629,7 @@ pub(super) fn draw_font_choices(
                 metrics.small_font(),
                 row.x + metrics.scale(9.0),
                 centered_baseline(frame, FontKind::Ui, metrics.small_font(), row),
-                label,
+                label.as_ref(),
                 (row.w - metrics.scale(18.0) - badge_width - active_width).max(0.0),
                 if active { palette.accent } else { palette.text },
                 list,

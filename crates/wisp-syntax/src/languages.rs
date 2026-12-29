@@ -390,6 +390,21 @@ pub fn comment_syntax_for_hint(hint: &str) -> CommentSyntax {
     Language::from_hint(trimmed).comment_syntax()
 }
 
+/// Returns `(auto_pair_single_quote, auto_pair_backtick)` for a language hint.
+///
+/// Languages where `'` is commonly used for lifetimes (Rust) or English apostrophes (Markdown,
+/// plain text) disable single-quote auto-pairing while still allowing selection wrapping.
+pub fn auto_pair_rules_for_hint(hint: &str) -> (bool, bool) {
+    let language = Language::from_hint(hint);
+    if let Some(rule) = language.rule() {
+        return (rule.auto_pair_single_quote(), rule.auto_pair_backtick());
+    }
+    match language {
+        Language::Text | Language::Unknown => (false, true),
+        _ => (true, true),
+    }
+}
+
 impl std::fmt::Display for Language {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(self.display_name())
