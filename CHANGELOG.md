@@ -9,6 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-29
+
+### Added
+- **Layered Find Highlights & Smart Seed**: Added layered amber find-match highlights with a high-contrast outline on the active match across the main editor, Markdown live preview, and Content Comparison (`内容对比`); opening Find now automatically seeds from the active selection (up to 5,000 chars) or the word under the caret.
+- **Status Bar Word Count**: Added CJK-aware word counting for plain text and Markdown blocks in the status bar with bounded scanning to preserve large-file performance.
+- **Office-Compatible Markdown Table HTML Copy**: Added a one-click `Copy` (`复制`) button on the Markdown table toolbar that exports inline-styled HTML (preserving borders, header styling, alignment, and inline formatting for Word/Excel/Feishu/Notion) with a TSV plain-text fallback.
+- **Markdown Intraword Subscripts & Superscripts**: Added intraword `~sub~` and `^sup^` rendering (e.g. `H~2~O`, `x^2^`) in Markdown live preview and table HTML export without interfering with `~~strikethrough~~`.
+- **Chinese Font Aliases in Settings**: Displayed localized Chinese font aliases alongside system family names (e.g. `苹方-简 (PingFang SC)`, `微软雅黑 (Microsoft YaHei)`) and enabled Chinese keyword search in the font picker.
+- **JSONC & AutoHotkey Syntax Highlighting**: Expanded highlighted language coverage from 83 to 85 languages via upstream WinC sync.
+
+### Changed
+- **WinC & Syntax Engine Sync**: Synchronized vendored WinC crates (`winc-core`, `winc-syntax`, `winc-emoji`) to upstream `aed4f076`, upgraded `limn-hl` to `0.10.2` (with doc-comment tag highlighting), mapped `TokenKind::Variant`, and adopted improved word-aligned inline diff, bracket matching/comment alignment, and large-file scanning.
+- **Language-Aware Quote & Backtick Auto-Pairing**: Respected per-language single-quote and backtick pairing rules (avoiding unwanted pairing for Rust lifetimes, Markdown/plain-text apostrophes, and consecutive quotes/backticks).
+- **Mermaid Flowchart Edge Label Avoidance**: Rendered flowchart edge labels in a second pass with collision avoidance against node boxes and neighboring edge labels.
+
+### Fixed
+- **Diff Cut Clipboard Guard**: Ensured Content Comparison (`内容对比`) writes cut text to the clipboard successfully before deleting text from the pane.
+- **Regex Replace Capture Boundary**: Normalized numbered capture references followed by letters or underscores (such as `$1px` / `$1_ok`) into braced form (`${1}px`) across both `regex` and `fancy-regex` engines.
+- **Cross-Platform CI**: Guarded `should_capture_direct_ime_insert` with `#[cfg(any(target_os = "macos", test))]` to resolve Windows `clippy` dead-code warnings.
+
 ## [0.3.3] - 2026-12-24
 
 ### Changed
