@@ -844,6 +844,15 @@ pub enum UiAction {
         /// Number of content lines inside the fenced block.
         line_count: usize,
     },
+    /// Copy a rendered Markdown GFM table as Office-compatible rich HTML (with TSV fallback).
+    CopyMarkdownTable {
+        /// Block index within the active document.
+        block_index: usize,
+        /// Zero-based logical line of the anchor cell.
+        line: usize,
+        /// Zero-based Unicode-scalar column of the anchor cell.
+        column: usize,
+    },
     /// Insert or delete a row or column in a Markdown GFM table.
     MutateMarkdownTable {
         /// Block index within the active document.

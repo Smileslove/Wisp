@@ -336,6 +336,27 @@ impl WispApp {
                 self.request_redraw();
                 return Ok(());
             }
+            UiAction::CopyMarkdownTable {
+                block_index,
+                line,
+                column,
+            } => {
+                if let Some(source) = self.session.model.block_text(block_index)? {
+                    if let Some((html, plain)) = wisp_ui::export_markdown_table_html(
+                        &source,
+                        wisp_ui::TextPosition::new(line, column),
+                    ) {
+                        if let Ok(cb) = self.clipboard_mut() {
+                            if cb.set_html(&html, Some(&plain)).is_err() {
+                                let _ = cb.set_text(plain);
+                            }
+                        }
+                        self.shell.mark_markdown_code_copied(block_index, line);
+                    }
+                }
+                self.request_redraw();
+                return Ok(());
+            }
             UiAction::MutateMarkdownTable {
                 block_index,
                 line,

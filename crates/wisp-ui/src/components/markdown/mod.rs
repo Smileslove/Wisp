@@ -1901,16 +1901,50 @@ fn paint_table_overlay_controls(
     let pad_x = 5.0;
     let gap = 2.0;
 
+    enum TableBarAction {
+        Mutate(MarkdownTableMutation),
+        CopyHtml,
+    }
+
+    let copied = ctx
+        .state
+        .is_markdown_code_copied(ctx.block_index, anchor_pos.line);
+    let copy_label = if copied { "已复制" } else { "复制" };
     let items = [
-        ("+行", MarkdownTableMutation::InsertRowBelow, true),
-        ("−行", MarkdownTableMutation::DeleteRow, !is_header),
-        ("+列", MarkdownTableMutation::InsertColumnRight, true),
-        ("−列", MarkdownTableMutation::DeleteColumn, col_count > 1),
-        ("↑", MarkdownTableMutation::SortColumnAsc, true),
-        ("↓", MarkdownTableMutation::SortColumnDesc, true),
+        (
+            "+行",
+            TableBarAction::Mutate(MarkdownTableMutation::InsertRowBelow),
+            true,
+        ),
+        (
+            "−行",
+            TableBarAction::Mutate(MarkdownTableMutation::DeleteRow),
+            !is_header,
+        ),
+        (
+            "+列",
+            TableBarAction::Mutate(MarkdownTableMutation::InsertColumnRight),
+            true,
+        ),
+        (
+            "−列",
+            TableBarAction::Mutate(MarkdownTableMutation::DeleteColumn),
+            col_count > 1,
+        ),
+        (
+            "↑",
+            TableBarAction::Mutate(MarkdownTableMutation::SortColumnAsc),
+            true,
+        ),
+        (
+            "↓",
+            TableBarAction::Mutate(MarkdownTableMutation::SortColumnDesc),
+            true,
+        ),
+        (copy_label, TableBarAction::CopyHtml, true),
     ];
 
-    let mut widths = [0.0f32; 6];
+    let mut widths = [0.0f32; 7];
     let mut total_w = 4.0; // inner left + right padding
     for (i, (label, _, _)) in items.iter().enumerate() {
         let w = (frame.measure(FontKind::Ui, font_size, label) + pad_x * 2.0).ceil();
@@ -1950,7 +1984,7 @@ fn paint_table_overlay_controls(
 
     let mut x = bar_rect.x + 2.0;
     let y = bar_rect.y + 1.0;
-    for (i, (label, mutation, enabled)) in items.iter().enumerate() {
+    for (i, (label, action, enabled)) in items.iter().enumerate() {
         let btn_rect = Rect::new(x, y, widths[i], btn_h);
         let is_hovered = *enabled && hovered(ctx.state, btn_rect.intersect(ctx.viewport));
         if is_hovered {
@@ -1976,17 +2010,20 @@ fn paint_table_overlay_controls(
             ctx.viewport,
         );
         if *enabled {
-            push_clipped_hit(
-                ctx.hits,
-                btn_rect,
-                ctx.viewport,
-                HitTarget::MutateMarkdownTable {
+            let target = match action {
+                TableBarAction::Mutate(mutation) => HitTarget::MutateMarkdownTable {
                     block_index: ctx.block_index,
                     line: anchor_pos.line,
                     column: anchor_pos.column,
                     mutation: *mutation,
                 },
-            );
+                TableBarAction::CopyHtml => HitTarget::CopyMarkdownTable {
+                    block_index: ctx.block_index,
+                    line: anchor_pos.line,
+                    column: anchor_pos.column,
+                },
+            };
+            push_clipped_hit(ctx.hits, btn_rect, ctx.viewport, target);
         }
         x += widths[i] + gap;
     }

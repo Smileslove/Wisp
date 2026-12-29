@@ -433,6 +433,149 @@ pub fn markdown_table_step(
     }
 }
 
+/// Export the Markdown GFM table containing `cursor` as `(html, plain_tsv)`.
+///
+/// The generated HTML uses inline table/cell borders and alignment styles so pasting into
+/// Microsoft Word, Excel, Feishu, Notion, or rich email clients preserves the full table
+/// structure, while `plain_tsv` provides a clean tab-separated fallback for plain-text targets.
+pub fn export_markdown_table_html(source: &str, cursor: TextPosition) -> Option<(String, String)> {
+    let lines = split_lines_preserve(source);
+    let (start, delim, end) = table_bounds_at_line(&lines, cursor.line)?;
+    let header_cells = parse_table_row_cells(lines[start]);
+    let col_count = header_cells.len();
+    if col_count == 0 {
+        return None;
+    }
+
+    let delim_cells = parse_table_row_cells(lines[delim]);
+    let alignments: Vec<&'static str> = (0..col_count)
+        .map(|col| {
+            delim_cells
+                .get(col)
+                .map(|cell| {
+                    let raw = lines[delim][cell.content.clone()].trim();
+                    let left = raw.starts_with(':');
+                    let right = raw.ends_with(':');
+                    match (left, right) {
+                        (true, true) => "center",
+                        (false, true) => "right",
+                        _ => "left",
+                    }
+                })
+                .unwrap_or("left")
+        })
+        .collect();
+
+    let mut html = String::from(
+        "<!--StartFragment--><table style=\"border-collapse:collapse;border:1px solid #d0d7de;font-family:sans-serif;font-size:14px;\"><thead><tr>",
+    );
+    let mut plain_rows: Vec<String> = Vec::with_capacity(end - start);
+
+    let mut header_plain = Vec::with_capacity(col_count);
+    for (col, align) in alignments.iter().enumerate() {
+        let cell_md = header_cells
+            .get(col)
+            .map(|c| lines[start][c.content.clone()].trim())
+            .unwrap_or("");
+        header_plain.push(inline_markdown_to_plain(cell_md));
+        html.push_str("<th style=\"border:1px solid #d0d7de;padding:6px 10px;background-color:#f6f8fa;font-weight:600;text-align:");
+        html.push_str(align);
+        html.push_str(";\">");
+        render_inline_markdown_html(cell_md, &mut html);
+        html.push_str("</th>");
+    }
+    html.push_str("</tr></thead><tbody>");
+    plain_rows.push(header_plain.join("\t"));
+
+    for &line in &lines[(delim + 1)..=end] {
+        let row_cells = parse_table_row_cells(line);
+        let mut row_plain = Vec::with_capacity(col_count);
+        html.push_str("<tr>");
+        for (col, align) in alignments.iter().enumerate() {
+            let cell_md = row_cells
+                .get(col)
+                .map(|c| line[c.content.clone()].trim())
+                .unwrap_or("");
+            row_plain.push(inline_markdown_to_plain(cell_md));
+            html.push_str("<td style=\"border:1px solid #d0d7de;padding:6px 10px;text-align:");
+            html.push_str(align);
+            html.push_str(";\">");
+            render_inline_markdown_html(cell_md, &mut html);
+            html.push_str("</td>");
+        }
+        html.push_str("</tr>");
+        plain_rows.push(row_plain.join("\t"));
+    }
+
+    html.push_str("</tbody></table><!--EndFragment-->");
+    Some((html, plain_rows.join("\n")))
+}
+
+fn push_escaped_html(out: &mut String, text: &str) {
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+}
+
+fn render_inline_markdown_html(md: &str, out: &mut String) {
+    use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+
+    let mut opts = Options::empty();
+    opts.insert(Options::ENABLE_STRIKETHROUGH);
+    for event in Parser::new_ext(md, opts) {
+        match event {
+            Event::Start(Tag::Strong) => out.push_str("<strong>"),
+            Event::End(TagEnd::Strong) => out.push_str("</strong>"),
+            Event::Start(Tag::Emphasis) => out.push_str("<em>"),
+            Event::End(TagEnd::Emphasis) => out.push_str("</em>"),
+            Event::Start(Tag::Strikethrough) => out.push_str("<del>"),
+            Event::End(TagEnd::Strikethrough) => out.push_str("</del>"),
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                out.push_str("<a href=\"");
+                push_escaped_html(out, &dest_url);
+                out.push_str("\">");
+            }
+            Event::End(TagEnd::Link) => out.push_str("</a>"),
+            Event::Code(code) => {
+                out.push_str("<code style=\"font-family:monospace;background-color:#f3f4f6;padding:1px 4px;border-radius:3px;\">");
+                push_escaped_html(out, &code);
+                out.push_str("</code>");
+            }
+            Event::Text(text) | Event::InlineHtml(text) | Event::Html(text) => {
+                push_escaped_html(out, &text);
+            }
+            Event::SoftBreak => out.push(' '),
+            Event::HardBreak => out.push_str("<br>"),
+            _ => {}
+        }
+    }
+}
+
+fn inline_markdown_to_plain(md: &str) -> String {
+    use pulldown_cmark::{Event, Options, Parser};
+
+    let mut opts = Options::empty();
+    opts.insert(Options::ENABLE_STRIKETHROUGH);
+    let mut out = String::new();
+    for event in Parser::new_ext(md, opts) {
+        match event {
+            Event::Text(t) | Event::Code(t) | Event::InlineHtml(t) | Event::Html(t) => {
+                out.push_str(&t);
+            }
+            Event::SoftBreak | Event::HardBreak => out.push(' '),
+            _ => {}
+        }
+    }
+    out.replace(['\t', '\n', '\r'], " ")
+}
+
 /// Compute an atomic, undoable edit plan to insert or delete a row or column in
 /// the Markdown GFM table containing `cursor`.
 pub fn mutate_markdown_table(
@@ -1205,5 +1348,24 @@ mod tests {
         assert_eq!(suffix, "   |   |");
         assert_eq!(plan.selection_start, TextPosition::new(2, 6));
         assert_eq!(plan.selection_end, TextPosition::new(2, 6));
+    }
+
+    #[test]
+    fn exports_markdown_table_as_office_compatible_html_and_tsv() {
+        let md = "| Name | Score | Notes |\n|:---|:---:|---:|\n| **Ada** | `98` | <ok> & [link](https://example.com) |\n| Bob | 85 | ~~old~~ |";
+        let (html, tsv) =
+            export_markdown_table_html(md, TextPosition::new(2, 3)).expect("table html");
+        assert!(html.contains("border-collapse:collapse"));
+        assert!(html.contains("text-align:left;"));
+        assert!(html.contains("text-align:center;"));
+        assert!(html.contains("text-align:right;"));
+        assert!(html.contains("<strong>Ada</strong>"));
+        assert!(html.contains("<code "));
+        assert!(html.contains("&lt;ok&gt; &amp; <a href=\"https://example.com\">link</a>"));
+        assert!(html.contains("<del>old</del>"));
+        assert_eq!(
+            tsv,
+            "Name\tScore\tNotes\nAda\t98\t<ok> & link\nBob\t85\told"
+        );
     }
 }
