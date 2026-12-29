@@ -17,7 +17,12 @@ const STATUS_INSET: f32 = 5.0;
 const STATUS_CONTROL_GAP: f32 = 2.0;
 const STATUS_CONTROL_MAX_WIDTH: f32 = 104.0;
 const STATUS_POSITION_MAX_WIDTH: f32 = 210.0;
+const STATUS_WORD_COUNT_MAX_WIDTH: f32 = 96.0;
 const LANGUAGE_STATUS_CONTROL_MAX_WIDTH: f32 = 176.0;
+/// Cap line scanning for status-bar word counts so huge/million-line buffers never trigger
+/// full-document reads on paint.
+const WORD_COUNT_MAX_LINES: usize = 4_000;
+const WORD_COUNT_MAX_BYTES: usize = 256 * 1024;
 
 pub(super) fn draw_status(
     frame: &mut Painter<'_, '_>,
@@ -207,6 +212,33 @@ pub(super) fn draw_status(
                 );
                 right = rect.x - metrics.scale(4.0);
             }
+
+            if is_prose_language(block.language) {
+                if let Some(words) = count_editor_words(editor.text) {
+                    let word_label = format!("{words} 字");
+                    if let Some(rect) = status_control_rect(
+                        frame,
+                        metrics,
+                        layout.status,
+                        right,
+                        left,
+                        &word_label,
+                        false,
+                        STATUS_WORD_COUNT_MAX_WIDTH,
+                    ) {
+                        frame.text(
+                            FontKind::Ui,
+                            metrics.ui_font_small,
+                            rect.x + metrics.scale(6.0),
+                            status_baseline,
+                            &word_label,
+                            palette.text_muted,
+                            layout.status,
+                        );
+                        right = rect.x - metrics.scale(4.0);
+                    }
+                }
+            }
         }
     }
 
@@ -307,10 +339,84 @@ fn format_editor_position(selection: crate::SelectionView) -> String {
     }
 }
 
+fn is_prose_language(language: &str) -> bool {
+    matches!(
+        wisp_syntax::Language::from_hint(language),
+        wisp_syntax::Language::Text
+            | wisp_syntax::Language::Unknown
+            | wisp_syntax::Language::Markdown
+    )
+}
+
+fn count_editor_words(text: &dyn crate::TextLines) -> Option<usize> {
+    let line_count = text.line_count();
+    if line_count > WORD_COUNT_MAX_LINES {
+        return None;
+    }
+    let mut words = 0usize;
+    let mut scanned_bytes = 0usize;
+    for line_idx in 0..line_count {
+        let Some(line) = text.line(line_idx) else {
+            continue;
+        };
+        scanned_bytes += line.len();
+        if scanned_bytes > WORD_COUNT_MAX_BYTES {
+            return None;
+        }
+        words += count_prose_words(line.as_ref());
+    }
+    Some(words)
+}
+
+fn is_cjk_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{3400}'..='\u{4DBF}'
+            | '\u{4E00}'..='\u{9FFF}'
+            | '\u{F900}'..='\u{FAFF}'
+            | '\u{3040}'..='\u{30FF}'
+            | '\u{AC00}'..='\u{D7AF}'
+    )
+}
+
+pub(crate) fn count_prose_words(text: &str) -> usize {
+    let mut words = 0usize;
+    let mut in_word = false;
+    for ch in text.chars() {
+        if is_cjk_char(ch) {
+            words += 1;
+            in_word = false;
+        } else if ch.is_alphanumeric() {
+            if !in_word {
+                words += 1;
+                in_word = true;
+            }
+        } else if in_word && matches!(ch, '\'' | '’' | '-') {
+            // Keep contractions and hyphenated words as a single word.
+        } else {
+            in_word = false;
+        }
+    }
+    words
+}
+
 #[cfg(test)]
 mod tests {
-    use super::format_editor_position;
+    use super::{count_prose_words, format_editor_position, is_prose_language};
     use crate::{SelectionView, TextPosition};
+
+    #[test]
+    fn count_prose_words_handles_mixed_cjk_and_latin() {
+        assert_eq!(count_prose_words(""), 0);
+        assert_eq!(count_prose_words("   \t\n "), 0);
+        assert_eq!(count_prose_words("Hello, world!"), 2);
+        assert_eq!(count_prose_words("don't over-engineer"), 2);
+        assert_eq!(count_prose_words("你好世界"), 4);
+        assert_eq!(count_prose_words("Wisp 支持中英文混排 123 统计。"), 11);
+        assert!(is_prose_language("text"));
+        assert!(is_prose_language("markdown"));
+        assert!(!is_prose_language("rust"));
+    }
 
     #[test]
     fn format_editor_position_reports_cursor_chars_and_lines() {
